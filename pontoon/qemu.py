@@ -1,0 +1,225 @@
+"""QEMU command builder, process lifecycle, and state management."""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+
+from pontoon.compose import parse_memory
+from pontoon.network import mac_for_vm, tap_name
+
+PONTOON_DIR = "/tmp/pontoon"
+STATE_FILE = f"{PONTOON_DIR}/state.json"
+QEMU = "qemu-system-x86_64"
+
+# CIDs 0=hypervisor, 1=local, 2=host — guests start at 3.
+VSOCK_CID_BASE = 3
+
+
+# ── path helpers ───────────────────────────────────────────────────────────────
+
+
+def console_sock(vm_name: str) -> str:
+    return f"{PONTOON_DIR}/{vm_name}-console.sock"
+
+
+def mcp_sock(vm_name: str) -> str:
+    return f"{PONTOON_DIR}/{vm_name}-mcp.sock"
+
+
+def vm_log(vm_name: str) -> str:
+    return f"{PONTOON_DIR}/{vm_name}.log"
+
+
+# ── state management ───────────────────────────────────────────────────────────
+
+
+def load_state() -> dict[str, Any]:
+    if not os.path.exists(STATE_FILE):
+        return {}
+    with open(STATE_FILE) as f:
+        return json.load(f)
+
+
+def save_state(state: dict[str, Any]) -> None:
+    os.makedirs(PONTOON_DIR, exist_ok=True)
+    with open(STATE_FILE, "w") as f:
+        json.dump(state, f, indent=2)
+
+
+# ── process management ─────────────────────────────────────────────────────────
+
+
+def kill_gracefully(pid: int, timeout: float = 3.0) -> None:
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except (ProcessLookupError, OSError):
+        return
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            os.kill(pid, 0)
+        except (ProcessLookupError, OSError):
+            return
+        time.sleep(0.1)
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except (ProcessLookupError, OSError):
+        pass
+
+
+def pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except (ProcessLookupError, OSError):
+        return False
+
+
+# ── QEMU command builder ───────────────────────────────────────────────────────
+
+
+def cid_for_vm(cfg: dict[str, Any], vm_name: str) -> int:
+    """Return the vsock CID for a VM (deterministic, based on service order)."""
+    return VSOCK_CID_BASE + list(cfg["services"].keys()).index(vm_name)
+
+
+def build_kernel_cmdline(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any]) -> str:
+    networks = svc.get("networks", {})
+    kernel_args = svc.get("kernel_args", {})
+
+    ip_entries = []
+    masquerade_iface = None
+    gateway = None
+    has_multiple_ifaces = len(networks) >= 2
+
+    for iface_idx, (net_name, net_iface_cfg) in enumerate(networks.items()):
+        eth = f"eth{iface_idx}"
+        net_iface_cfg = net_iface_cfg or {}
+        addr = net_iface_cfg.get("ipv4_address", "")
+        net_subnet = cfg["networks"].get(net_name, {}).get("subnet", "")
+        cidr = net_subnet.split("/")[1] if "/" in net_subnet else "24"
+        if addr:
+            ip_entries.append(f"{eth}:{addr}/{cidr}")
+        if net_iface_cfg.get("masquerade"):
+            masquerade_iface = eth
+        if "gateway" in net_iface_cfg:
+            gateway = net_iface_cfg["gateway"]
+
+    parts = [
+        "console=ttyS0",
+        "net.ifnames=0",
+        "rdinit=/init",
+    ]
+
+    if ip_entries:
+        parts.append(f"net.ip={','.join(ip_entries)}")
+    if gateway:
+        parts.append(f"net.gw={gateway}")
+    if has_multiple_ifaces:
+        parts.append("net.forward=1")
+    if masquerade_iface:
+        parts.append(f"net.masquerade={masquerade_iface}")
+
+    for key, val in kernel_args.items():
+        parts.append(f"{key}={val}")
+
+    return " ".join(parts)
+
+
+def build_qemu_cmd(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any]) -> list[str]:
+    defaults = cfg.get("defaults", {})
+    kernel = svc.get("kernel") or defaults.get("kernel", "")
+
+    # Per-VM initrd (from 'pontoon build') takes precedence over shared default
+    base = Path(cfg["_base"])
+    per_vm = base / "vm" / "build" / f"initrd-{vm_name}.gz"
+    initrd = str(per_vm) if per_vm.exists() else (svc.get("initrd") or defaults.get("initrd", ""))
+
+    memory_mb = parse_memory(svc.get("memory", "256m"))
+    cpus = svc.get("cpus", 1)
+    networks = svc.get("networks", {})
+    share_dir = f"{PONTOON_DIR}/share/{vm_name}"
+    cid = cid_for_vm(cfg, vm_name)
+
+    cmdline = build_kernel_cmdline(vm_name, svc, cfg)
+
+    netdev_args: list[str] = []
+    for iface_idx, net_name in enumerate(networks.keys()):
+        tap = tap_name(vm_name, iface_idx)
+        mac = mac_for_vm(vm_name, iface_idx)
+        netdev_id = f"net{iface_idx}"
+        netdev_args += [
+            "-netdev", f"tap,id={netdev_id},ifname={tap},script=no,downscript=no",
+            "-device", f"virtio-net-device,netdev={netdev_id},mac={mac}",
+        ]
+
+    sock = console_sock(vm_name)
+    mcp = mcp_sock(vm_name)
+    log = vm_log(vm_name)
+
+    return [
+        QEMU,
+        "-M", "microvm,acpi=off,pit=off,pic=off,rtc=off",
+        "-enable-kvm",
+        "-cpu", "host",
+        "-m", str(memory_mb),
+        "-smp", str(cpus),
+        "-kernel", kernel,
+        "-initrd", initrd,
+        "-nographic",
+        "-no-reboot",
+        # Serial console (ttyS0) → unix socket + logfile
+        "-chardev", f"socket,id=char0,path={sock},server=on,wait=off,logfile={log}",
+        "-serial", "chardev:char0",
+        # Secondary serial (virtio-console hvc0) → unix socket (MCP agent exclusive)
+        "-chardev", f"socket,id=char1,path={mcp},server=on,wait=off",
+        "-device", "virtio-serial-device",
+        "-device", "virtconsole,chardev=char1",
+        # 9p virtio share for vm_inject
+        "-fsdev", f"local,id=fs0,path={share_dir},security_model=none",
+        "-device", "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+        *netdev_args,
+        "-device", f"vhost-vsock-device,guest-cid={cid}",
+        "-append", cmdline,
+    ]
+
+
+# ── VM launch ─────────────────────────────────────────────────────────────────
+
+
+def _drop_privs_preexec() -> None:
+    """If running as root via sudo, drop back to the original user for QEMU."""
+    sudo_uid = os.environ.get("SUDO_UID")
+    sudo_gid = os.environ.get("SUDO_GID")
+    if os.getuid() == 0 and sudo_uid:
+        os.setgid(int(sudo_gid or sudo_uid))
+        os.setuid(int(sudo_uid))
+
+
+def launch_vms(cfg: dict[str, Any]) -> dict[str, int]:
+    pids: dict[str, int] = {}
+    for vm_name, svc in cfg["services"].items():
+        share_dir = f"{PONTOON_DIR}/share/{vm_name}"
+        os.makedirs(share_dir, exist_ok=True)
+
+        cmd = build_qemu_cmd(vm_name, svc, cfg)
+
+        qemu_log = vm_log(vm_name) + ".qemu"
+        with open(qemu_log, "w") as qemu_log_f:
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=qemu_log_f,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                preexec_fn=_drop_privs_preexec,
+            )
+        pids[vm_name] = proc.pid
+        print(f"  [{vm_name}] launched (pid={proc.pid})", flush=True)
+    return pids

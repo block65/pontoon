@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.coverage
+dist/
+*.egg-info/
+.venv/
+
+# Build artifacts
+vm/staging/
+vm/build/
+profiles/*/vm/build/
+
+# Runtime state
+/tmp/pontoon/
