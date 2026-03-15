@@ -29,6 +29,7 @@ def main() -> None:
     )
     sub = ap.add_subparsers(dest="cmd", required=True)
 
+    sub.add_parser("doctor", help="Check all prerequisites")
     sub.add_parser("build", help="Build per-VM initrds from layer definitions")
     sub.add_parser("build-kernel", help="Build Linux kernel image (one-time, cached)")
     sub.add_parser("up", help="Start all VMs")
@@ -70,6 +71,7 @@ def main() -> None:
         cmd_build,
         cmd_build_kernel,
         cmd_console,
+        cmd_doctor,
         cmd_down,
         cmd_logs,
         cmd_setup_net,
@@ -84,7 +86,9 @@ def main() -> None:
 
     cfg = parse_compose(compose_path)
 
-    if args.cmd == "build":
+    if args.cmd == "doctor":
+        cmd_doctor(cfg)
+    elif args.cmd == "build":
         cmd_build(cfg)
     elif args.cmd == "build-kernel":
         cmd_build_kernel(cfg)

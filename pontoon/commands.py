@@ -29,6 +29,43 @@ def _cleanup_stale_processes() -> None:
     subprocess.run(["pkill", "-f", "pontoon.*console"], capture_output=True)
 
 
+def cmd_doctor(cfg: dict[str, Any]) -> None:
+    """Check all prerequisites and report their status."""
+    ok = True
+
+    def check(label: str, passed: bool, fix: str = "") -> None:
+        nonlocal ok
+        status = "ok" if passed else "FAIL"
+        print(f"  [{status}] {label}", flush=True)
+        if not passed:
+            ok = False
+            if fix:
+                print(f"         → {fix}", flush=True)
+
+    print("doctor: system", flush=True)
+    check("qemu-system-x86_64 in PATH", shutil.which("qemu-system-x86_64") is not None, "install qemu")
+    check("docker in PATH", shutil.which("docker") is not None, "install docker")
+    check("KVM device", os.path.exists("/dev/kvm"), "enable KVM or run on a KVM-capable host")
+
+    print("doctor: build", flush=True)
+    kernel = cfg.get("defaults", {}).get("kernel", "")
+    check("kernel built", bool(kernel) and os.path.exists(kernel), "pontoon build-kernel")
+
+    base_dir = Path(cfg["_base"])
+    vms_with_layers = [vm for vm, svc in cfg["services"].items() if svc.get("layers")]
+    built = [vm for vm in vms_with_layers if (base_dir / "vm" / "build" / f"initrd-{vm}.gz").exists()]
+    check(f"initrds built ({len(built)}/{len(vms_with_layers)})", len(built) == len(vms_with_layers), "pontoon build")
+
+    print("doctor: network", flush=True)
+    for net_name in cfg["networks"]:
+        br = f"br-{net_name}"
+        check(f"bridge {br}", iface_exists(br), "sudo pontoon network up")
+
+    print(f"doctor: {'all ok' if ok else 'issues found'}", flush=True)
+    if not ok:
+        raise SystemExit(1)
+
+
 def cmd_build(cfg: dict[str, Any]) -> None:
     """Build per-VM initrds from layer definitions."""
     for key, val in cfg.get("build", {}).get("env", {}).items():
