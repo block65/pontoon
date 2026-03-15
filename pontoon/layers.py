@@ -30,26 +30,25 @@ def _gen_dockerfile(
     return "\n".join(lines) + "\n"
 
 
+def _resolve_layer_dir(name: str, local_layers: Path, stdlib_layers: Path) -> Path:
+    """Find a layer directory: local first, stdlib fallback."""
+    if (local_layers / name).is_dir():
+        return local_layers / name
+    if (stdlib_layers / name).is_dir():
+        return stdlib_layers / name
+    return local_layers / name  # will produce a clean FileNotFoundError below
+
+
 def build_layers(cfg: dict[str, Any], base_dir: Path) -> None:
     """Build per-VM initrds from layer definitions.
 
-    base_dir: directory containing pontoon.yml. The layer definitions and
-    init.sh are looked up in this order:
-      1. base_dir/layers/  and  base_dir/vm/init.sh  (legacy / co-located)
-      2. base_dir/profiles/example/layers/  (profile inside repo root)
-    If neither exists, exits with an error.
+    Each layer is resolved individually: consumer layers/ next to pontoon.yml
+    take precedence, with stdlib layers (shipped in the package) as fallback.
     """
-    # Prefer a layers/ directory co-located with pontoon.yml; fall back to
-    # the default example profile shipped with the package.
-    if (base_dir / "layers").is_dir():
-        layers_dir = base_dir / "layers"
-    else:
-        import pontoon as _pkg
-        pkg_root = Path(_pkg.__file__).parent.parent
-        layers_dir = pkg_root / "profiles" / "stdlib" / "layers"
-        if not layers_dir.is_dir():
-            print(f"error: no layers/ dir found (looked in {base_dir} and {layers_dir})", file=sys.stderr)
-            raise SystemExit(1)
+    import pontoon as _pkg
+    pkg_root = Path(_pkg.__file__).parent
+    stdlib_layers = pkg_root / "profiles" / "stdlib" / "layers"
+    local_layers = base_dir / "layers"
 
     build_dir = base_dir / "vm" / "build"
     build_dir.mkdir(parents=True, exist_ok=True)
@@ -65,10 +64,11 @@ def build_layers(cfg: dict[str, Any], base_dir: Path) -> None:
         # Load all layer configs
         layers: list[dict[str, Any]] = []
         for name in layer_names:
-            layer_file = layers_dir / name / "layer.yml"
+            layer_dir = _resolve_layer_dir(name, local_layers, stdlib_layers)
+            layer_file = layer_dir / "layer.yml"
             with open(layer_file) as f:
                 layer_cfg = yaml.safe_load(f) or {}
-            layer_cfg["_dir"] = layers_dir / name
+            layer_cfg["_dir"] = layer_dir
             layer_cfg["_name"] = name
             layers.append(layer_cfg)
 
@@ -92,11 +92,11 @@ def build_layers(cfg: dict[str, Any], base_dir: Path) -> None:
         # Look co-located first, then in the profile directory next to layers/
         init_src = base_dir / "vm" / "init.sh"
         if not init_src.exists():
-            init_src = layers_dir.parent / "init.sh.j2"
+            init_src = local_layers.parent / "init.sh.j2"
         if not init_src.exists():
-            init_src = layers_dir.parent / "init.sh"
+            init_src = local_layers.parent / "init.sh"
         if not init_src.exists():
-            print(f"error: init.sh not found (tried {base_dir}/vm/init.sh and {layers_dir.parent}/init.sh)", file=sys.stderr)
+            print(f"error: init.sh not found (tried {base_dir}/vm/init.sh and {local_layers.parent}/init.sh)", file=sys.stderr)
             raise SystemExit(1)
         shutil.copy2(init_src, ctx_dir / "init")
         file_copies.append(("init", "/init"))
