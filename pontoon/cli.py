@@ -3,9 +3,18 @@
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 from pathlib import Path
+
+
+def _find_compose() -> str:
+    """Walk up from CWD looking for pontoon.yml, like docker-compose."""
+    here = Path.cwd()
+    for directory in [here, *here.parents]:
+        candidate = directory / "pontoon.yml"
+        if candidate.exists():
+            return str(candidate)
+    return str(here / "pontoon.yml")
 
 
 def main() -> None:
@@ -16,15 +25,12 @@ def main() -> None:
     ap.add_argument(
         "--compose", "-f",
         metavar="FILE",
-        help="Path to pontoon.yml (default: ./pontoon.yml)",
+        help="Path to pontoon.yml (default: walk up from CWD)",
     )
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p_build = sub.add_parser("build", help="Build per-VM initrds from layer definitions")
-    p_build.add_argument(
-        "--set", metavar="KEY=VALUE", action="append", dest="set_vars", default=[],
-        help="Set/override an environment variable for the build (e.g. --set EXAMPLE_BINARY=/path/to/example)",
-    )
+    sub.add_parser("build", help="Build per-VM initrds from layer definitions")
+    sub.add_parser("build-kernel", help="Build Linux kernel image (one-time, cached)")
     sub.add_parser("setup-net", help="One-time host network setup (requires root)")
     sub.add_parser("teardown-net", help="Remove host bridges and TAPs (requires root)")
     sub.add_parser("up", help="Start all VMs")
@@ -53,18 +59,13 @@ def main() -> None:
 
     args = ap.parse_args()
 
-    # Resolve pontoon.yml
-    if args.compose:
-        compose_path = args.compose
-    else:
-        # Default: pontoon.yml next to the CLI invocation or current directory
-        default = Path.cwd() / "pontoon.yml"
-        compose_path = str(default)
+    compose_path = args.compose if args.compose else _find_compose()
 
     # Lazy imports to keep startup fast
     from pontoon.compose import parse_compose
     from pontoon.commands import (
         cmd_build,
+        cmd_build_kernel,
         cmd_console,
         cmd_down,
         cmd_logs,
@@ -81,10 +82,9 @@ def main() -> None:
     cfg = parse_compose(compose_path)
 
     if args.cmd == "build":
-        for kv in args.set_vars:
-            k, _, v = kv.partition("=")
-            os.environ[k] = v
         cmd_build(cfg)
+    elif args.cmd == "build-kernel":
+        cmd_build_kernel(cfg)
     elif args.cmd == "setup-net":
         cmd_setup_net(cfg)
     elif args.cmd == "teardown-net":

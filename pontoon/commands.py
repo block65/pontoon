@@ -31,8 +31,34 @@ def _cleanup_stale_processes() -> None:
 
 def cmd_build(cfg: dict[str, Any]) -> None:
     """Build per-VM initrds from layer definitions."""
+    for key, val in cfg.get("build", {}).get("env", {}).items():
+        os.environ.setdefault(key, str(val))
     base_dir = Path(cfg["_base"])
     build_layers(cfg, base_dir)
+
+
+def cmd_build_kernel(cfg: dict[str, Any]) -> None:
+    """Build the Linux kernel image into vm/build/vmlinuz next to pontoon.yml."""
+    import pontoon as _pkg
+    pkg_root = Path(_pkg.__file__).parent
+    kernel_ctx = pkg_root / "kernel"
+
+    out_dir = Path(cfg["_base"]) / "vm" / "build"
+    vmlinuz = out_dir / "vmlinuz"
+
+    if vmlinuz.exists():
+        print("build-kernel: using cached kernel", flush=True)
+        return
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    print("build-kernel: building (this takes ~5 minutes)...", flush=True)
+    subprocess.run([
+        "docker", "build",
+        "-f", str(kernel_ctx / "Dockerfile"),
+        "--output", f"type=local,dest={out_dir}",
+        str(kernel_ctx),
+    ], check=True)
+    print(f"build-kernel: done → {vmlinuz}", flush=True)
 
 
 def cmd_setup_net(cfg: dict[str, Any]) -> None:
