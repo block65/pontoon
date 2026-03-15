@@ -35,7 +35,7 @@ def main() -> None:
     sub.add_parser("teardown-net", help="Remove host bridges and TAPs (requires root)")
     sub.add_parser("up", help="Start all VMs")
     sub.add_parser("down", help="Stop all VMs")
-    sub.add_parser("status", help="Show VM status")
+    sub.add_parser("ps", help="Show VM status")
 
     p_logs = sub.add_parser("logs", help="Show VM console log")
     p_logs.add_argument("vm")
@@ -93,7 +93,7 @@ def main() -> None:
         cmd_up(cfg)
     elif args.cmd == "down":
         cmd_down(cfg)
-    elif args.cmd == "status":
+    elif args.cmd == "ps":
         cmd_status(cfg)
     elif args.cmd == "logs":
         cmd_logs(cfg, args.vm, args.lines)
