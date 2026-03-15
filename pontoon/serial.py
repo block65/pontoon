@@ -24,6 +24,7 @@ def wait_ready(vm_names: list[str], timeout: int = 90) -> None:
     deadline = time.time() + timeout
     fds: dict[str, Any] = {}
 
+    last_report = time.time()
     try:
         while time.time() < deadline and ready != set(vm_names):
             for vm in set(vm_names) - ready:
@@ -40,9 +41,15 @@ def wait_ready(vm_names: list[str], timeout: int = 90) -> None:
                         lines = fds[vm].read()
                         if BOOT_TOKEN in lines:
                             ready.add(vm)
-                            print(f"  [{vm}] ready", flush=True)
+                            print(f"  [{vm}] ready ({len(ready)}/{len(vm_names)})", flush=True)
                     except OSError:
                         pass
+
+            now = time.time()
+            if now - last_report >= 10:
+                waiting = sorted(set(vm_names) - ready)
+                print(f"  waiting ({len(ready)}/{len(vm_names)} ready): {', '.join(waiting)}", flush=True)
+                last_report = now
 
             time.sleep(0.5)
     finally:
