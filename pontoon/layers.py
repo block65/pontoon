@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -45,7 +46,7 @@ def build_layers(cfg: dict[str, Any], base_dir: Path) -> None:
     else:
         import pontoon as _pkg
         pkg_root = Path(_pkg.__file__).parent.parent
-        layers_dir = pkg_root / "profiles" / "example" / "layers"
+        layers_dir = pkg_root / "profiles" / "stdlib" / "layers"
         if not layers_dir.is_dir():
             print(f"error: no layers/ dir found (looked in {base_dir} and {layers_dir})", file=sys.stderr)
             raise SystemExit(1)
@@ -132,7 +133,9 @@ def build_layers(cfg: dict[str, Any], base_dir: Path) -> None:
             binary = layer.get("binary")
             if binary:
                 src_rel, img_dest = [s.strip() for s in binary.split("->")]
-                src_abs = (Path(cfg["_base"]).parent / src_rel).resolve()
+                src_rel = os.path.expandvars(src_rel)
+                src_path = Path(src_rel)
+                src_abs = src_path.resolve() if src_path.is_absolute() else (Path(cfg["_base"]).parent / src_rel).resolve()
                 if not src_abs.exists():
                     print(f"  [{vm_name}] error: binary not found: {src_abs}", file=sys.stderr)
                     raise SystemExit(1)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -19,7 +20,11 @@ def main() -> None:
     )
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    sub.add_parser("build", help="Build per-VM initrds from layer definitions")
+    p_build = sub.add_parser("build", help="Build per-VM initrds from layer definitions")
+    p_build.add_argument(
+        "--set", metavar="KEY=VALUE", action="append", dest="set_vars", default=[],
+        help="Set/override an environment variable for the build (e.g. --set EXAMPLE_BINARY=/path/to/example)",
+    )
     sub.add_parser("setup-net", help="One-time host network setup (requires root)")
     sub.add_parser("teardown-net", help="Remove host bridges and TAPs (requires root)")
     sub.add_parser("up", help="Start all VMs")
@@ -76,6 +81,9 @@ def main() -> None:
     cfg = parse_compose(compose_path)
 
     if args.cmd == "build":
+        for kv in args.set_vars:
+            k, _, v = kv.partition("=")
+            os.environ[k] = v
         cmd_build(cfg)
     elif args.cmd == "setup-net":
         cmd_setup_net(cfg)
