@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from pontoon.color import bold, err, good, hi, warn
 from pontoon.layers import build_layers
 from pontoon.network import iface_exists, setup_network, teardown_network, tap_name
 from pontoon.qemu import (
@@ -25,7 +26,9 @@ from pontoon.serial import wait_ready
 
 
 def _cleanup_stale_processes() -> None:
-    subprocess.run(["pkill", "-f", f"socat.*UNIX-CONNECT.*{PONTOON_DIR}"], capture_output=True)
+    subprocess.run(
+        ["pkill", "-f", f"socat.*UNIX-CONNECT.*{PONTOON_DIR}"], capture_output=True
+    )
     subprocess.run(["pkill", "-f", "pontoon.*console"], capture_output=True)
 
 
@@ -35,33 +38,52 @@ def cmd_doctor(cfg: dict[str, Any]) -> None:
 
     def check(label: str, passed: bool, fix: str = "") -> None:
         nonlocal ok
-        status = "ok" if passed else "FAIL"
+        status = good("ok") if passed else err("FAIL")
         print(f"  [{status}] {label}", flush=True)
         if not passed:
             ok = False
             if fix:
-                print(f"         → {fix}", flush=True)
+                print(f"         {warn('→')} {fix}", flush=True)
 
-    print("doctor: system", flush=True)
-    check("qemu-system-x86_64 in PATH", shutil.which("qemu-system-x86_64") is not None, "install qemu")
+    print(bold("doctor: system"), flush=True)
+    check(
+        "qemu-system-x86_64 in PATH",
+        shutil.which("qemu-system-x86_64") is not None,
+        "install qemu",
+    )
     check("docker in PATH", shutil.which("docker") is not None, "install docker")
-    check("KVM device", os.path.exists("/dev/kvm"), "enable KVM or run on a KVM-capable host")
+    check(
+        "KVM device",
+        os.path.exists("/dev/kvm"),
+        "enable KVM or run on a KVM-capable host",
+    )
 
-    print("doctor: build", flush=True)
+    print(bold("doctor: build"), flush=True)
     kernel = cfg.get("defaults", {}).get("kernel", "")
-    check("kernel built", bool(kernel) and os.path.exists(kernel), "pontoon build-kernel")
+    check(
+        "kernel built", bool(kernel) and os.path.exists(kernel), "pontoon build-kernel"
+    )
 
     base_dir = Path(cfg["_base"])
     vms_with_layers = [vm for vm, svc in cfg["services"].items() if svc.get("layers")]
-    built = [vm for vm in vms_with_layers if (base_dir / "vm" / "build" / f"initrd-{vm}.gz").exists()]
-    check(f"initrds built ({len(built)}/{len(vms_with_layers)})", len(built) == len(vms_with_layers), "pontoon build")
+    built = [
+        vm
+        for vm in vms_with_layers
+        if (base_dir / "vm" / "build" / f"initrd-{vm}.gz").exists()
+    ]
+    check(
+        f"initrds built ({len(built)}/{len(vms_with_layers)})",
+        len(built) == len(vms_with_layers),
+        "pontoon build",
+    )
 
-    print("doctor: network", flush=True)
+    print(bold("doctor: network"), flush=True)
     for net_name in cfg["networks"]:
         br = f"br-{net_name}"
         check(f"bridge {br}", iface_exists(br), "sudo pontoon network up")
 
-    print(f"doctor: {'all ok' if ok else 'issues found'}", flush=True)
+    msg = good("all ok") if ok else err("issues found")
+    print(f"doctor: {msg}", flush=True)
     if not ok:
         raise SystemExit(1)
 
@@ -77,6 +99,7 @@ def cmd_build(cfg: dict[str, Any]) -> None:
 def cmd_build_kernel(cfg: dict[str, Any]) -> None:
     """Build the Linux kernel image into vm/build/vmlinuz next to pontoon.yml."""
     import pontoon as _pkg
+
     pkg_root = Path(_pkg.__file__).parent
     kernel_ctx = pkg_root / "kernel"
 
@@ -89,12 +112,18 @@ def cmd_build_kernel(cfg: dict[str, Any]) -> None:
 
     out_dir.mkdir(parents=True, exist_ok=True)
     print("build-kernel: building (this takes ~5 minutes)...", flush=True)
-    subprocess.run([
-        "docker", "build",
-        "-f", str(kernel_ctx / "Dockerfile"),
-        "--output", f"type=local,dest={out_dir}",
-        str(kernel_ctx),
-    ], check=True)
+    subprocess.run(
+        [
+            "docker",
+            "build",
+            "-f",
+            str(kernel_ctx / "Dockerfile"),
+            "--output",
+            f"type=local,dest={out_dir}",
+            str(kernel_ctx),
+        ],
+        check=True,
+    )
     print(f"build-kernel: done → {vmlinuz}", flush=True)
 
 
@@ -113,16 +142,24 @@ def cmd_teardown_net(cfg: dict[str, Any]) -> None:
 def cmd_up(cfg: dict[str, Any]) -> None:
     kernel = cfg.get("defaults", {}).get("kernel", "")
     if not kernel or not os.path.exists(kernel):
-        print(f"error: kernel not found at {kernel!r} — run `pontoon build-kernel` first", file=sys.stderr)
+        print(
+            f"error: kernel not found at {kernel!r} — run `pontoon build-kernel` first",
+            file=sys.stderr,
+        )
         raise SystemExit(1)
 
     base_dir = Path(cfg["_base"])
     missing_initrds = [
-        vm for vm, svc in cfg["services"].items()
-        if svc.get("layers") and not (base_dir / "vm" / "build" / f"initrd-{vm}.gz").exists()
+        vm
+        for vm, svc in cfg["services"].items()
+        if svc.get("layers")
+        and not (base_dir / "vm" / "build" / f"initrd-{vm}.gz").exists()
     ]
     if missing_initrds:
-        print(f"error: initrds not built for: {', '.join(missing_initrds)} — run `pontoon build` first", file=sys.stderr)
+        print(
+            f"error: initrds not built for: {', '.join(missing_initrds)} — run `pontoon build` first",
+            file=sys.stderr,
+        )
         raise SystemExit(1)
 
     state = load_state()
@@ -136,18 +173,18 @@ def cmd_up(cfg: dict[str, Any]) -> None:
     shutil.rmtree(PONTOON_DIR, ignore_errors=True)
     os.makedirs(PONTOON_DIR, exist_ok=True)
 
-    print("up: launching VMs...", flush=True)
+    print(bold("up: launching VMs..."), flush=True)
     pids = launch_vms(cfg)
     save_state({"pids": pids})
 
-    print(f"up: waiting for {len(pids)} VMs to boot...", flush=True)
+    print(bold(f"up: waiting for {len(pids)} VMs to boot..."), flush=True)
     try:
         wait_ready(list(pids.keys()), timeout=120)
     except RuntimeError as e:
         print(f"error: {e}", file=sys.stderr)
         raise SystemExit(1)
 
-    print("up: all VMs ready", flush=True)
+    print(good("up: all VMs ready"), flush=True)
 
 
 def cmd_down(cfg: dict[str, Any]) -> None:
@@ -222,8 +259,15 @@ def cmd_watch(cfg: dict[str, Any]) -> None:
 
     session = "pontoon"
 
-    if subprocess.run(["tmux", "has-session", "-t", session], capture_output=True).returncode == 0:
-        print("watch: attaching to existing dashboard (Ctrl-B d to detach)...", flush=True)
+    if (
+        subprocess.run(
+            ["tmux", "has-session", "-t", session], capture_output=True
+        ).returncode
+        == 0
+    ):
+        print(
+            "watch: attaching to existing dashboard (Ctrl-B d to detach)...", flush=True
+        )
         subprocess.run(["tmux", "attach-session", "-t", session])
         return
 
@@ -242,35 +286,72 @@ def cmd_watch(cfg: dict[str, Any]) -> None:
             f"echo 'Disconnected. Reconnecting in 1s...'; sleep 1; done"
         )
 
-    subprocess.run([
-        "tmux", "new-session", "-d", "-s", session,
-        "-x", "240", "-y", "50",
-        "bash", "-c", interactive_cmd(vms[0]),
-    ])
+    subprocess.run(
+        [
+            "tmux",
+            "new-session",
+            "-d",
+            "-s",
+            session,
+            "-x",
+            "240",
+            "-y",
+            "50",
+            "bash",
+            "-c",
+            interactive_cmd(vms[0]),
+        ]
+    )
     subprocess.run(["tmux", "rename-window", "-t", f"{session}:0", vms[0]])
 
     for vm in vms[1:]:
-        subprocess.run([
-            "tmux", "split-window", "-t", f"{session}:0", "-h",
-            "bash", "-c", interactive_cmd(vm),
-        ])
+        subprocess.run(
+            [
+                "tmux",
+                "split-window",
+                "-t",
+                f"{session}:0",
+                "-h",
+                "bash",
+                "-c",
+                interactive_cmd(vm),
+            ]
+        )
 
     subprocess.run(["tmux", "select-layout", "-t", f"{session}:0", "even-horizontal"])
 
     for net in networks:
-        subprocess.run([
-            "tmux", "split-window", "-t", f"{session}:0", "-h" if net != networks[0] else "-v",
-            "tcpdump", "-i", f"br-{net}", "-n", "-l",
-        ])
+        subprocess.run(
+            [
+                "tmux",
+                "split-window",
+                "-t",
+                f"{session}:0",
+                "-h" if net != networks[0] else "-v",
+                "tcpdump",
+                "-i",
+                f"br-{net}",
+                "-n",
+                "-l",
+            ]
+        )
 
     audit_log = os.path.join(PONTOON_DIR, "mcp-audit.log")
     if not os.path.exists(audit_log):
         with open(audit_log, "w") as f:
             f.write("--- MCP Audit Log ---\n")
-    subprocess.run([
-        "tmux", "split-window", "-t", f"{session}:0", "-v",
-        "tail", "-f", audit_log,
-    ])
+    subprocess.run(
+        [
+            "tmux",
+            "split-window",
+            "-t",
+            f"{session}:0",
+            "-v",
+            "tail",
+            "-f",
+            audit_log,
+        ]
+    )
 
     subprocess.run(["tmux", "select-layout", "-t", f"{session}:0", "tiled"])
     subprocess.run(["tmux", "select-pane", "-t", f"{session}:0.0"])
@@ -289,6 +370,7 @@ def cmd_console(vm_name: str) -> None:
         raise SystemExit(1)
 
     import socket as _socket
+
     s = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
     try:
         s.settimeout(5.0)
@@ -317,7 +399,7 @@ def cmd_console(vm_name: str) -> None:
             if fd in r:
                 try:
                     data = os.read(fd, 1024)
-                    if not data or b'\x1d' in data:
+                    if not data or b"\x1d" in data:
                         break
                     s.sendall(data)
                 except OSError:

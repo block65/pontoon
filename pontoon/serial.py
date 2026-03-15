@@ -9,6 +9,7 @@ import socket
 import time
 from typing import Any
 
+from pontoon.color import good, hi, warn
 from pontoon.qemu import PONTOON_DIR, console_sock, mcp_sock, vm_log
 
 
@@ -41,14 +42,14 @@ def wait_ready(vm_names: list[str], timeout: int = 90) -> None:
                         lines = fds[vm].read()
                         if BOOT_TOKEN in lines:
                             ready.add(vm)
-                            print(f"  [{vm}] ready ({len(ready)}/{len(vm_names)})", flush=True)
+                            print(f"  {good(f'[{vm}]')} ready ({len(ready)}/{len(vm_names)})", flush=True)
                     except OSError:
                         pass
 
             now = time.time()
             if now - last_report >= 10:
                 waiting = sorted(set(vm_names) - ready)
-                print(f"  waiting ({len(ready)}/{len(vm_names)} ready): {', '.join(waiting)}", flush=True)
+                print(f"  {warn('waiting')} ({len(ready)}/{len(vm_names)} ready): {hi(', '.join(waiting))}", flush=True)
                 last_report = now
 
             time.sleep(0.5)
