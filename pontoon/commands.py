@@ -74,6 +74,20 @@ def cmd_teardown_net(cfg: dict[str, Any]) -> None:
 
 
 def cmd_up(cfg: dict[str, Any]) -> None:
+    kernel = cfg.get("defaults", {}).get("kernel", "")
+    if not kernel or not os.path.exists(kernel):
+        print(f"error: kernel not found at {kernel!r} — run `pontoon build-kernel` first", file=sys.stderr)
+        raise SystemExit(1)
+
+    base_dir = Path(cfg["_base"])
+    missing_initrds = [
+        vm for vm, svc in cfg["services"].items()
+        if svc.get("layers") and not (base_dir / "vm" / "build" / f"initrd-{vm}.gz").exists()
+    ]
+    if missing_initrds:
+        print(f"error: initrds not built for: {', '.join(missing_initrds)} — run `pontoon build` first", file=sys.stderr)
+        raise SystemExit(1)
+
     state = load_state()
     already_running = any(pid_alive(p) for p in state.get("pids", {}).values())
     if already_running:
