@@ -31,11 +31,14 @@ def main() -> None:
 
     sub.add_parser("build", help="Build per-VM initrds from layer definitions")
     sub.add_parser("build-kernel", help="Build Linux kernel image (one-time, cached)")
-    sub.add_parser("setup-net", help="One-time host network setup (requires root)")
-    sub.add_parser("teardown-net", help="Remove host bridges and TAPs (requires root)")
     sub.add_parser("up", help="Start all VMs")
     sub.add_parser("down", help="Stop all VMs")
     sub.add_parser("ps", help="Show VM status")
+
+    p_network = sub.add_parser("network", help="Manage host bridges and TAPs")
+    net_sub = p_network.add_subparsers(dest="net_cmd", required=True)
+    net_sub.add_parser("up", help="Create host bridges and TAPs (requires root)")
+    net_sub.add_parser("down", help="Remove host bridges and TAPs (requires root)")
 
     p_logs = sub.add_parser("logs", help="Show VM console log")
     p_logs.add_argument("vm")
@@ -85,10 +88,11 @@ def main() -> None:
         cmd_build(cfg)
     elif args.cmd == "build-kernel":
         cmd_build_kernel(cfg)
-    elif args.cmd == "setup-net":
-        cmd_setup_net(cfg)
-    elif args.cmd == "teardown-net":
-        cmd_teardown_net(cfg)
+    elif args.cmd == "network":
+        if args.net_cmd == "up":
+            cmd_setup_net(cfg)
+        elif args.net_cmd == "down":
+            cmd_teardown_net(cfg)
     elif args.cmd == "up":
         cmd_up(cfg)
     elif args.cmd == "down":
