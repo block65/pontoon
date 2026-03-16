@@ -50,7 +50,7 @@ def main() -> None:
     p_logs.add_argument("vm", nargs="?", default=None)
     p_logs.add_argument("--lines", type=int, default=50)
 
-p_exec = sub.add_parser("exec", help="Execute command in VM via serial")
+    p_exec = sub.add_parser("exec", help="Execute command in VM via serial")
     p_exec.add_argument("vm")
     p_exec.add_argument("command")
     p_exec.add_argument("--user", "-u", default="pontoon", help="User to run command as (default: pontoon)")
