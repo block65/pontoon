@@ -23,8 +23,9 @@ def main() -> None:
         description="Pontoon — QEMU microVM orchestrator",
     )
     ap.add_argument(
-        "--compose", "-f",
+        "--file", "--compose", "-f",
         metavar="FILE",
+        dest="compose",
         help="Path to pontoon.yml (default: walk up from CWD)",
     )
     sub = ap.add_subparsers(dest="cmd", required=True)
