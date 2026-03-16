@@ -234,16 +234,21 @@ def handle_tool_call(name: str, args: dict[str, Any], cfg: dict[str, Any]) -> di
             return _mcp_text(out)
 
         elif name == "vm_exec":
+            user = args.get("user", "pontoon")
+            if user == "root" and cfg["services"].get(args["vm"], {}).get("deny_root"):
+                return {"content": [{"type": "text", "text": f"error: root exec denied on {args['vm']}"}], "isError": True}
             result = serial_send_recv(
                 args["vm"], args["command"],
                 timeout_s=args.get("timeout_s", 10),
-                user=args.get("user", "pontoon"),
+                user=user,
             )
             return _mcp_text(result)
 
         elif name == "vm_exec_bg":
             import shlex as _shlex
             user = args.get("user", "pontoon")
+            if user == "root" and cfg["services"].get(args["vm"], {}).get("deny_root"):
+                return {"content": [{"type": "text", "text": f"error: root exec denied on {args['vm']}"}], "isError": True}
             inner_cmd = args["command"]
             if user and user != "root":
                 inner_cmd = f"su {user} -s /bin/sh -c {_shlex.quote(inner_cmd)}"
