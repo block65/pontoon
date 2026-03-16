@@ -236,6 +236,29 @@ def cmd_down(cfg: dict[str, Any]) -> None:
     print("down: all VMs stopped", flush=True)
 
 
+def _find_orphaned_qemu(cfg: dict[str, Any], known_pids: set[int]) -> dict[str, int]:
+    """Find QEMU processes for our VMs that aren't in the state file."""
+    orphans: dict[str, int] = {}
+    try:
+        out = subprocess.check_output(
+            ["pgrep", "-a", "-x", "qemu-system-x86_64"], text=True, stderr=subprocess.DEVNULL
+        )
+    except subprocess.CalledProcessError:
+        return orphans
+    for line in out.splitlines():
+        parts = line.split(None, 1)
+        if len(parts) < 2:
+            continue
+        pid, cmdline = int(parts[0]), parts[1]
+        if pid in known_pids:
+            continue
+        for vm_name in cfg["services"]:
+            if f"/{vm_name}-console.sock" in cmdline:
+                orphans[vm_name] = pid
+                break
+    return orphans
+
+
 def cmd_status(cfg: dict[str, Any]) -> None:
     state = load_state()
     pids = state.get("pids", {})
@@ -244,22 +267,27 @@ def cmd_status(cfg: dict[str, Any]) -> None:
         print("status: range is down", flush=True)
         return
 
+    orphans = _find_orphaned_qemu(cfg, set(pids.values()))
+
     print("status:", flush=True)
     for vm_name in cfg["services"]:
         pid = pids.get(vm_name)
         if pid and pid_alive(pid):
             sock = console_sock(vm_name)
-            sock_status = "console=ok" if os.path.exists(sock) else "console=missing"
-            print(f"  [{vm_name}] running (pid={pid}, {sock_status})", flush=True)
+            sock_ok = os.path.exists(sock)
+            print(f"  {good(f'[{vm_name}]')} running pid={pid} console={'ok' if sock_ok else 'missing'}", flush=True)
+        elif vm_name in orphans:
+            opid = orphans[vm_name]
+            print(f"  {warn(f'[{vm_name}]')} orphaned pid={opid} (not in state — run pontoon restart {vm_name})", flush=True)
         elif pid:
-            print(f"  [{vm_name}] dead (pid={pid} no longer alive)", flush=True)
+            print(f"  {err(f'[{vm_name}]')} dead pid={pid} gone", flush=True)
         else:
-            print(f"  [{vm_name}] unknown (not in state)", flush=True)
+            print(f"  {err(f'[{vm_name}]')} not running", flush=True)
 
     for net_name in cfg["networks"]:
         br = f"br-{net_name}"
-        status = "up" if iface_exists(br) else "missing"
-        print(f"  [network/{net_name}] bridge={br} ({status})", flush=True)
+        up = iface_exists(br)
+        print(f"  {good('[net]') if up else warn('[net]')} {net_name} bridge={br} {'up' if up else 'missing'}", flush=True)
 
 
 def cmd_logs(cfg: dict[str, Any], vm_name: str | None = None, lines: int = 50) -> None:
