@@ -17,12 +17,15 @@ def _gen_dockerfile(
     packages: list[str],
     file_copies: list[tuple[str, str]],
     chmod_paths: list[str],
+    run_cmds: list[str],
 ) -> str:
     lines = [f"FROM alpine:{alpine_tag}"]
-    lines.append("RUN mkdir -p /mnt/share /svc")
+    lines.append("RUN mkdir -p /mnt/share /svc && adduser -D pontoon")
     if packages:
         pkg_str = " \\\n        ".join(packages)
         lines.append(f"RUN apk add --no-cache \\\n        {pkg_str}")
+    for cmd in run_cmds:
+        lines.append(f"RUN {cmd}")
     for ctx_src, img_dest in file_copies:
         lines.append(f"COPY {ctx_src} {img_dest}")
     if chmod_paths:
@@ -80,6 +83,13 @@ def build_layers(cfg: dict[str, Any], base_dir: Path, only: str | None = None) -
             for layer in layers
             for pkg in layer.get("packages", [])
         })
+
+        # run: commands — executed in layer order after package install
+        all_run_cmds = [
+            cmd
+            for layer in layers
+            for cmd in layer.get("run", [])
+        ]
 
         # Assemble build context
         ctx_dir = build_dir / f"ctx-{vm_name}"
@@ -152,7 +162,7 @@ def build_layers(cfg: dict[str, Any], base_dir: Path, only: str | None = None) -
         file_copies += [(ctx_rel, img_dest) for img_dest, ctx_rel in sorted(seen.items())]
 
         # Generate and write Dockerfile
-        dockerfile = _gen_dockerfile(alpine_tag, all_packages, file_copies, chmod_paths)
+        dockerfile = _gen_dockerfile(alpine_tag, all_packages, file_copies, chmod_paths, all_run_cmds)
         (ctx_dir / "Dockerfile").write_text(dockerfile)
 
         # docker build → extract rootfs

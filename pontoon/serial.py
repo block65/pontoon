@@ -81,7 +81,7 @@ def _audit_log(vm_name: str, direction: str, content: str) -> None:
 # ── serial console interaction ─────────────────────────────────────────────────
 
 
-def serial_send_recv(vm_name: str, command: str, timeout_s: int = 30) -> str:
+def serial_send_recv(vm_name: str, command: str, timeout_s: int = 30, user: str = "pontoon") -> str:
     """Send a command to a VM via the MCP serial channel and return its output."""
     sock_path = mcp_sock(vm_name)
     _audit_log(vm_name, "REQ", command)
@@ -108,15 +108,17 @@ def serial_send_recv(vm_name: str, command: str, timeout_s: int = 30) -> str:
         except OSError:
             pass
 
-        full_cmd = (
+        inner = (
             f"export TERM=dumb; "
-            f"stty -echo 2>/dev/null; "
             f"export PATH=/mnt/share/{vm_name}:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin; "
             f"{command}; "
-            f"RET=$?; "
-            f"stty echo 2>/dev/null; "
-            f"echo \"{sentinel}:$RET\"\n"
+            f"echo \"{sentinel}:$?\""
         )
+        if user and user != "root":
+            wrapped = f"su {user} -s /bin/sh -c {inner!r}"
+        else:
+            wrapped = inner
+        full_cmd = f"stty -echo 2>/dev/null; {wrapped}; stty echo 2>/dev/null\n"
         s.sendall(full_cmd.encode())
 
         buf = b""

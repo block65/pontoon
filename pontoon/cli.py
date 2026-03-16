@@ -54,6 +54,7 @@ def main() -> None:
     p_exec = sub.add_parser("exec", help="Execute command in VM via serial")
     p_exec.add_argument("vm")
     p_exec.add_argument("command")
+    p_exec.add_argument("--user", "-u", default="pontoon", help="User to run command as (default: pontoon)")
     p_exec.add_argument("--timeout", type=int, default=10)
 
     sub.add_parser("watch", help="Open tmux dashboard")
@@ -111,7 +112,7 @@ def main() -> None:
         cmd_tcpdump(cfg, args.network, args.filter)
     elif args.cmd == "exec":
         try:
-            print(serial_send_recv(args.vm, args.command, timeout_s=args.timeout))
+            print(serial_send_recv(args.vm, args.command, timeout_s=args.timeout, user=args.user))
         except Exception as e:
             print(f"error: {e}", file=sys.stderr)
             raise SystemExit(1)
