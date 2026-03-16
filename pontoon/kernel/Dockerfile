@@ -84,6 +84,10 @@ RUN ./scripts/config \
     -e AIO \
     `# --- File locking (needed by prometheus, mariadb: flock/fcntl) ---` \
     -e FILE_LOCKING \
+    `# --- POSIX timers (needed by postgres/mariadb: SIGALRM/setitimer) ---` \
+    -e POSIX_TIMERS \
+    `# --- Packet socket (needed by nmap raw socket mode: AF_PACKET) ---` \
+    -e PACKET \
     -d MODULES
 
 RUN make olddefconfig
