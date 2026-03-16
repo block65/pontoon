@@ -37,6 +37,8 @@ def main() -> None:
     sub.add_parser("up", help="Start all VMs")
     sub.add_parser("down", help="Stop all VMs")
     sub.add_parser("ps", help="Show VM status")
+    p_restart = sub.add_parser("restart", help="Restart a single VM")
+    p_restart.add_argument("vm")
 
     p_network = sub.add_parser("network", help="Manage host bridges and TAPs")
     net_sub = p_network.add_subparsers(dest="net_cmd", required=True)
@@ -76,6 +78,7 @@ def main() -> None:
         cmd_doctor,
         cmd_down,
         cmd_logs,
+        cmd_restart_vm,
         cmd_setup_net,
         cmd_status,
         cmd_tcpdump,
@@ -105,6 +108,8 @@ def main() -> None:
         cmd_up(cfg)
     elif args.cmd == "down":
         cmd_down(cfg)
+    elif args.cmd == "restart":
+        cmd_restart_vm(cfg, args.vm)
     elif args.cmd == "ps":
         cmd_status(cfg)
     elif args.cmd == "logs":

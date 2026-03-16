@@ -167,6 +167,14 @@ TOOLS: dict[str, dict[str, Any]] = {
             "required": ["vm", "host", "port"],
         },
     },
+    "vm_restart": {
+        "description": "Restart a single VM — kills the QEMU process, relaunches it, and waits for boot. Use when a VM is unresponsive or needs a clean state.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"vm": {"type": "string"}},
+            "required": ["vm"],
+        },
+    },
     "vm_ps": {
         "description": "List running processes on a VM",
         "inputSchema": {
@@ -333,6 +341,11 @@ def handle_tool_call(name: str, args: dict[str, Any], cfg: dict[str, Any]) -> di
             result = serial_send_recv(vm, probe_cmd, timeout_s=timeout_s + 3)
             exit_code = result.strip().splitlines()[-1] if result.strip() else "1"
             return _mcp_text(json.dumps({"open": exit_code.strip() == "0", "host": host, "port": port}))
+
+        elif name == "vm_restart":
+            from pontoon.commands import cmd_restart_vm
+            out = _capture_output(lambda: cmd_restart_vm(cfg, args["vm"]))
+            return _mcp_text(out)
 
         elif name == "vm_ps":
             result = serial_send_recv(args["vm"], "ps -o pid,comm,args 2>/dev/null || ps aux", timeout_s=10)

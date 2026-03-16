@@ -15,6 +15,7 @@ from pontoon.network import iface_exists, setup_network, teardown_network, tap_n
 from pontoon.qemu import (
     PONTOON_DIR,
     kill_gracefully,
+    launch_vm,
     launch_vms,
     load_state,
     pid_alive,
@@ -128,6 +129,32 @@ def cmd_build_kernel(cfg: dict[str, Any]) -> None:
         check=True,
     )
     print(f"build-kernel: done → {vmlinuz}", flush=True)
+
+
+def cmd_restart_vm(cfg: dict[str, Any], vm_name: str) -> None:
+    if vm_name not in cfg["services"]:
+        print(f"error: unknown VM {vm_name!r}", file=sys.stderr)
+        raise SystemExit(1)
+
+    state = load_state()
+    pid = state.get("pids", {}).get(vm_name)
+    if pid and pid_alive(pid):
+        print(f"restart: stopping {vm_name} (pid={pid})...", flush=True)
+        kill_gracefully(pid)
+
+    # Truncate old log so wait_ready sees a fresh BOOT_COMPLETE_V2
+    log = vm_log(vm_name)
+    if os.path.exists(log):
+        open(log, "w").close()
+
+    print(f"restart: launching {vm_name}...", flush=True)
+    new_pid = launch_vm(vm_name, cfg["services"][vm_name], cfg)
+    state.setdefault("pids", {})[vm_name] = new_pid
+    save_state(state)
+
+    print(f"restart: waiting for {vm_name} to boot...", flush=True)
+    wait_ready([vm_name], timeout=120)
+    print(f"restart: {vm_name} ready", flush=True)
 
 
 def cmd_setup_net(cfg: dict[str, Any]) -> None:
