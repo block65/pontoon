@@ -49,6 +49,7 @@ TOOLS: dict[str, dict[str, Any]] = {
                 "vm": {"type": "string", "description": "VM name"},
                 "command": {"type": "string", "description": "Shell command to run"},
                 "timeout_s": {"type": "integer", "default": 10},
+                "user": {"type": "string", "default": "pontoon", "description": "User to run command as. Default 'pontoon' (unprivileged). Use 'root' only for operations that require it (e.g. tcpdump inside a VM, reading protected files). Cannot modify network interfaces, routing, or iptables even as root — those are managed by pontoon."},
             },
             "required": ["vm", "command"],
         },
@@ -61,6 +62,7 @@ TOOLS: dict[str, dict[str, Any]] = {
                 "vm": {"type": "string"},
                 "command": {"type": "string"},
                 "log_tag": {"type": "string"},
+                "user": {"type": "string", "default": "pontoon"},
             },
             "required": ["vm", "command", "log_tag"],
         },
@@ -225,13 +227,15 @@ def handle_tool_call(name: str, args: dict[str, Any], cfg: dict[str, Any]) -> di
 
         elif name == "vm_exec":
             result = serial_send_recv(
-                args["vm"], args["command"], timeout_s=args.get("timeout_s", 10)
+                args["vm"], args["command"],
+                timeout_s=args.get("timeout_s", 10),
+                user=args.get("user", "pontoon"),
             )
             return _mcp_text(result)
 
         elif name == "vm_exec_bg":
             bg_cmd = f"nohup sh -c {json.dumps(args['command'])} > /tmp/{args['log_tag']}.log 2>&1 &"
-            serial_send_recv(args["vm"], bg_cmd, timeout_s=5)
+            serial_send_recv(args["vm"], bg_cmd, timeout_s=5, user=args.get("user", "pontoon"))
             return _mcp_text(f"started background command, logging to /tmp/{args['log_tag']}.log")
 
         elif name == "vm_tail":
