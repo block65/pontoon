@@ -242,8 +242,13 @@ def handle_tool_call(name: str, args: dict[str, Any], cfg: dict[str, Any]) -> di
             return _mcp_text(result)
 
         elif name == "vm_exec_bg":
-            bg_cmd = f"nohup sh -c {json.dumps(args['command'])} > /tmp/{args['log_tag']}.log 2>&1 &"
-            serial_send_recv(args["vm"], bg_cmd, timeout_s=5, user=args.get("user", "pontoon"))
+            import shlex as _shlex
+            user = args.get("user", "pontoon")
+            inner_cmd = args["command"]
+            if user and user != "root":
+                inner_cmd = f"su {user} -s /bin/sh -c {_shlex.quote(inner_cmd)}"
+            bg_cmd = f"nohup sh -c {_shlex.quote(inner_cmd)} > /tmp/{args['log_tag']}.log 2>&1 &"
+            serial_send_recv(args["vm"], bg_cmd, timeout_s=5, user="root")
             return _mcp_text(f"started background command, logging to /tmp/{args['log_tag']}.log")
 
         elif name == "vm_tail":

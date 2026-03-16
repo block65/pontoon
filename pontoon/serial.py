@@ -9,6 +9,8 @@ import socket
 import time
 from typing import Any
 
+import shlex
+
 from pontoon.color import good, hi, warn
 from pontoon.qemu import PONTOON_DIR, console_sock, mcp_sock, vm_log
 
@@ -115,7 +117,7 @@ def serial_send_recv(vm_name: str, command: str, timeout_s: int = 30, user: str 
             f"echo \"{sentinel}:$?\""
         )
         if user and user != "root":
-            wrapped = f"su {user} -s /bin/sh -c {inner!r}"
+            wrapped = f"su {user} -s /bin/sh -c {shlex.quote(inner)}"
         else:
             wrapped = inner
         full_cmd = f"stty -echo 2>/dev/null; {wrapped}; stty echo 2>/dev/null\n"
