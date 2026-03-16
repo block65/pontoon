@@ -125,7 +125,7 @@ def main() -> None:
     elif args.cmd == "console":
         cmd_console(args.vm)
     elif args.cmd == "mcp":
-        serve_mcp(cfg)
+        serve_mcp(cfg, compose_path=compose_path)
 
 
 if __name__ == "__main__":

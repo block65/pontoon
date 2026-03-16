@@ -150,8 +150,15 @@ def serial_send_recv(vm_name: str, command: str, timeout_s: int = 30, user: str 
                 time.sleep(0.5)
                 raise
 
+        # Send interrupt and drain so the console is left in a clean state
         s.sendall(b"\x03")
-        time.sleep(0.5)
+        time.sleep(0.3)
+        try:
+            s.settimeout(0.3)
+            while s.recv(4096):
+                pass
+        except (socket.timeout, OSError):
+            pass
         raise TimeoutError(f"vm_exec timeout after {timeout_s}s on {vm_name}")
 
     finally:

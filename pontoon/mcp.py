@@ -252,7 +252,7 @@ def handle_tool_call(name: str, args: dict[str, Any], cfg: dict[str, Any]) -> di
             inner_cmd = args["command"]
             if user and user != "root":
                 inner_cmd = f"su {user} -s /bin/sh -c {_shlex.quote(inner_cmd)}"
-            bg_cmd = f"nohup sh -c {_shlex.quote(inner_cmd)} > /tmp/{args['log_tag']}.log 2>&1 &"
+            bg_cmd = f"({inner_cmd} >/tmp/{args['log_tag']}.log 2>&1) &"
             serial_send_recv(args["vm"], bg_cmd, timeout_s=5, user="root")
             return _mcp_text(f"started background command, logging to /tmp/{args['log_tag']}.log")
 
@@ -392,7 +392,7 @@ def handle_tool_call(name: str, args: dict[str, Any], cfg: dict[str, Any]) -> di
         return {"content": [{"type": "text", "text": f"error: {e}"}], "isError": True}
 
 
-def serve_mcp(cfg: dict[str, Any]) -> None:
+def serve_mcp(cfg: dict[str, Any], compose_path: str | None = None) -> None:
     """stdio MCP server — JSON-RPC 2.0."""
 
     def send(obj: dict[str, Any]) -> None:
@@ -403,6 +403,9 @@ def serve_mcp(cfg: dict[str, Any]) -> None:
         {"name": name, "description": spec["description"], "inputSchema": spec["inputSchema"]}
         for name, spec in TOOLS.items()
     ]
+
+    config_mtime = os.path.getmtime(compose_path) if compose_path else None
+    config_stale = False
 
     for raw_line in sys.stdin:
         raw_line = raw_line.strip()
@@ -435,6 +438,11 @@ def serve_mcp(cfg: dict[str, Any]) -> None:
             send({"jsonrpc": "2.0", "id": req_id, "result": {"tools": tools_list}})
 
         elif method == "tools/call":
+            if compose_path and not config_stale:
+                if os.path.getmtime(compose_path) != config_mtime:
+                    config_stale = True
+                    sys.stderr.write(f"[pontoon] warning: {compose_path} changed since MCP started — restart to pick up changes\n")
+                    sys.stderr.flush()
             tool_name = params.get("name", "")
             tool_args = params.get("arguments", {})
             result = handle_tool_call(tool_name, tool_args, cfg)
