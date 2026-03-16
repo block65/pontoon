@@ -88,12 +88,15 @@ def cmd_doctor(cfg: dict[str, Any]) -> None:
         raise SystemExit(1)
 
 
-def cmd_build(cfg: dict[str, Any]) -> None:
+def cmd_build(cfg: dict[str, Any], vm: str | None = None) -> None:
     """Build per-VM initrds from layer definitions."""
     for key, val in cfg.get("build", {}).get("env", {}).items():
         os.environ.setdefault(key, str(val))
+    if vm and vm not in cfg["services"]:
+        print(f"error: unknown VM {vm!r}", file=sys.stderr)
+        raise SystemExit(1)
     base_dir = Path(cfg["_base"])
-    build_layers(cfg, base_dir)
+    build_layers(cfg, base_dir, only=vm)
 
 
 def cmd_build_kernel(cfg: dict[str, Any]) -> None:

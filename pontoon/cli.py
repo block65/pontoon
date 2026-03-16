@@ -31,7 +31,8 @@ def main() -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("doctor", help="Check all prerequisites")
-    sub.add_parser("build", help="Build per-VM initrds from layer definitions")
+    p_build = sub.add_parser("build", help="Build per-VM initrds from layer definitions")
+    p_build.add_argument("vm", nargs="?", default=None, help="Build only this VM (default: all)")
     sub.add_parser("build-kernel", help="Build Linux kernel image (one-time, cached)")
     sub.add_parser("up", help="Start all VMs")
     sub.add_parser("down", help="Stop all VMs")
@@ -90,7 +91,7 @@ def main() -> None:
     if args.cmd == "doctor":
         cmd_doctor(cfg)
     elif args.cmd == "build":
-        cmd_build(cfg)
+        cmd_build(cfg, vm=args.vm)
     elif args.cmd == "build-kernel":
         cmd_build_kernel(cfg)
     elif args.cmd == "network":

@@ -39,7 +39,7 @@ def _resolve_layer_dir(name: str, local_layers: Path, stdlib_layers: Path) -> Pa
     return local_layers / name  # will produce a clean FileNotFoundError below
 
 
-def build_layers(cfg: dict[str, Any], base_dir: Path) -> None:
+def build_layers(cfg: dict[str, Any], base_dir: Path, only: str | None = None) -> None:
     """Build per-VM initrds from layer definitions.
 
     Each layer is resolved individually: consumer layers/ next to pontoon.yml
@@ -55,6 +55,8 @@ def build_layers(cfg: dict[str, Any], base_dir: Path) -> None:
     alpine_tag = cfg.get("defaults", {}).get("alpine", "3.21")
 
     for vm_name, svc in cfg["services"].items():
+        if only and vm_name != only:
+            continue
         layer_names = svc.get("layers", [])
         if not layer_names:
             continue
