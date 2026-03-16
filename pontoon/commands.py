@@ -243,16 +243,50 @@ def cmd_logs(cfg: dict[str, Any], vm_name: str | None = None, lines: int = 50) -
         for line in all_lines[-lines:]:
             print(line, end="")
     else:
-        # Stream all VM logs + MCP audit log
-        paths = [vm_log(vm) for vm in cfg["services"]]
+        import threading
+        from pontoon.color import hi, warn
+
+        targets = {vm: vm_log(vm) for vm in cfg["services"]}
         audit = os.path.join(PONTOON_DIR, "mcp-audit.log")
         if os.path.exists(audit):
-            paths.append(audit)
-        existing = [p for p in paths if os.path.exists(p)]
-        if not existing:
+            targets["mcp"] = audit
+
+        if not any(os.path.exists(p) for p in targets.values()):
             print("no logs found — are VMs running?", file=sys.stderr)
             raise SystemExit(1)
-        os.execvp("tail", ["tail", "-f", "-n", str(lines), *existing])
+
+        def tail(label: str, path: str) -> None:
+            prefix = warn(f"[mcp]") if label == "mcp" else hi(f"[{label}]")
+            while not os.path.exists(path):
+                import time; time.sleep(0.2)
+            with open(path, "r", errors="replace") as f:
+                # Seek to show only last `lines` lines
+                f.seek(0, 2)
+                size = f.tell()
+                # Read tail by scanning backwards
+                chunk = min(size, lines * 120)
+                f.seek(max(0, size - chunk))
+                initial = f.read().splitlines()[-lines:]
+                for line in initial:
+                    print(f"{prefix} {line}", flush=True)
+                while True:
+                    line = f.readline()
+                    if line:
+                        print(f"{prefix} {line}", end="", flush=True)
+                    else:
+                        import time; time.sleep(0.1)
+
+        threads = [
+            threading.Thread(target=tail, args=(label, path), daemon=True)
+            for label, path in targets.items()
+        ]
+        for t in threads:
+            t.start()
+        try:
+            for t in threads:
+                t.join()
+        except KeyboardInterrupt:
+            pass
 
 
 def cmd_tcpdump(cfg: dict[str, Any], network: str, filters: list[str]) -> None:
