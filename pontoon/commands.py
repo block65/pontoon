@@ -269,25 +269,27 @@ def cmd_status(cfg: dict[str, Any]) -> None:
 
     orphans = _find_orphaned_qemu(cfg, set(pids.values()))
 
-    print("status:", flush=True)
+    print("status:\n", flush=True)
+    print("  networks:", flush=True)
     for net_name in cfg["networks"]:
         br = f"br-{net_name}"
         up = iface_exists(br)
-        print(f"  {good(f'[{net_name}]') if up else warn(f'[{net_name}]')} bridge={br} {'up' if up else 'missing'}", flush=True)
+        print(f"    {good(f'[{net_name}]') if up else warn(f'[{net_name}]')} bridge={br} {'up' if up else 'missing'}", flush=True)
 
+    print("\n  vms:", flush=True)
     for vm_name in cfg["services"]:
         pid = pids.get(vm_name)
         if pid and pid_alive(pid):
             sock = console_sock(vm_name)
             sock_ok = os.path.exists(sock)
-            print(f"  {good(f'[{vm_name}]')} running pid={pid} console={'ok' if sock_ok else 'missing'}", flush=True)
+            print(f"    {good(f'[{vm_name}]')} running pid={pid} console={'ok' if sock_ok else 'missing'}", flush=True)
         elif vm_name in orphans:
             opid = orphans[vm_name]
-            print(f"  {warn(f'[{vm_name}]')} orphaned pid={opid} (not in state — run pontoon restart {vm_name})", flush=True)
+            print(f"    {warn(f'[{vm_name}]')} orphaned pid={opid} (not in state — run pontoon restart {vm_name})", flush=True)
         elif pid:
-            print(f"  {err(f'[{vm_name}]')} dead pid={pid} gone", flush=True)
+            print(f"    {err(f'[{vm_name}]')} dead pid={pid} gone", flush=True)
         else:
-            print(f"  {err(f'[{vm_name}]')} not running", flush=True)
+            print(f"    {err(f'[{vm_name}]')} not running", flush=True)
 
 
 def cmd_logs(cfg: dict[str, Any], vm_name: str | None = None, lines: int = 50) -> None:
