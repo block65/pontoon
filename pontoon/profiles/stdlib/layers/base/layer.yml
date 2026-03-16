@@ -3,8 +3,5 @@ packages:
   - iperf3
   - iproute2
   - iptables
-  - libcap-utils
   - socat
   - tcpdump
-run:
-  - setcap cap_net_raw+eip /usr/sbin/tcpdump
