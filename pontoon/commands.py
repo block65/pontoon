@@ -232,15 +232,27 @@ def cmd_status(cfg: dict[str, Any]) -> None:
         print(f"  [network/{net_name}] bridge={br} ({status})", flush=True)
 
 
-def cmd_logs(cfg: dict[str, Any], vm_name: str, lines: int = 50) -> None:
-    log_path = vm_log(vm_name)
-    if not os.path.exists(log_path):
-        print(f"no log found for {vm_name} at {log_path}", file=sys.stderr)
-        return
-    with open(log_path) as f:
-        all_lines = f.readlines()
-    for line in all_lines[-lines:]:
-        print(line, end="")
+def cmd_logs(cfg: dict[str, Any], vm_name: str | None = None, lines: int = 50) -> None:
+    if vm_name:
+        log_path = vm_log(vm_name)
+        if not os.path.exists(log_path):
+            print(f"no log found for {vm_name} at {log_path}", file=sys.stderr)
+            return
+        with open(log_path) as f:
+            all_lines = f.readlines()
+        for line in all_lines[-lines:]:
+            print(line, end="")
+    else:
+        # Stream all VM logs + MCP audit log
+        paths = [vm_log(vm) for vm in cfg["services"]]
+        audit = os.path.join(PONTOON_DIR, "mcp-audit.log")
+        if os.path.exists(audit):
+            paths.append(audit)
+        existing = [p for p in paths if os.path.exists(p)]
+        if not existing:
+            print("no logs found — are VMs running?", file=sys.stderr)
+            raise SystemExit(1)
+        os.execvp("tail", ["tail", "-f", "-n", str(lines), *existing])
 
 
 def cmd_tcpdump(cfg: dict[str, Any], network: str, filters: list[str]) -> None:

@@ -41,8 +41,8 @@ def main() -> None:
     net_sub.add_parser("up", help="Create host bridges and TAPs (requires root)")
     net_sub.add_parser("down", help="Remove host bridges and TAPs (requires root)")
 
-    p_logs = sub.add_parser("logs", help="Show VM console log")
-    p_logs.add_argument("vm")
+    p_logs = sub.add_parser("logs", help="Stream VM logs (all VMs if no name given)")
+    p_logs.add_argument("vm", nargs="?", default=None)
     p_logs.add_argument("--lines", type=int, default=50)
 
     p_tcpdump = sub.add_parser("tcpdump", help="Run tcpdump on a network bridge")
