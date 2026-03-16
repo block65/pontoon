@@ -222,21 +222,6 @@ def launch_vm(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any]) -> int:
 def launch_vms(cfg: dict[str, Any]) -> dict[str, int]:
     pids: dict[str, int] = {}
     for vm_name, svc in cfg["services"].items():
-        share_dir = f"{PONTOON_DIR}/share/{vm_name}"
-        os.makedirs(share_dir, exist_ok=True)
-
-        cmd = build_qemu_cmd(vm_name, svc, cfg)
-
-        qemu_log = vm_log(vm_name) + ".qemu"
-        with open(qemu_log, "w") as qemu_log_f:
-            proc = subprocess.Popen(
-                cmd,
-                stdin=subprocess.DEVNULL,
-                stdout=qemu_log_f,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-                preexec_fn=_drop_privs_preexec,
-            )
         pid = launch_vm(vm_name, svc, cfg)
         pids[vm_name] = pid
         print(f"  [{vm_name}] launched (pid={pid})", flush=True)
