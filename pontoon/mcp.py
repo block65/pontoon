@@ -265,6 +265,8 @@ def handle_tool_call(name: str, args: dict[str, Any], cfg: dict[str, Any]) -> di
 
         elif name == "vm_inject":
             vm = args["vm"]
+            if cfg["services"].get(vm, {}).get("deny_cp"):
+                return {"content": [{"type": "text", "text": f"error: file injection denied on {vm}"}], "isError": True}
             share_dir = f"{PONTOON_DIR}/share/{vm}"
             os.makedirs(share_dir, exist_ok=True)
             dest_name = os.path.basename(args["vm_path"])
@@ -302,6 +304,8 @@ def handle_tool_call(name: str, args: dict[str, Any], cfg: dict[str, Any]) -> di
 
         elif name == "vm_cp":
             vm = args["vm"]
+            if cfg["services"].get(vm, {}).get("deny_cp"):
+                return {"content": [{"type": "text", "text": f"error: file copy denied on {vm}"}], "isError": True}
             src = args["src"]
             dst = args["dst"]
             share_dir = f"{PONTOON_DIR}/share/{vm}"

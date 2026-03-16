@@ -104,6 +104,11 @@
           "type": "boolean",
           "description": "If true, MCP vm_exec and vm_exec_bg will reject user=root on this VM",
           "default": false
+        },
+        "deny_cp": {
+          "type": "boolean",
+          "description": "If true, MCP vm_cp and vm_inject will be blocked on this VM",
+          "default": false
         }
       }
     },
