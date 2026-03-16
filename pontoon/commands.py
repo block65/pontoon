@@ -255,8 +255,11 @@ def cmd_logs(cfg: dict[str, Any], vm_name: str | None = None, lines: int = 50) -
             print("no logs found — are VMs running?", file=sys.stderr)
             raise SystemExit(1)
 
+        width = max(len(l) for l in targets)
+
         def tail(label: str, path: str) -> None:
-            prefix = warn(f"[mcp]") if label == "mcp" else hi(f"[{label}]")
+            padded = label.ljust(width)
+            prefix = warn(f"[{padded}]") if label == "mcp" else hi(f"[{padded}]")
             while not os.path.exists(path):
                 import time; time.sleep(0.2)
             with open(path, "r", errors="replace") as f:
