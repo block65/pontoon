@@ -274,7 +274,7 @@ def cmd_status(cfg: dict[str, Any]) -> None:
     for net_name in cfg["networks"]:
         br = f"br-{net_name}"
         up = iface_exists(br)
-        print(f"    {good(f'[{net_name}]') if up else warn(f'[{net_name}]')} bridge={br} {'up' if up else 'missing'}", flush=True)
+        print(f"    {good(f'[{net_name}]') if up else warn(f'[{net_name}]')} {'up' if up else 'missing'} bridge={br}", flush=True)
 
     print("\n  vms:", flush=True)
     for vm_name in cfg["services"]:
