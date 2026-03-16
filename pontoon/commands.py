@@ -270,6 +270,11 @@ def cmd_status(cfg: dict[str, Any]) -> None:
     orphans = _find_orphaned_qemu(cfg, set(pids.values()))
 
     print("status:", flush=True)
+    for net_name in cfg["networks"]:
+        br = f"br-{net_name}"
+        up = iface_exists(br)
+        print(f"  {good('[net]') if up else warn('[net]')} {net_name} bridge={br} {'up' if up else 'missing'}", flush=True)
+
     for vm_name in cfg["services"]:
         pid = pids.get(vm_name)
         if pid and pid_alive(pid):
@@ -283,11 +288,6 @@ def cmd_status(cfg: dict[str, Any]) -> None:
             print(f"  {err(f'[{vm_name}]')} dead pid={pid} gone", flush=True)
         else:
             print(f"  {err(f'[{vm_name}]')} not running", flush=True)
-
-    for net_name in cfg["networks"]:
-        br = f"br-{net_name}"
-        up = iface_exists(br)
-        print(f"  {good('[net]') if up else warn('[net]')} {net_name} bridge={br} {'up' if up else 'missing'}", flush=True)
 
 
 def cmd_logs(cfg: dict[str, Any], vm_name: str | None = None, lines: int = 50) -> None:
