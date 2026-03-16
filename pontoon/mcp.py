@@ -38,7 +38,11 @@ TOOLS: dict[str, dict[str, Any]] = {
         "inputSchema": {"type": "object", "properties": {}},
     },
     "vm_exec": {
-        "description": "Run a command in a VM via serial console",
+        "description": (
+            "Run a shell command inside a VM as the unprivileged 'pontoon' user. "
+            "Cannot modify network interfaces, routing tables, iptables rules, or kill root-owned daemons. "
+            "Use vm_exec_bg for long-running commands."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -50,7 +54,7 @@ TOOLS: dict[str, dict[str, Any]] = {
         },
     },
     "vm_exec_bg": {
-        "description": "Run a background command in a VM, logging to /tmp/<log_tag>.log",
+        "description": "Run a long-running command inside a VM in the background as the unprivileged 'pontoon' user. Output is written to /tmp/<log_tag>.log inside the VM. Use vm_tail to read it.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -86,7 +90,7 @@ TOOLS: dict[str, dict[str, Any]] = {
         },
     },
     "vm_logs": {
-        "description": "Read last N lines of VM console log (host-side)",
+        "description": "Read the last N lines of a VM's console log from the HOST. Does not exec into the VM.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -107,8 +111,13 @@ TOOLS: dict[str, dict[str, Any]] = {
             "required": ["vm"],
         },
     },
-    "vm_tcpdump": {
-        "description": "Capture traffic on a host bridge for a network zone",
+    "network_tcpdump": {
+        "description": (
+            "Capture traffic on a HOST network bridge (not inside a VM). "
+            "Sees all traffic on that network segment across all VMs. "
+            "Use this to observe inter-VM traffic. "
+            "To capture traffic from inside a specific VM use vm_exec with tcpdump and --user root."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -253,7 +262,7 @@ def handle_tool_call(name: str, args: dict[str, Any], cfg: dict[str, Any]) -> di
             result = serial_read_duration(args["vm"], args.get("duration_s", 5))
             return _mcp_text(result)
 
-        elif name == "vm_tcpdump":
+        elif name == "network_tcpdump":
             br = f"br-{args['network']}"
             duration_s = args.get("duration_s", 5)
             filt = args.get("filter", "")

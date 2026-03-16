@@ -42,16 +42,15 @@ def main() -> None:
     net_sub = p_network.add_subparsers(dest="net_cmd", required=True)
     net_sub.add_parser("up", help="Create host bridges and TAPs (requires root)")
     net_sub.add_parser("down", help="Remove host bridges and TAPs (requires root)")
+    p_net_tcpdump = net_sub.add_parser("tcpdump", help="Capture traffic on a host bridge")
+    p_net_tcpdump.add_argument("network")
+    p_net_tcpdump.add_argument("filter", nargs=argparse.REMAINDER)
 
     p_logs = sub.add_parser("logs", help="Stream VM logs (all VMs if no name given)")
     p_logs.add_argument("vm", nargs="?", default=None)
     p_logs.add_argument("--lines", type=int, default=50)
 
-    p_tcpdump = sub.add_parser("tcpdump", help="Run tcpdump on a network bridge")
-    p_tcpdump.add_argument("network")
-    p_tcpdump.add_argument("filter", nargs=argparse.REMAINDER)
-
-    p_exec = sub.add_parser("exec", help="Execute command in VM via serial")
+p_exec = sub.add_parser("exec", help="Execute command in VM via serial")
     p_exec.add_argument("vm")
     p_exec.add_argument("command")
     p_exec.add_argument("--user", "-u", default="pontoon", help="User to run command as (default: pontoon)")
@@ -100,6 +99,8 @@ def main() -> None:
             cmd_setup_net(cfg)
         elif args.net_cmd == "down":
             cmd_teardown_net(cfg)
+        elif args.net_cmd == "tcpdump":
+            cmd_tcpdump(cfg, args.network, args.filter)
     elif args.cmd == "up":
         cmd_up(cfg)
     elif args.cmd == "down":
@@ -108,8 +109,6 @@ def main() -> None:
         cmd_status(cfg)
     elif args.cmd == "logs":
         cmd_logs(cfg, args.vm, args.lines)
-    elif args.cmd == "tcpdump":
-        cmd_tcpdump(cfg, args.network, args.filter)
     elif args.cmd == "exec":
         try:
             print(serial_send_recv(args.vm, args.command, timeout_s=args.timeout, user=args.user))
