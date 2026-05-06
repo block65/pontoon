@@ -5,8 +5,8 @@
 ### `vm_logs` should expose service logs, not just kernel boot log
 
 `mcp__pontoon__vm_logs` reads the host-side QEMU serial log, which contains
-only kernel boot messages. Service logs written inside the VM (e.g.
-`/tmp/wh.log` for example) are invisible. Either:
+only kernel boot messages. Service logs written inside the VM (e.g. files
+under `/var/log` or `/tmp`) are invisible. Either:
 
 - Add a `vm_read_file` tool for reading an arbitrary path inside the VM (via
   `vm_exec cat <path>`), or

@@ -14,3 +14,10 @@ profiles/*/vm/build/
 
 # Runtime state
 /tmp/pontoon/
+
+# Local-only notes / scratch
+.local/
+
+# Editor / agent local config
+.claude/
+.ruff_cache/
