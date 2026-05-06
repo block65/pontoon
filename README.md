@@ -24,6 +24,8 @@ sudo pontoon network up   # create host bridges and TAPs
 pontoon up                # start all VMs
 ```
 
+A runnable two-VM topology lives in [`examples/quickstart`](examples/quickstart/).
+
 ## pontoon.yml
 
 A `pontoon.yml` defines the topology. Pontoon searches upward from the working directory to find it, or accepts `-f path/to/pontoon.yml`.

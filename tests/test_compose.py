@@ -1,9 +1,13 @@
 """Tests for YAML topology parsing."""
 
+from pathlib import Path
+
 import pytest
 import yaml
 
 from pontoon.compose import parse_compose, parse_duration, parse_memory
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _write_compose(tmp_path, content: dict) -> str:
@@ -339,3 +343,26 @@ def test_healthcheck_cmd_list_form(tmp_path):
     )
     cfg = parse_compose(compose)
     assert cfg["services"]["db"]["healthcheck"]["test"] == "pg_isready -U postgres"
+
+
+def test_quickstart_example_parses():
+    """The shipped quickstart example must parse cleanly and produce the
+    documented topology — `router` gateways `web` via the `lan` network, with
+    `wan` masqueraded out to the host."""
+    cfg = parse_compose(str(REPO_ROOT / "examples" / "quickstart" / "pontoon.yml"))
+
+    assert set(cfg["services"]) == {"router", "web"}
+    assert set(cfg["networks"]) == {"lan", "wan"}
+
+    router = cfg["services"]["router"]
+    assert router["networks"]["lan"]["ipv4_address"] == "10.10.0.1"
+    assert router["networks"]["wan"]["masquerade"] is True
+
+    web = cfg["services"]["web"]
+    assert web["networks"]["lan"]["ipv4_address"] == "10.10.0.80"
+    assert web["networks"]["lan"]["gateway"] == "10.10.0.1"
+    assert "router" in web["depends_on"]
+    assert web["healthcheck"]["test"] == "wget -qO- http://127.0.0.1/"
+
+    # depends_on tiers: router launches first, web second
+    assert cfg["_launch_order"] == [["router"], ["web"]]

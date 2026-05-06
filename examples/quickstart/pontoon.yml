@@ -1,0 +1,43 @@
+version: "1"
+
+defaults:
+  kernel: ../../vm/build/vmlinuz
+  alpine: "3.21"
+
+networks:
+  lan:
+    subnet: 10.10.0.0/24
+  wan:
+    subnet: 10.10.1.0/24
+
+services:
+  router:
+    memory: 128m
+    cpus: 1
+    layers:
+      - base
+    networks:
+      lan:
+        ipv4_address: 10.10.0.1
+      wan:
+        ipv4_address: 10.10.1.1
+        masquerade: true
+
+  web:
+    memory: 256m
+    cpus: 1
+    layers:
+      - base
+      - web
+    networks:
+      lan:
+        ipv4_address: 10.10.0.80
+        gateway: 10.10.0.1
+    depends_on:
+      - router
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
