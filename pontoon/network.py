@@ -8,7 +8,6 @@ import os
 import subprocess
 from typing import Any
 
-
 # ── naming helpers ─────────────────────────────────────────────────────────────
 
 
@@ -43,13 +42,34 @@ def _ip(*args: str, check: bool = True, **kwargs: Any) -> subprocess.CompletedPr
     return subprocess.run(["ip", *args], check=check, **kwargs)
 
 
+def check_network(cfg: dict[str, Any]) -> None:
+    """Verify all required TAP interfaces exist. Call before launching VMs."""
+    link_nets = set(cfg.get("_links", {}).keys())
+    missing = [
+        tap_name(vm_name, iface_idx)
+        for vm_name, svc in cfg["services"].items()
+        for iface_idx, net_name in enumerate((svc.get("networks") or {}).keys())
+        if net_name not in link_nets and not iface_exists(tap_name(vm_name, iface_idx))
+    ]
+    if missing:
+        import sys
+
+        print("error: TAP interfaces not found — run: sudo pontoon network up", file=sys.stderr)
+        for tap in missing:
+            print(f"  missing: {tap}", file=sys.stderr)
+        raise SystemExit(1)
+
+
 def setup_network(cfg: dict[str, Any]) -> None:
     """Create Linux bridges and TAP devices for a topology. Requires root."""
     # When running under sudo, create TAPs owned by the original user
     # so QEMU (which drops back to that user) can open them.
     user = os.environ.get("SUDO_USER") or getpass.getuser()
+    link_nets = set(cfg.get("_links", {}).keys())
 
     for net_name, net_cfg in cfg["networks"].items():
+        if net_name in link_nets:
+            continue  # link networks use socket netdev — no bridge needed
         br = f"br-{net_name}"
         subnet = net_cfg.get("subnet", "")
         if not iface_exists(br):
@@ -59,12 +79,13 @@ def setup_network(cfg: dict[str, Any]) -> None:
                 # Assign .254 host address so the host can reach VMs directly
                 prefix = subnet.split("/")[0].rsplit(".", 1)[0]
                 cidr = subnet.split("/")[1]
-                _ip("addr", "add", f"{prefix}.254/{cidr}", "dev", br,
-                    check=False, capture_output=True)
+                _ip("addr", "add", f"{prefix}.254/{cidr}", "dev", br, check=False, capture_output=True)
 
     for vm_name, svc in cfg["services"].items():
         networks = svc.get("networks", {})
         for iface_idx, net_name in enumerate(networks.keys()):
+            if net_name in link_nets:
+                continue  # link networks use socket netdev — no TAP needed
             tap = tap_name(vm_name, iface_idx)
             br = f"br-{net_name}"
             if not iface_exists(tap):
@@ -75,13 +96,19 @@ def setup_network(cfg: dict[str, Any]) -> None:
 
 def teardown_network(cfg: dict[str, Any]) -> None:
     """Remove TAP devices and Linux bridges. Requires root."""
+    link_nets = set(cfg.get("_links", {}).keys())
+
     for vm_name, svc in cfg["services"].items():
-        for iface_idx in range(len(svc.get("networks", {}))):
+        for iface_idx, net_name in enumerate(svc.get("networks", {}).keys()):
+            if net_name in link_nets:
+                continue
             tap = tap_name(vm_name, iface_idx)
             if iface_exists(tap):
                 _ip("link", "del", tap, check=False, capture_output=True)
 
     for net_name in cfg["networks"]:
+        if net_name in link_nets:
+            continue
         br = f"br-{net_name}"
         if iface_exists(br):
             _ip("link", "del", br, check=False, capture_output=True)

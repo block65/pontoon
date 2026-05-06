@@ -136,10 +136,9 @@ def build_qemu_cmd(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any]) -> li
     defaults = cfg.get("defaults", {})
     kernel = svc.get("kernel") or defaults.get("kernel", "")
 
-    # Per-VM initrd (from 'pontoon build') takes precedence over shared default
     base = Path(cfg["_base"])
-    per_vm = base / "vm" / "build" / f"initrd-{vm_name}.gz"
-    initrd = str(per_vm) if per_vm.exists() else (svc.get("initrd") or defaults.get("initrd", ""))
+    per_vm_initrd = base / "vm" / "build" / f"initrd-{vm_name}.gz"
+    initrd = str(per_vm_initrd) if per_vm_initrd.exists() else (svc.get("initrd") or defaults.get("initrd", ""))
 
     memory_mb = parse_memory(svc.get("memory", "256m"))
     cpus = svc.get("cpus", 1)
@@ -149,15 +148,37 @@ def build_qemu_cmd(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any]) -> li
 
     cmdline = build_kernel_cmdline(vm_name, svc, cfg)
 
+    link_nets = cfg.get("_links", {})
+    link_ports = cfg.get("_link_ports", {})
+
     netdev_args: list[str] = []
     for iface_idx, net_name in enumerate(networks.keys()):
-        tap = tap_name(vm_name, iface_idx)
         mac = mac_for_vm(vm_name, iface_idx)
         netdev_id = f"net{iface_idx}"
-        netdev_args += [
-            "-netdev", f"tap,id={netdev_id},ifname={tap},script=no,downscript=no",
-            "-device", f"virtio-net-device,netdev={netdev_id},mac={mac}",
-        ]
+        if net_name in link_nets:
+            port = link_ports[net_name]
+            if link_nets[net_name]["listener"] == vm_name:
+                netdev_args += [
+                    "-netdev",
+                    f"socket,id={netdev_id},listen=:{port}",
+                    "-device",
+                    f"virtio-net-device,netdev={netdev_id},mac={mac}",
+                ]
+            else:
+                netdev_args += [
+                    "-netdev",
+                    f"socket,id={netdev_id},connect=127.0.0.1:{port}",
+                    "-device",
+                    f"virtio-net-device,netdev={netdev_id},mac={mac}",
+                ]
+        else:
+            tap = tap_name(vm_name, iface_idx)
+            netdev_args += [
+                "-netdev",
+                f"tap,id={netdev_id},ifname={tap},script=no,downscript=no",
+                "-device",
+                f"virtio-net-device,netdev={netdev_id},mac={mac}",
+            ]
 
     sock = console_sock(vm_name)
     mcp = mcp_sock(vm_name)
@@ -165,28 +186,43 @@ def build_qemu_cmd(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any]) -> li
 
     return [
         QEMU,
-        "-M", "microvm,acpi=off,pit=off,pic=off,rtc=off",
+        "-M",
+        "microvm,acpi=off,pit=off,pic=off,rtc=off",
         "-enable-kvm",
-        "-cpu", "host",
-        "-m", str(memory_mb),
-        "-smp", str(cpus),
-        "-kernel", kernel,
-        "-initrd", initrd,
+        "-cpu",
+        "host",
+        "-m",
+        str(memory_mb),
+        "-smp",
+        str(cpus),
+        "-kernel",
+        kernel,
+        "-initrd",
+        initrd,
         "-nographic",
         "-no-reboot",
         # Serial console (ttyS0) → unix socket + logfile
-        "-chardev", f"socket,id=char0,path={sock},server=on,wait=off,logfile={log}",
-        "-serial", "chardev:char0",
+        "-chardev",
+        f"socket,id=char0,path={sock},server=on,wait=off,logfile={log}",
+        "-serial",
+        "chardev:char0",
         # Secondary serial (virtio-console hvc0) → unix socket (MCP agent exclusive)
-        "-chardev", f"socket,id=char1,path={mcp},server=on,wait=off",
-        "-device", "virtio-serial-device",
-        "-device", "virtconsole,chardev=char1",
-        # 9p virtio share for vm_inject
-        "-fsdev", f"local,id=fs0,path={share_dir},security_model=none",
-        "-device", "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+        "-chardev",
+        f"socket,id=char1,path={mcp},server=on,wait=off",
+        "-device",
+        "virtio-serial-device",
+        "-device",
+        "virtconsole,chardev=char1",
+        # 9p virtio share for vm_cp
+        "-fsdev",
+        f"local,id=fs0,path={share_dir},security_model=none",
+        "-device",
+        "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
         *netdev_args,
-        "-device", f"vhost-vsock-device,guest-cid={cid}",
-        "-append", cmdline,
+        "-device",
+        f"vhost-vsock-device,guest-cid={cid}",
+        "-append",
+        cmdline,
     ]
 
 
@@ -219,9 +255,34 @@ def launch_vm(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any]) -> int:
     return proc.pid
 
 
-def launch_vms(cfg: dict[str, Any]) -> dict[str, int]:
+def _alloc_link_ports(cfg: dict[str, Any]) -> dict[str, int]:
+    """Allocate an ephemeral host port for each link network."""
+    import socket as _socket
+
+    ports: dict[str, int] = {}
+    for net_name in cfg.get("_links", {}):
+        with _socket.socket() as s:
+            s.bind(("", 0))
+            ports[net_name] = s.getsockname()[1]
+    return ports
+
+
+def launch_vms(cfg: dict[str, Any], only: set[str] | None = None) -> dict[str, int]:
+    cfg["_link_ports"] = _alloc_link_ports(cfg)
+
+    # Start link-network listener VMs before their connectors so the socket
+    # is bound before the connector side attempts to connect.
+    listener_vms = {info["listener"] for info in cfg.get("_links", {}).values()}
+    ordered = sorted(
+        cfg["services"].keys(),
+        key=lambda vm: 0 if vm in listener_vms else 1,
+    )
+
     pids: dict[str, int] = {}
-    for vm_name, svc in cfg["services"].items():
+    for vm_name in ordered:
+        if only is not None and vm_name not in only:
+            continue
+        svc = cfg["services"][vm_name]
         pid = launch_vm(vm_name, svc, cfg)
         pids[vm_name] = pid
         print(f"  [{vm_name}] launched (pid={pid})", flush=True)

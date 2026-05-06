@@ -1,12 +1,9 @@
 """Tests for YAML topology parsing."""
 
-import os
-import tempfile
-
 import pytest
 import yaml
 
-from pontoon.compose import parse_compose, parse_memory
+from pontoon.compose import parse_compose, parse_duration, parse_memory
 
 
 def _write_compose(tmp_path, content: dict) -> str:
@@ -30,15 +27,18 @@ def test_parse_memory_integer():
 
 
 def test_parse_compose_minimal(tmp_path):
-    compose = _write_compose(tmp_path, {
-        "networks": {"perimeter": {"subnet": "10.0.0.0/24"}},
-        "services": {
-            "attacker": {
-                "layers": ["base"],
-                "networks": {"perimeter": {"ipv4_address": "10.0.0.10"}},
-            }
+    compose = _write_compose(
+        tmp_path,
+        {
+            "networks": {"perimeter": {"subnet": "10.0.0.0/24"}},
+            "services": {
+                "attacker": {
+                    "layers": ["base"],
+                    "networks": {"perimeter": {"ipv4_address": "10.0.0.10"}},
+                }
+            },
         },
-    })
+    )
     cfg = parse_compose(compose)
     assert "networks" in cfg
     assert "services" in cfg
@@ -49,19 +49,293 @@ def test_parse_compose_minimal(tmp_path):
 def test_parse_compose_resolves_kernel_path(tmp_path):
     kernel = tmp_path / "vmlinuz"
     kernel.write_bytes(b"")
-    compose = _write_compose(tmp_path, {
-        "defaults": {"kernel": "./vmlinuz"},
-        "networks": {"net": {"subnet": "10.0.0.0/24"}},
-        "services": {"vm": {"layers": ["base"], "networks": {"net": {}}}},
-    })
+    compose = _write_compose(
+        tmp_path,
+        {
+            "defaults": {"kernel": "./vmlinuz"},
+            "networks": {"net": {"subnet": "10.0.0.0/24"}},
+            "services": {"vm": {"layers": ["base"], "networks": {"net": {}}}},
+        },
+    )
     cfg = parse_compose(compose)
     assert cfg["defaults"]["kernel"] == str(kernel)
 
 
 def test_parse_compose_stores_base(tmp_path):
-    compose = _write_compose(tmp_path, {
-        "networks": {"net": {"subnet": "10.0.0.0/24"}},
-        "services": {"vm": {"layers": ["base"], "networks": {"net": {}}}},
-    })
+    compose = _write_compose(
+        tmp_path,
+        {
+            "networks": {"net": {"subnet": "10.0.0.0/24"}},
+            "services": {"vm": {"layers": ["base"], "networks": {"net": {}}}},
+        },
+    )
     cfg = parse_compose(compose)
     assert cfg["_base"] == str(tmp_path)
+
+
+def test_link_network_resolves_listener_connector(tmp_path):
+    compose = _write_compose(
+        tmp_path,
+        {
+            "networks": {"wire": {"link": True}},
+            "services": {
+                "entry": {"networks": {"wire": {"ipv4_address": "10.99.9.1"}}},
+                "exit": {"networks": {"wire": {"ipv4_address": "10.99.9.2"}}},
+            },
+        },
+    )
+    cfg = parse_compose(compose)
+    assert cfg["_links"]["wire"]["listener"] == "entry"
+    assert cfg["_links"]["wire"]["connector"] == "exit"
+
+
+def test_link_network_rejects_single_vm(tmp_path):
+    compose = _write_compose(
+        tmp_path,
+        {
+            "networks": {"wire": {"link": True}},
+            "services": {
+                "entry": {"networks": {"wire": {"ipv4_address": "10.99.9.1"}}},
+            },
+        },
+    )
+    with pytest.raises(SystemExit):
+        parse_compose(compose)
+
+
+def test_link_network_rejects_three_vms(tmp_path):
+    compose = _write_compose(
+        tmp_path,
+        {
+            "networks": {"wire": {"link": True}},
+            "services": {
+                "a": {"networks": {"wire": {"ipv4_address": "10.99.9.1"}}},
+                "b": {"networks": {"wire": {"ipv4_address": "10.99.9.2"}}},
+                "c": {"networks": {"wire": {"ipv4_address": "10.99.9.3"}}},
+            },
+        },
+    )
+    with pytest.raises(SystemExit):
+        parse_compose(compose)
+
+
+# ── parse_duration ────────────────────────────────────────────────────────────
+
+
+def test_parse_duration_seconds():
+    assert parse_duration("5s") == 5
+    assert parse_duration("30s") == 30
+
+
+def test_parse_duration_minutes():
+    assert parse_duration("2m") == 120
+
+
+def test_parse_duration_combined():
+    assert parse_duration("1m30s") == 90
+
+
+def test_parse_duration_numeric():
+    assert parse_duration(10) == 10
+    assert parse_duration(1.5) == 1.5
+
+
+# ── depends_on ────────────────────────────────────────────────────────────────
+
+
+def test_depends_on_short_form(tmp_path):
+    compose = _write_compose(
+        tmp_path,
+        {
+            "networks": {"net": {"subnet": "10.0.0.0/24"}},
+            "services": {
+                "db": {"networks": {"net": {}}},
+                "web": {"networks": {"net": {}}, "depends_on": ["db"]},
+            },
+        },
+    )
+    cfg = parse_compose(compose)
+    assert cfg["services"]["web"]["depends_on"] == {"db": {"condition": "service_started"}}
+
+
+def test_depends_on_long_form(tmp_path):
+    compose = _write_compose(
+        tmp_path,
+        {
+            "networks": {"net": {"subnet": "10.0.0.0/24"}},
+            "services": {
+                "db": {"networks": {"net": {}}, "healthcheck": {"test": "pg_isready"}},
+                "web": {"networks": {"net": {}}, "depends_on": {"db": {"condition": "service_healthy"}}},
+            },
+        },
+    )
+    cfg = parse_compose(compose)
+    assert cfg["services"]["web"]["depends_on"]["db"]["condition"] == "service_healthy"
+
+
+def test_depends_on_rejects_unknown_service(tmp_path):
+    compose = _write_compose(
+        tmp_path,
+        {
+            "networks": {"net": {"subnet": "10.0.0.0/24"}},
+            "services": {
+                "web": {"networks": {"net": {}}, "depends_on": ["nonexistent"]},
+            },
+        },
+    )
+    with pytest.raises(SystemExit):
+        parse_compose(compose)
+
+
+def test_depends_on_rejects_healthy_without_healthcheck(tmp_path):
+    compose = _write_compose(
+        tmp_path,
+        {
+            "networks": {"net": {"subnet": "10.0.0.0/24"}},
+            "services": {
+                "db": {"networks": {"net": {}}},
+                "web": {"networks": {"net": {}}, "depends_on": {"db": {"condition": "service_healthy"}}},
+            },
+        },
+    )
+    with pytest.raises(SystemExit):
+        parse_compose(compose)
+
+
+def test_circular_dependency_detected(tmp_path):
+    compose = _write_compose(
+        tmp_path,
+        {
+            "networks": {"net": {"subnet": "10.0.0.0/24"}},
+            "services": {
+                "a": {"networks": {"net": {}}, "depends_on": ["b"]},
+                "b": {"networks": {"net": {}}, "depends_on": ["a"]},
+            },
+        },
+    )
+    with pytest.raises(SystemExit):
+        parse_compose(compose)
+
+
+# ── launch order ──────────────────────────────────────────────────────────────
+
+
+def test_launch_order_no_deps(tmp_path):
+    compose = _write_compose(
+        tmp_path,
+        {
+            "networks": {"net": {"subnet": "10.0.0.0/24"}},
+            "services": {
+                "a": {"networks": {"net": {}}},
+                "b": {"networks": {"net": {}}},
+            },
+        },
+    )
+    cfg = parse_compose(compose)
+    assert len(cfg["_launch_order"]) == 1
+    assert set(cfg["_launch_order"][0]) == {"a", "b"}
+
+
+def test_launch_order_with_deps(tmp_path):
+    compose = _write_compose(
+        tmp_path,
+        {
+            "networks": {"net": {"subnet": "10.0.0.0/24"}},
+            "services": {
+                "db": {"networks": {"net": {}}},
+                "cache": {"networks": {"net": {}}},
+                "web": {"networks": {"net": {}}, "depends_on": ["db", "cache"]},
+            },
+        },
+    )
+    cfg = parse_compose(compose)
+    assert len(cfg["_launch_order"]) == 2
+    assert set(cfg["_launch_order"][0]) == {"db", "cache"}
+    assert cfg["_launch_order"][1] == ["web"]
+
+
+def test_launch_order_chain(tmp_path):
+    compose = _write_compose(
+        tmp_path,
+        {
+            "networks": {"net": {"subnet": "10.0.0.0/24"}},
+            "services": {
+                "a": {"networks": {"net": {}}},
+                "b": {"networks": {"net": {}}, "depends_on": ["a"]},
+                "c": {"networks": {"net": {}}, "depends_on": ["b"]},
+            },
+        },
+    )
+    cfg = parse_compose(compose)
+    assert len(cfg["_launch_order"]) == 3
+    assert cfg["_launch_order"][0] == ["a"]
+    assert cfg["_launch_order"][1] == ["b"]
+    assert cfg["_launch_order"][2] == ["c"]
+
+
+# ── healthcheck ───────────────────────────────────────────────────────────────
+
+
+def test_healthcheck_defaults(tmp_path):
+    compose = _write_compose(
+        tmp_path,
+        {
+            "networks": {"net": {"subnet": "10.0.0.0/24"}},
+            "services": {
+                "db": {"networks": {"net": {}}, "healthcheck": {"test": "pg_isready"}},
+            },
+        },
+    )
+    cfg = parse_compose(compose)
+    hc = cfg["services"]["db"]["healthcheck"]
+    assert hc["test"] == "pg_isready"
+    assert hc["interval"] == 10
+    assert hc["timeout"] == 5
+    assert hc["retries"] == 3
+    assert hc["start_period"] == 0
+
+
+def test_healthcheck_custom_values(tmp_path):
+    compose = _write_compose(
+        tmp_path,
+        {
+            "networks": {"net": {"subnet": "10.0.0.0/24"}},
+            "services": {
+                "db": {
+                    "networks": {"net": {}},
+                    "healthcheck": {
+                        "test": "pg_isready",
+                        "interval": "15s",
+                        "timeout": "3s",
+                        "retries": 5,
+                        "start_period": "30s",
+                    },
+                },
+            },
+        },
+    )
+    cfg = parse_compose(compose)
+    hc = cfg["services"]["db"]["healthcheck"]
+    assert hc["interval"] == 15
+    assert hc["timeout"] == 3
+    assert hc["retries"] == 5
+    assert hc["start_period"] == 30
+
+
+def test_healthcheck_cmd_list_form(tmp_path):
+    compose = _write_compose(
+        tmp_path,
+        {
+            "networks": {"net": {"subnet": "10.0.0.0/24"}},
+            "services": {
+                "db": {
+                    "networks": {"net": {}},
+                    "healthcheck": {
+                        "test": ["CMD", "pg_isready", "-U", "postgres"],
+                    },
+                },
+            },
+        },
+    )
+    cfg = parse_compose(compose)
+    assert cfg["services"]["db"]["healthcheck"]["test"] == "pg_isready -U postgres"

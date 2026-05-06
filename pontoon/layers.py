@@ -19,6 +19,7 @@ def _gen_dockerfile(
     chmod_paths: list[str],
     run_cmds: list[str],
 ) -> str:
+    # Order for cache efficiency: stable layers first, frequently-changing last.
     lines = [f"FROM alpine:{alpine_tag}"]
     lines.append("RUN mkdir -p /mnt/share /svc && adduser -D pontoon")
     if packages:
@@ -26,10 +27,19 @@ def _gen_dockerfile(
         lines.append(f"RUN apk add --no-cache \\\n        {pkg_str}")
     for cmd in run_cmds:
         lines.append(f"RUN {cmd}")
-    for ctx_src, img_dest in file_copies:
-        lines.append(f"COPY {ctx_src} {img_dest}")
-    if chmod_paths:
-        lines.append(f"RUN chmod +x {' '.join(chmod_paths)}")
+
+    chmod_set = set(chmod_paths)
+    configs = [(s, d) for s, d in file_copies if s.startswith("configs/")]
+    services = [(s, d) for s, d in file_copies if s.startswith("services/")]
+    rest = [(s, d) for s, d in file_copies if not s.startswith("configs/") and not s.startswith("services/")]
+
+    for group in [configs, services, rest]:
+        for ctx_src, img_dest in group:
+            if img_dest in chmod_set:
+                lines.append(f"COPY --chmod=755 {ctx_src} {img_dest}")
+            else:
+                lines.append(f"COPY {ctx_src} {img_dest}")
+
     return "\n".join(lines) + "\n"
 
 
@@ -49,6 +59,7 @@ def build_layers(cfg: dict[str, Any], base_dir: Path, only: str | None = None) -
     take precedence, with stdlib layers (shipped in the package) as fallback.
     """
     import pontoon as _pkg
+
     pkg_root = Path(_pkg.__file__).parent
     stdlib_layers = pkg_root / "profiles" / "stdlib" / "layers"
     local_layers = base_dir / "layers"
@@ -78,18 +89,10 @@ def build_layers(cfg: dict[str, Any], base_dir: Path, only: str | None = None) -
             layers.append(layer_cfg)
 
         # Packages: sorted across all layers for deterministic Docker cache key
-        all_packages = sorted({
-            pkg
-            for layer in layers
-            for pkg in layer.get("packages", [])
-        })
+        all_packages = sorted({pkg for layer in layers for pkg in layer.get("packages", [])})
 
         # run: commands — executed in layer order after package install
-        all_run_cmds = [
-            cmd
-            for layer in layers
-            for cmd in layer.get("run", [])
-        ]
+        all_run_cmds = [cmd for layer in layers for cmd in layer.get("run", [])]
 
         # Assemble build context
         ctx_dir = build_dir / f"ctx-{vm_name}"
@@ -108,7 +111,10 @@ def build_layers(cfg: dict[str, Any], base_dir: Path, only: str | None = None) -
         if not init_src.exists():
             init_src = local_layers.parent / "init.sh"
         if not init_src.exists():
-            print(f"error: init.sh not found (tried {base_dir}/vm/init.sh and {local_layers.parent}/init.sh)", file=sys.stderr)
+            print(
+                f"error: init.sh not found (tried {base_dir}/vm/init.sh and {local_layers.parent}/init.sh)",
+                file=sys.stderr,
+            )
             raise SystemExit(1)
         shutil.copy2(init_src, ctx_dir / "init")
         file_copies.append(("init", "/init"))
@@ -141,13 +147,15 @@ def build_layers(cfg: dict[str, Any], base_dir: Path, only: str | None = None) -
                 seen[img_dest] = ctx_rel
                 chmod_paths.append(img_dest)
 
-            # Binary injection (e.g. example from cargo)
+            # Binary injection (e.g. a host-built static binary)
             binary = layer.get("binary")
             if binary:
                 src_rel, img_dest = [s.strip() for s in binary.split("->")]
                 src_rel = os.path.expandvars(src_rel)
                 src_path = Path(src_rel)
-                src_abs = src_path.resolve() if src_path.is_absolute() else (Path(cfg["_base"]).parent / src_rel).resolve()
+                src_abs = (
+                    src_path.resolve() if src_path.is_absolute() else (Path(cfg["_base"]).parent / src_rel).resolve()
+                )
                 if not src_abs.exists():
                     print(f"  [{vm_name}] error: binary not found: {src_abs}", file=sys.stderr)
                     raise SystemExit(1)
@@ -167,11 +175,16 @@ def build_layers(cfg: dict[str, Any], base_dir: Path, only: str | None = None) -
 
         # docker build → extract rootfs
         rootfs_dir = build_dir / f"rootfs-{vm_name}"
-        subprocess.run([
-            "docker", "build",
-            "--output", f"type=local,dest={rootfs_dir}",
-            str(ctx_dir),
-        ], check=True)
+        subprocess.run(
+            [
+                "docker",
+                "build",
+                "--output",
+                f"type=local,dest={rootfs_dir}",
+                str(ctx_dir),
+            ],
+            check=True,
+        )
 
         # Fix root dir permissions (docker --output sets mode 700 on extracted dir)
         rootfs_dir.chmod(0o755)
@@ -180,7 +193,8 @@ def build_layers(cfg: dict[str, Any], base_dir: Path, only: str | None = None) -
         initrd_path = build_dir / f"initrd-{vm_name}.gz"
         subprocess.run(
             f"(cd '{rootfs_dir}' && find . | cpio -o -H newc --quiet --owner 0:0) | gzip -1 > '{initrd_path}'",
-            shell=True, check=True,
+            shell=True,
+            check=True,
         )
         size_kb = initrd_path.stat().st_size // 1024
         print(f"  [{vm_name}] → {initrd_path.name} ({size_kb} KB)", flush=True)

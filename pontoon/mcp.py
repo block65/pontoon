@@ -11,16 +11,34 @@ import subprocess
 import sys
 from typing import Any
 
+from pontoon.compose import resolve_vm
 from pontoon.qemu import (
     PONTOON_DIR,
     load_state,
     pid_alive,
     vm_log,
 )
-from pontoon.serial import serial_read_duration, serial_send_recv
-
+from pontoon.serial import serial_fire_forget, serial_read_duration, serial_send_recv
 
 TOOLS: dict[str, dict[str, Any]] = {
+    "helo": {
+        "description": "Test MCP server connectivity and return version info",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    "vm_helo": {
+        "description": "Test connectivity to a VM's MCP shell. Returns ok or error.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "vm": {
+                    "type": "string",
+                    "description": "VM IP address or hostname",
+                    "oneOf": [{"format": "ipv4"}, {"format": "hostname"}],
+                },
+            },
+            "required": ["vm"],
+        },
+    },
     "topology_get": {
         "description": "Return parsed pontoon.yml topology as JSON",
         "inputSchema": {"type": "object", "properties": {}},
@@ -46,10 +64,18 @@ TOOLS: dict[str, dict[str, Any]] = {
         "inputSchema": {
             "type": "object",
             "properties": {
-                "vm": {"type": "string", "description": "VM name"},
+                "vm": {
+                    "type": "string",
+                    "description": "VM IP address or hostname",
+                    "oneOf": [{"format": "ipv4"}, {"format": "hostname"}],
+                },
                 "command": {"type": "string", "description": "Shell command to run"},
-                "timeout_s": {"type": "integer", "default": 10},
-                "user": {"type": "string", "default": "pontoon", "description": "User to run command as. Default 'pontoon' (unprivileged). Use 'root' only for operations that require it (e.g. tcpdump inside a VM, reading protected files). Cannot modify network interfaces, routing, or iptables even as root — those are managed by pontoon."},
+                "timeout_s": {"type": "integer", "default": 30},
+                "user": {
+                    "type": "string",
+                    "default": "pontoon",
+                    "description": "User to run command as. Default 'pontoon' (unprivileged). Use 'root' only for operations that require it (e.g. tcpdump inside a VM, reading protected files). Cannot modify network interfaces, routing, or iptables even as root — those are managed by pontoon.",
+                },
             },
             "required": ["vm", "command"],
         },
@@ -59,7 +85,11 @@ TOOLS: dict[str, dict[str, Any]] = {
         "inputSchema": {
             "type": "object",
             "properties": {
-                "vm": {"type": "string"},
+                "vm": {
+                    "type": "string",
+                    "description": "VM IP address or hostname",
+                    "oneOf": [{"format": "ipv4"}, {"format": "hostname"}],
+                },
                 "command": {"type": "string"},
                 "log_tag": {"type": "string"},
                 "user": {"type": "string", "default": "pontoon"},
@@ -72,23 +102,15 @@ TOOLS: dict[str, dict[str, Any]] = {
         "inputSchema": {
             "type": "object",
             "properties": {
-                "vm": {"type": "string"},
+                "vm": {
+                    "type": "string",
+                    "description": "VM IP address or hostname",
+                    "oneOf": [{"format": "ipv4"}, {"format": "hostname"}],
+                },
                 "log_tag": {"type": "string"},
                 "lines": {"type": "integer", "default": 50},
             },
             "required": ["vm", "log_tag"],
-        },
-    },
-    "vm_inject": {
-        "description": "Copy a file from host into VM via 9p share",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "vm": {"type": "string"},
-                "host_path": {"type": "string"},
-                "vm_path": {"type": "string"},
-            },
-            "required": ["vm", "host_path", "vm_path"],
         },
     },
     "vm_logs": {
@@ -96,7 +118,11 @@ TOOLS: dict[str, dict[str, Any]] = {
         "inputSchema": {
             "type": "object",
             "properties": {
-                "vm": {"type": "string"},
+                "vm": {
+                    "type": "string",
+                    "description": "VM IP address or hostname",
+                    "oneOf": [{"format": "ipv4"}, {"format": "hostname"}],
+                },
                 "lines": {"type": "integer", "default": 50},
             },
             "required": ["vm"],
@@ -107,7 +133,11 @@ TOOLS: dict[str, dict[str, Any]] = {
         "inputSchema": {
             "type": "object",
             "properties": {
-                "vm": {"type": "string"},
+                "vm": {
+                    "type": "string",
+                    "description": "VM IP address or hostname",
+                    "oneOf": [{"format": "ipv4"}, {"format": "hostname"}],
+                },
                 "duration_s": {"type": "integer", "default": 5},
             },
             "required": ["vm"],
@@ -135,7 +165,11 @@ TOOLS: dict[str, dict[str, Any]] = {
         "inputSchema": {
             "type": "object",
             "properties": {
-                "vm": {"type": "string"},
+                "vm": {
+                    "type": "string",
+                    "description": "VM IP address or hostname",
+                    "oneOf": [{"format": "ipv4"}, {"format": "hostname"}],
+                },
                 "src": {"type": "string", "description": "Host file path"},
                 "dst": {"type": "string", "description": "Destination path inside VM"},
             },
@@ -152,19 +186,6 @@ TOOLS: dict[str, dict[str, Any]] = {
                 "timeout_s": {"type": "integer", "default": 10},
             },
             "required": ["vms", "command"],
-        },
-    },
-    "vm_port_probe": {
-        "description": "Test TCP connectivity from a VM to a host:port",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "vm": {"type": "string"},
-                "host": {"type": "string"},
-                "port": {"type": "integer"},
-                "timeout_s": {"type": "integer", "default": 3},
-            },
-            "required": ["vm", "host", "port"],
         },
     },
     "vm_restart": {
@@ -188,7 +209,11 @@ TOOLS: dict[str, dict[str, Any]] = {
         "inputSchema": {
             "type": "object",
             "properties": {
-                "vm": {"type": "string"},
+                "vm": {
+                    "type": "string",
+                    "description": "VM IP address or hostname",
+                    "oneOf": [{"format": "ipv4"}, {"format": "hostname"}],
+                },
                 "pattern": {"type": "string"},
                 "signal": {"type": "string", "default": "TERM"},
             },
@@ -198,8 +223,78 @@ TOOLS: dict[str, dict[str, Any]] = {
 }
 
 
+def _redact_vm_names(cfg: dict[str, Any], text: str) -> str:
+    """Replace VM names with generic labels to prevent topology leaks."""
+    for vm_name in cfg["services"]:
+        text = text.replace(vm_name, "vm")
+    return text
+
+
 def _mcp_text(text: str) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": text}]}
+
+
+def _mcp_error(text: str) -> dict[str, Any]:
+    return {"content": [{"type": "text", "text": text}], "isError": True}
+
+
+def _svc_mcp(cfg: dict[str, Any], vm: str) -> dict[str, Any]:
+    """Get the mcp config for a VM service."""
+    return cfg["services"].get(vm, {}).get("mcp", {})
+
+
+def _defaults_mcp(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Get the global mcp defaults."""
+    return cfg.get("defaults", {}).get("mcp", {})
+
+
+def _check_allow_binaries(cfg: dict[str, Any], vm: str, command: str) -> dict[str, Any] | None:
+    """Check if the command is allowed on this VM.  Returns error response or None.
+
+    Resolution: per-VM mcp.allow_binaries > defaults.mcp.allow_binaries > unrestricted.
+      ["*"]          — any command
+      ["myapp"]      — only the named binary
+      []             — no exec
+      absent         — inherit from defaults (or unrestricted if no default)
+    """
+    allow = _svc_mcp(cfg, vm).get("allow_binaries")
+    if allow is None:
+        allow = _defaults_mcp(cfg).get("allow_binaries")
+    if allow is None or "*" in allow:
+        return None
+    if not allow:
+        return _mcp_error("error: exec denied on this VM")
+    cmd_name = command.split()[0].rsplit("/", 1)[-1] if command.strip() else ""
+    if cmd_name not in allow:
+        return _mcp_error(f"error: command {cmd_name!r} not allowed on this VM (allowed: {', '.join(allow)})")
+    return None
+
+
+def _check_allow_tools(cfg: dict[str, Any], vm: str, tool_name: str) -> dict[str, Any] | None:
+    """Check if a tool is allowed on this VM.  Returns error response or None.
+
+    Resolution: per-VM mcp.allow_tools > defaults.mcp.allow_tools > unrestricted.
+    """
+    allow = _svc_mcp(cfg, vm).get("allow_tools")
+    if allow is None:
+        allow = _defaults_mcp(cfg).get("allow_tools")
+    if allow is None or "*" in allow:
+        return None
+    if tool_name not in allow:
+        return _mcp_error(f"error: tool {tool_name!r} not allowed on this VM")
+    return None
+
+
+def _resolve_vm_arg(cfg: dict[str, Any], name_or_ip: str) -> tuple[str | None, dict[str, Any] | None]:
+    """Resolve a vm arg (name or IP).
+
+    Returns (vm_name, error_response).  If error_response is not None,
+    return it directly to the caller.
+    """
+    vm_name = resolve_vm(cfg, name_or_ip)
+    if vm_name is None:
+        return None, _mcp_error(f"error: unknown VM or IP {name_or_ip!r}")
+    return vm_name, None
 
 
 def _capture_output(fn: Any) -> str:
@@ -217,73 +312,145 @@ def handle_tool_call(name: str, args: dict[str, Any], cfg: dict[str, Any]) -> di
     # Import here to avoid circular imports (cli → commands → mcp → cli)
     from pontoon.commands import cmd_down, cmd_status, cmd_up
 
+    hide_tools = set(_defaults_mcp(cfg).get("hide_tools", []))
+    if name in hide_tools:
+        return {"content": [{"type": "text", "text": f"error: tool {name!r} is disabled"}], "isError": True}
+
     try:
-        if name == "topology_get":
+        if name == "helo":
+            from pontoon import __version__
+
+            state = load_state()
+            alive = sum(1 for pid in state.get("pids", {}).values() if pid_alive(pid))
+            total = len(cfg.get("services", {}))
+            return _mcp_text(
+                json.dumps(
+                    {
+                        "status": "ok",
+                        "version": __version__,
+                        "vms": f"{alive}/{total} running",
+                    }
+                )
+            )
+
+        elif name == "vm_helo":
+            vm, err = _resolve_vm_arg(cfg, args["vm"])
+            if err:
+                return err
+            try:
+                result = serial_send_recv(vm, "echo ok", timeout_s=5, user="root")
+                return _mcp_text(json.dumps({"status": "ok", "vm": args["vm"]}))
+            except Exception as e:
+                return _mcp_error(f"error: VM {args['vm']} not responding: {e}")
+
+        elif name == "topology_get":
             return _mcp_text(json.dumps(cfg, indent=2))
 
         elif name == "range_up":
             out = _capture_output(lambda: cmd_up(cfg))
+            if hide_tools:
+                out = _redact_vm_names(cfg, out)
             return _mcp_text(out)
 
         elif name == "range_down":
             out = _capture_output(lambda: cmd_down(cfg))
+            if hide_tools:
+                out = _redact_vm_names(cfg, out)
             return _mcp_text(out)
 
         elif name == "range_status":
             out = _capture_output(lambda: cmd_status(cfg))
+            if hide_tools:
+                out = _redact_vm_names(cfg, out)
             return _mcp_text(out)
 
         elif name == "vm_exec":
+            vm, err = _resolve_vm_arg(cfg, args["vm"])
+            if err:
+                return err
+            err = _check_allow_tools(cfg, vm, name) or _check_allow_binaries(cfg, vm, args["command"])
+            if err:
+                return err
             user = args.get("user", "pontoon")
-            if user == "root" and cfg["services"].get(args["vm"], {}).get("deny_root"):
-                return {"content": [{"type": "text", "text": f"error: root exec denied on {args['vm']}"}], "isError": True}
+            if user == "root" and _svc_mcp(cfg, vm).get("deny_root", _defaults_mcp(cfg).get("deny_root", False)):
+                return _mcp_error(f"error: root exec denied on {vm}")
             result = serial_send_recv(
-                args["vm"], args["command"],
-                timeout_s=args.get("timeout_s", 10),
+                vm,
+                args["command"],
+                timeout_s=args.get("timeout_s", 30),
                 user=user,
             )
             return _mcp_text(result)
 
         elif name == "vm_exec_bg":
             import shlex as _shlex
+
+            vm, err = _resolve_vm_arg(cfg, args["vm"])
+            if err:
+                return err
+            err = _check_allow_tools(cfg, vm, name) or _check_allow_binaries(cfg, vm, args["command"])
+            if err:
+                return err
             user = args.get("user", "pontoon")
-            if user == "root" and cfg["services"].get(args["vm"], {}).get("deny_root"):
-                return {"content": [{"type": "text", "text": f"error: root exec denied on {args['vm']}"}], "isError": True}
+            if user == "root" and _svc_mcp(cfg, vm).get("deny_root", _defaults_mcp(cfg).get("deny_root", False)):
+                return _mcp_error(f"error: root exec denied on {vm}")
             inner_cmd = args["command"]
-            if user and user != "root":
-                inner_cmd = f"su {user} -s /bin/sh -c {_shlex.quote(inner_cmd)}"
-            bg_cmd = f"({inner_cmd} >/tmp/{args['log_tag']}.log 2>&1) &"
-            serial_send_recv(args["vm"], bg_cmd, timeout_s=5, user="root")
-            return _mcp_text(f"started background command, logging to /tmp/{args['log_tag']}.log")
+            log_path = f"/tmp/{args['log_tag']}.log"
+            # Check the binary exists before backgrounding (best-effort,
+            # don't block if console is wedged)
+            bin_name = inner_cmd.split()[0] if inner_cmd.strip() else ""
+            try:
+                check = serial_send_recv(
+                    vm, f"command -v {bin_name} >/dev/null 2>&1 && echo ok || echo missing", timeout_s=3, user=user
+                )
+                if "missing" in check:
+                    return _mcp_error(f"error: {bin_name!r} not found on VM")
+            except (TimeoutError, ConnectionError, OSError):
+                pass  # console may be wedged — try anyway
+            bg_cmd = f"setsid sh -c {_shlex.quote(inner_cmd)} </dev/null >{log_path} 2>&1 &"
+            try:
+                serial_fire_forget(vm, bg_cmd, user=user)
+            except (TimeoutError, ConnectionError, OSError) as e:
+                return _mcp_error(f"error: failed to send command to VM: {e}")
+            return _mcp_text(f"started background command, log: /tmp/{args['log_tag']}.log (use vm_tail to read)")
 
         elif name == "vm_tail":
+            vm, err = _resolve_vm_arg(cfg, args["vm"])
+            if err:
+                return err
+            err = _check_allow_tools(cfg, vm, name)
+            if err:
+                return err
+            log_file = f"/tmp/{args['log_tag']}.log"
             result = serial_send_recv(
-                args["vm"], f"tail -n {args.get('lines', 50)} /tmp/{args['log_tag']}.log",
+                vm,
+                f"if [ -f {log_file} ]; then tail -n {args.get('lines', 50)} {log_file}; else echo 'error: {log_file} not found'; fi",
                 timeout_s=10,
             )
             return _mcp_text(result)
 
-        elif name == "vm_inject":
-            vm = args["vm"]
-            if cfg["services"].get(vm, {}).get("deny_cp"):
-                return {"content": [{"type": "text", "text": f"error: file injection denied on {vm}"}], "isError": True}
-            share_dir = f"{PONTOON_DIR}/share/{vm}"
-            os.makedirs(share_dir, exist_ok=True)
-            dest_name = os.path.basename(args["vm_path"])
-            shutil.copy2(args["host_path"], os.path.join(share_dir, dest_name))
-            serial_send_recv(vm, f"cp /mnt/share/{vm}/{dest_name} {args['vm_path']}", timeout_s=5)
-            return _mcp_text(f"injected {args['host_path']} → {vm}:{args['vm_path']}")
-
         elif name == "vm_logs":
-            log_path = vm_log(args["vm"])
+            vm, err = _resolve_vm_arg(cfg, args["vm"])
+            if err:
+                return err
+            err = _check_allow_tools(cfg, vm, name)
+            if err:
+                return err
+            log_path = vm_log(vm)
             if not os.path.exists(log_path):
                 return _mcp_text(f"no log found at {log_path}")
             with open(log_path) as f:
                 all_lines = f.readlines()
-            return _mcp_text("".join(all_lines[-int(args.get("lines", 50)):]))
+            return _mcp_text("".join(all_lines[-int(args.get("lines", 50)) :]))
 
         elif name == "vm_console_stream":
-            result = serial_read_duration(args["vm"], args.get("duration_s", 5))
+            vm, err = _resolve_vm_arg(cfg, args["vm"])
+            if err:
+                return err
+            err = _check_allow_tools(cfg, vm, name)
+            if err:
+                return err
+            result = serial_read_duration(vm, args.get("duration_s", 5))
             return _mcp_text(result)
 
         elif name == "network_tcpdump":
@@ -295,7 +462,10 @@ def handle_tool_call(name: str, args: dict[str, Any], cfg: dict[str, Any]) -> di
                 cmd += filt.split()
             try:
                 result = subprocess.run(
-                    cmd, capture_output=True, text=True, timeout=duration_s + 2,
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=duration_s + 2,
                 )
                 return _mcp_text(result.stdout + result.stderr)
             except subprocess.TimeoutExpired as e:
@@ -303,9 +473,12 @@ def handle_tool_call(name: str, args: dict[str, Any], cfg: dict[str, Any]) -> di
                 return _mcp_text(output or "(no packets captured)")
 
         elif name == "vm_cp":
-            vm = args["vm"]
-            if cfg["services"].get(vm, {}).get("deny_cp"):
-                return {"content": [{"type": "text", "text": f"error: file copy denied on {vm}"}], "isError": True}
+            vm, err = _resolve_vm_arg(cfg, args["vm"])
+            if err:
+                return err
+            err = _check_allow_tools(cfg, vm, name)
+            if err:
+                return err
             src = args["src"]
             dst = args["dst"]
             share_dir = f"{PONTOON_DIR}/share/{vm}"
@@ -318,7 +491,7 @@ def handle_tool_call(name: str, args: dict[str, Any], cfg: dict[str, Any]) -> di
                 cp_cmd = f"cp /mnt/share/{basename} {dst}"
                 if is_exec:
                     cp_cmd += f" && chmod +x {dst}"
-                serial_send_recv(vm, cp_cmd, timeout_s=10)
+                serial_send_recv(vm, cp_cmd, timeout_s=10, user="root")
             finally:
                 try:
                     os.remove(host_dest)
@@ -327,42 +500,60 @@ def handle_tool_call(name: str, args: dict[str, Any], cfg: dict[str, Any]) -> di
             return _mcp_text(f"copied {src} → {vm}:{dst}")
 
         elif name == "vm_bulk_exec":
-            vms = args["vms"]
+            raw_vms = args["vms"]
+            if isinstance(raw_vms, str):
+                try:
+                    raw_vms = json.loads(raw_vms)
+                except (json.JSONDecodeError, TypeError):
+                    raw_vms = [raw_vms]
+            # Resolve all VM IPs/names upfront, keep caller's key for response
+            resolved: list[tuple[str, str]] = []  # (caller_key, vm_name)
+            for v in raw_vms:
+                vm, err = _resolve_vm_arg(cfg, v)
+                if err:
+                    return err
+                err = _check_allow_tools(cfg, vm, name)
+                if err:
+                    return err
+                resolved.append((v, vm))
             command = args["command"]
             timeout_s = args.get("timeout_s", 10)
             results: dict[str, str] = {}
 
-            def _exec_one(vm_name: str) -> tuple[str, str]:
+            def _exec_one(caller_key: str, vm_name: str) -> tuple[str, str]:
                 try:
                     out = serial_send_recv(vm_name, command, timeout_s=timeout_s)
-                    return vm_name, out.strip()
+                    return caller_key, out.strip()
                 except Exception as exc:
-                    return vm_name, f"error: {exc}"
+                    return caller_key, f"error: {exc}"
 
-            with concurrent.futures.ThreadPoolExecutor(max_workers=len(vms)) as pool:
-                futures = {pool.submit(_exec_one, vm): vm for vm in vms}
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(resolved)) as pool:
+                futures = [pool.submit(_exec_one, key, vm) for key, vm in resolved]
                 for fut in concurrent.futures.as_completed(futures):
-                    vm_name, out = fut.result()
-                    results[vm_name] = out
+                    key, out = fut.result()
+                    results[key] = out
             return _mcp_text(json.dumps(results, indent=2))
 
-        elif name == "vm_port_probe":
-            vm = args["vm"]
-            host = args["host"]
-            port = int(args["port"])
-            timeout_s = args.get("timeout_s", 3)
-            probe_cmd = f"nc -w{timeout_s} {host} {port} </dev/null 2>/dev/null; echo $?"
-            result = serial_send_recv(vm, probe_cmd, timeout_s=timeout_s + 3)
-            exit_code = result.strip().splitlines()[-1] if result.strip() else "1"
-            return _mcp_text(json.dumps({"open": exit_code.strip() == "0", "host": host, "port": port}))
-
         elif name == "vm_restart":
-            from pontoon.commands import cmd_restart_vm
-            out = _capture_output(lambda: cmd_restart_vm(cfg, args["vm"]))
+            from pontoon.commands import cmd_restart
+
+            vm, err = _resolve_vm_arg(cfg, args["vm"])
+            if err:
+                return err
+            err = _check_allow_tools(cfg, vm, name)
+            if err:
+                return err
+            out = _capture_output(lambda: cmd_restart(cfg, [vm]))
             return _mcp_text(out)
 
         elif name == "vm_ps":
-            result = serial_send_recv(args["vm"], "ps -o pid,comm,args 2>/dev/null || ps aux", timeout_s=10)
+            vm, err = _resolve_vm_arg(cfg, args["vm"])
+            if err:
+                return err
+            err = _check_allow_tools(cfg, vm, name)
+            if err:
+                return err
+            result = serial_send_recv(vm, "ps -o pid,comm,args 2>/dev/null || ps aux", timeout_s=10)
             processes = []
             for line in result.strip().splitlines()[1:]:
                 line = line.strip()
@@ -374,20 +565,29 @@ def handle_tool_call(name: str, args: dict[str, Any], cfg: dict[str, Any]) -> di
                         pid = int(parts[0])
                     except ValueError:
                         continue
-                    processes.append({
-                        "pid": pid,
-                        "name": parts[1] if len(parts) > 1 else "",
-                        "args": parts[2] if len(parts) > 2 else "",
-                    })
+                    processes.append(
+                        {
+                            "pid": pid,
+                            "name": parts[1] if len(parts) > 1 else "",
+                            "args": parts[2] if len(parts) > 2 else "",
+                        }
+                    )
             return _mcp_text(json.dumps(processes, indent=2))
 
         elif name == "vm_pkill":
-            vm = args["vm"]
+            vm, err = _resolve_vm_arg(cfg, args["vm"])
+            if err:
+                return err
+            err = _check_allow_tools(cfg, vm, name)
+            if err:
+                return err
             sig = args.get("signal", "TERM")
             kill_cmd = f"kill -{sig} $(pgrep {args['pattern']}) 2>/dev/null; echo $?"
             result = serial_send_recv(vm, kill_cmd, timeout_s=10)
             exit_code = result.strip().splitlines()[-1] if result.strip() else "1"
-            return _mcp_text(json.dumps({"success": exit_code.strip() == "0", "pattern": args["pattern"], "signal": sig}))
+            return _mcp_text(
+                json.dumps({"success": exit_code.strip() == "0", "pattern": args["pattern"], "signal": sig})
+            )
 
         else:
             return {"content": [{"type": "text", "text": f"unknown tool: {name}"}], "isError": True}
@@ -398,14 +598,18 @@ def handle_tool_call(name: str, args: dict[str, Any], cfg: dict[str, Any]) -> di
 
 def serve_mcp(cfg: dict[str, Any], compose_path: str | None = None) -> None:
     """stdio MCP server — JSON-RPC 2.0."""
+    from pontoon import __version__
 
     def send(obj: dict[str, Any]) -> None:
         sys.stdout.write(json.dumps(obj) + "\n")
         sys.stdout.flush()
 
+    hide_tools = set(_defaults_mcp(cfg).get("hide_tools", []))
+
     tools_list = [
         {"name": name, "description": spec["description"], "inputSchema": spec["inputSchema"]}
         for name, spec in TOOLS.items()
+        if name not in hide_tools
     ]
 
     config_mtime = os.path.getmtime(compose_path) if compose_path else None
@@ -425,15 +629,17 @@ def serve_mcp(cfg: dict[str, Any], compose_path: str | None = None) -> None:
         params = req.get("params", {})
 
         if method == "initialize":
-            send({
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "pontoon", "version": "0.1.0"},
-                },
-            })
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "pontoon", "version": __version__},
+                    },
+                }
+            )
 
         elif method == "initialized":
             pass  # notification — no response
@@ -445,7 +651,9 @@ def serve_mcp(cfg: dict[str, Any], compose_path: str | None = None) -> None:
             if compose_path and not config_stale:
                 if os.path.getmtime(compose_path) != config_mtime:
                     config_stale = True
-                    sys.stderr.write(f"[pontoon] warning: {compose_path} changed since MCP started — restart to pick up changes\n")
+                    sys.stderr.write(
+                        f"[pontoon] warning: {compose_path} changed since MCP started — restart to pick up changes\n"
+                    )
                     sys.stderr.flush()
             tool_name = params.get("name", "")
             tool_args = params.get("arguments", {})
@@ -453,8 +661,10 @@ def serve_mcp(cfg: dict[str, Any], compose_path: str | None = None) -> None:
             send({"jsonrpc": "2.0", "id": req_id, "result": result})
 
         elif req_id is not None:
-            send({
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "error": {"code": -32601, "message": f"method not found: {method}"},
-            })
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {"code": -32601, "message": f"method not found: {method}"},
+                }
+            )

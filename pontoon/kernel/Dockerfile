@@ -37,12 +37,19 @@ RUN ./scripts/config \
     -e SERIAL_8250_NR_UARTS=4 \
     -e SERIAL_8250_RUNTIME_UARTS=4 \
     -e MAGIC_SYSRQ \
+    `# --- Block devices (BLOCK is off in tinyconfig) ---` \
+    -e BLOCK \
+    -e BLK_DEV \
+    -e VIRTIO_BLK \
     `# --- Filesystems ---` \
     -e PROC_FS \
     -e SYSFS \
     -e DEVTMPFS \
     -e DEVTMPFS_MOUNT \
     -e TMPFS \
+    -e MISC_FILESYSTEMS \
+    -e EROFS_FS \
+    -e OVERLAY_FS \
     `# --- Syscalls needed by Tokio ---` \
     -e FUTEX \
     -e EPOLL \
@@ -92,17 +99,14 @@ RUN ./scripts/config \
 
 RUN make olddefconfig
 
-RUN echo "=== CONFIG CHECK ===" && \
-    grep -E "^CONFIG_VSOCKETS=|^CONFIG_VIRTIO_VSOCKETS=|^CONFIG_TUN=|^CONFIG_VIRTIO" .config
-
-RUN grep "CONFIG_TUN=y"              .config || (echo "FAIL: CONFIG_TUN not built-in"              && exit 1)
-RUN grep "CONFIG_VIRTIO_NET=y"       .config || (echo "FAIL: CONFIG_VIRTIO_NET not built-in"       && exit 1)
-RUN grep "CONFIG_VIRTIO_MMIO=y"      .config || (echo "FAIL: CONFIG_VIRTIO_MMIO not built-in"      && exit 1)
-RUN grep "CONFIG_NET_SCH_NETEM=y"    .config || (echo "FAIL: CONFIG_NET_SCH_NETEM not built-in"    && exit 1)
-RUN grep "CONFIG_VSOCKETS=y"         .config || (echo "FAIL: CONFIG_VSOCKETS not built-in"         && exit 1)
-RUN grep "CONFIG_VIRTIO_VSOCKETS=y"  .config || (echo "FAIL: CONFIG_VIRTIO_VSOCKETS not built-in"  && exit 1)
-RUN ! grep "CONFIG_MODULES=y"        .config || (echo "FAIL: CONFIG_MODULES is enabled"            && exit 1)
-RUN ! grep "CONFIG_PCI=y"            .config || (echo "FAIL: CONFIG_PCI is enabled"                && exit 1)
+RUN ok=true; \
+    for opt in TUN VIRTIO_NET VIRTIO_MMIO NET_SCH_NETEM VSOCKETS VIRTIO_VSOCKETS VIRTIO_BLK EROFS_FS OVERLAY_FS BLOCK; do \
+        grep -q "CONFIG_${opt}=y" .config || { echo "FAIL: CONFIG_${opt} not built-in"; ok=false; }; \
+    done; \
+    for opt in MODULES PCI; do \
+        grep -q "CONFIG_${opt}=y" .config && { echo "FAIL: CONFIG_${opt} should be disabled"; ok=false; } || true; \
+    done; \
+    $ok
 
 RUN make -j"$(nproc)" bzImage
 RUN cp arch/x86/boot/bzImage /build/vmlinuz

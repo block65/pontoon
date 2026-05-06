@@ -27,9 +27,11 @@ def test_cid_deterministic():
 
 def test_build_kernel_cmdline_basic():
     cfg = _make_cfg(
-        services={"attacker": {
-            "networks": {"net": {"ipv4_address": "10.0.0.10"}},
-        }},
+        services={
+            "attacker": {
+                "networks": {"net": {"ipv4_address": "10.0.0.10"}},
+            }
+        },
         networks={"net": {"subnet": "10.0.0.0/24"}},
     )
     cmdline = build_kernel_cmdline("attacker", cfg["services"]["attacker"], cfg)
@@ -40,9 +42,11 @@ def test_build_kernel_cmdline_basic():
 
 def test_build_kernel_cmdline_gateway():
     cfg = _make_cfg(
-        services={"vm": {
-            "networks": {"net": {"ipv4_address": "10.0.0.5", "gateway": "10.0.0.1"}},
-        }},
+        services={
+            "vm": {
+                "networks": {"net": {"ipv4_address": "10.0.0.5", "gateway": "10.0.0.1"}},
+            }
+        },
         networks={"net": {"subnet": "10.0.0.0/24"}},
     )
     cmdline = build_kernel_cmdline("vm", cfg["services"]["vm"], cfg)
@@ -51,12 +55,14 @@ def test_build_kernel_cmdline_gateway():
 
 def test_build_kernel_cmdline_masquerade():
     cfg = _make_cfg(
-        services={"gw": {
-            "networks": {
-                "inner": {"ipv4_address": "10.0.1.1"},
-                "outer": {"ipv4_address": "10.0.2.1", "masquerade": True},
-            },
-        }},
+        services={
+            "gw": {
+                "networks": {
+                    "inner": {"ipv4_address": "10.0.1.1"},
+                    "outer": {"ipv4_address": "10.0.2.1", "masquerade": True},
+                },
+            }
+        },
         networks={
             "inner": {"subnet": "10.0.1.0/24"},
             "outer": {"subnet": "10.0.2.0/24"},
@@ -69,23 +75,27 @@ def test_build_kernel_cmdline_masquerade():
 
 def test_build_kernel_cmdline_extra_args():
     cfg = _make_cfg(
-        services={"vm": {
-            "networks": {"net": {"ipv4_address": "10.0.0.5"}},
-            "kernel_args": {"svc.start": "example", "svc.example.role": "entry"},
-        }},
+        services={
+            "vm": {
+                "networks": {"net": {"ipv4_address": "10.0.0.5"}},
+                "kernel_args": {"svc.start": "myapp", "svc.myapp.role": "entry"},
+            }
+        },
         networks={"net": {"subnet": "10.0.0.0/24"}},
     )
     cmdline = build_kernel_cmdline("vm", cfg["services"]["vm"], cfg)
-    assert "svc.start=example" in cmdline
-    assert "svc.example.role=entry" in cmdline
+    assert "svc.start=myapp" in cmdline
+    assert "svc.myapp.role=entry" in cmdline
 
 
 def test_build_qemu_cmd_includes_vsock():
     cfg = _make_cfg(
-        services={"attacker": {
-            "layers": ["base"],
-            "networks": {"net": {"ipv4_address": "10.0.0.10"}},
-        }},
+        services={
+            "attacker": {
+                "layers": ["base"],
+                "networks": {"net": {"ipv4_address": "10.0.0.10"}},
+            }
+        },
         networks={"net": {"subnet": "10.0.0.0/24"}},
     )
     cmd = build_qemu_cmd("attacker", cfg["services"]["attacker"], cfg)
@@ -96,12 +106,48 @@ def test_build_qemu_cmd_includes_vsock():
 
 def test_build_qemu_cmd_microvm():
     cfg = _make_cfg(
-        services={"vm": {
-            "networks": {"net": {"ipv4_address": "10.0.0.10"}},
-        }},
+        services={
+            "vm": {
+                "networks": {"net": {"ipv4_address": "10.0.0.10"}},
+            }
+        },
         networks={"net": {"subnet": "10.0.0.0/24"}},
     )
     cmd = build_qemu_cmd("vm", cfg["services"]["vm"], cfg)
     assert "-M" in cmd
     idx = cmd.index("-M")
     assert "microvm" in cmd[idx + 1]
+
+
+def _make_link_cfg() -> dict:
+    return {
+        "defaults": {"kernel": "/tmp/vmlinuz"},
+        "networks": {"wire": {"link": True}},
+        "services": {
+            "entry": {"networks": {"wire": {"ipv4_address": "10.99.9.1"}}},
+            "exit": {"networks": {"wire": {"ipv4_address": "10.99.9.2"}}},
+        },
+        "_base": "/tmp",
+        "_links": {"wire": {"listener": "entry", "connector": "exit"}},
+        "_link_ports": {"wire": 54321},
+    }
+
+
+def test_link_listener_uses_socket_listen():
+    cfg = _make_link_cfg()
+    cmd = build_qemu_cmd("entry", cfg["services"]["entry"], cfg)
+    assert any("socket" in a and "listen=:54321" in a for a in cmd)
+    assert not any("tap" in a for a in cmd)
+
+
+def test_link_connector_uses_socket_connect():
+    cfg = _make_link_cfg()
+    cmd = build_qemu_cmd("exit", cfg["services"]["exit"], cfg)
+    assert any("socket" in a and "connect=127.0.0.1:54321" in a for a in cmd)
+    assert not any("tap" in a for a in cmd)
+
+
+def test_link_kernel_cmdline_still_assigns_ip():
+    cfg = _make_link_cfg()
+    cmdline = build_kernel_cmdline("entry", cfg["services"]["entry"], cfg)
+    assert "net.ip=eth0:10.99.9.1/24" in cmdline

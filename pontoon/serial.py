@@ -2,18 +2,15 @@
 
 from __future__ import annotations
 
-import json
 import os
 import re
+import shlex
 import socket
 import time
 from typing import Any
 
-import shlex
-
-from pontoon.color import good, hi, warn
-from pontoon.qemu import PONTOON_DIR, console_sock, mcp_sock, vm_log
-
+from pontoon.color import err, good, hi, warn
+from pontoon.qemu import PONTOON_DIR, console_sock, mcp_sock, pid_alive, vm_log
 
 BOOT_TOKEN = "BOOT_COMPLETE_V2"
 
@@ -21,7 +18,21 @@ BOOT_TOKEN = "BOOT_COMPLETE_V2"
 # ── boot readiness ─────────────────────────────────────────────────────────────
 
 
-def wait_ready(vm_names: list[str], timeout: int = 90) -> None:
+def _read_qemu_log_tail(vm: str, lines: int = 5) -> str:
+    path = vm_log(vm) + ".qemu"
+    try:
+        with open(path, errors="replace") as f:
+            tail = f.readlines()[-lines:]
+        return "".join(tail).strip()
+    except OSError:
+        return "(no qemu log)"
+
+
+def wait_ready(
+    vm_names: list[str],
+    timeout: int = 90,
+    pids: dict[str, int] | None = None,
+) -> None:
     """Poll VM log files until all VMs emit BOOT_COMPLETE_V2."""
     ready: set[str] = set()
     deadline = time.time() + timeout
@@ -31,11 +42,20 @@ def wait_ready(vm_names: list[str], timeout: int = 90) -> None:
     try:
         while time.time() < deadline and ready != set(vm_names):
             for vm in set(vm_names) - ready:
+                # Detect QEMU crash before wasting the remaining timeout
+                if pids and not pid_alive(pids.get(vm, -1)):
+                    tail = _read_qemu_log_tail(vm)
+                    print(
+                        f"  {err(f'[{vm}]')} QEMU exited unexpectedly:\n    {tail.replace(chr(10), chr(10) + '    ')}",
+                        flush=True,
+                    )
+                    raise RuntimeError(f"VM {vm!r} QEMU process exited unexpectedly — check {vm_log(vm)}.qemu")
+
                 if vm not in fds:
                     log_path = vm_log(vm)
                     if os.path.exists(log_path):
                         try:
-                            fds[vm] = open(log_path, "r", errors="replace")
+                            fds[vm] = open(log_path, errors="replace")
                         except OSError:
                             pass
 
@@ -67,6 +87,102 @@ def wait_ready(vm_names: list[str], timeout: int = 90) -> None:
         raise RuntimeError(f"VMs failed to boot in {timeout}s: {not_ready}")
 
 
+def serial_check(vm_name: str, command: str, timeout_s: int = 5) -> bool:
+    """Run a command in a VM and return True if exit code is 0."""
+    sentinel = f"__PONTOON_HC_{int(time.time())}__"
+
+    s = _mcp_connect(vm_name)
+    _drain(s)
+
+    full_cmd = f'HOME=/root {command}; echo "{sentinel}:$?"\n'
+
+    try:
+        s.sendall(full_cmd.encode())
+    except (BrokenPipeError, ConnectionResetError, OSError):
+        mcp_disconnect(vm_name)
+        return False
+
+    buf = b""
+    deadline = time.time() + timeout_s
+
+    while time.time() < deadline:
+        try:
+            chunk = s.recv(4096)
+            if chunk:
+                buf += chunk
+                decoded = buf.decode(errors="replace")
+                match = re.search(re.escape(sentinel) + r":(\d+)", decoded)
+                if match:
+                    return match.group(1) == "0"
+            elif chunk == b"":
+                mcp_disconnect(vm_name)
+                return False
+        except TimeoutError:
+            pass
+        except (ConnectionError, OSError):
+            mcp_disconnect(vm_name)
+            return False
+
+    return False
+
+
+def wait_healthy(
+    cfg: dict,
+    vm_names: list[str],
+    timeout: int = 120,
+) -> None:
+    """Poll healthchecks until all specified VMs are healthy."""
+    import threading
+
+    to_check = {
+        vm: cfg["services"][vm]["healthcheck"] for vm in vm_names if "healthcheck" in cfg["services"].get(vm, {})
+    }
+    if not to_check:
+        return
+
+    errors: dict[str, str] = {}
+    lock = threading.Lock()
+
+    def _check_one(vm: str, hc: dict) -> None:
+        start = time.time()
+        failures = 0
+
+        # Wait for start_period
+        if hc["start_period"] > 0:
+            time.sleep(hc["start_period"])
+
+        while time.time() - start < timeout:
+            try:
+                if serial_check(vm, hc["test"], timeout_s=int(hc["timeout"])):
+                    print(f"  {good(f'[{vm}]')} healthy", flush=True)
+                    return
+            except Exception:
+                pass
+
+            failures += 1
+            if failures >= hc["retries"]:
+                with lock:
+                    errors[vm] = f"failed healthcheck after {hc['retries']} retries"
+                print(f"  {err(f'[{vm}]')} unhealthy", flush=True)
+                return
+
+            time.sleep(hc["interval"])
+
+        with lock:
+            errors[vm] = f"healthcheck timed out after {timeout}s"
+        print(f"  {err(f'[{vm}]')} healthcheck timeout", flush=True)
+
+    threads = [threading.Thread(target=_check_one, args=(vm, hc)) for vm, hc in to_check.items()]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    if errors:
+        names = ", ".join(sorted(errors))
+        raise RuntimeError(f"VMs failed healthcheck: {names}")
+
+
 # ── MCP audit log ──────────────────────────────────────────────────────────────
 
 
@@ -80,89 +196,215 @@ def _audit_log(vm_name: str, direction: str, content: str) -> None:
         pass
 
 
+# ── persistent MCP connections ────────────────────────────────────────────────
+
+_mcp_sockets: dict[str, socket.socket] = {}
+
+
+def _drain(s: socket.socket) -> None:
+    """Read and discard all pending data on a socket."""
+    try:
+        while True:
+            s.recv(4096)
+    except TimeoutError:
+        pass
+    except OSError:
+        pass
+
+
+def _mcp_connect(vm_name: str) -> socket.socket:
+    """Return a persistent MCP socket, reconnecting if needed.
+
+    On first connect, configures the shell environment once (stty, PATH,
+    TERM) so per-command overhead is minimal.
+    """
+    s = _mcp_sockets.get(vm_name)
+    if s is not None:
+        # Probe: non-blocking peek to detect dead connections
+        try:
+            s.setblocking(False)
+            try:
+                data = s.recv(1, socket.MSG_PEEK)
+                if data == b"":
+                    raise OSError("EOF")
+            except BlockingIOError:
+                pass  # no pending data — connection is alive
+            finally:
+                s.settimeout(0.1)
+            return s
+        except OSError:
+            try:
+                s.close()
+            except OSError:
+                pass
+            _mcp_sockets.pop(vm_name, None)
+
+    # New connection
+    sock_path = mcp_sock(vm_name)
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(sock_path)
+    s.settimeout(0.1)
+    _mcp_sockets[vm_name] = s
+
+    # Wait for shell to be ready, then set up the environment once
+    s.sendall(b"\n")
+    warmup_deadline = time.time() + 2.0
+    got_data = False
+    while time.time() < warmup_deadline:
+        try:
+            chunk = s.recv(4096)
+            if chunk:
+                got_data = True
+        except TimeoutError:
+            if got_data:
+                break
+            s.sendall(b"\n")
+        except OSError:
+            break
+
+    # Configure shell once: disable echo, set PATH and TERM.
+    # HOME is set per-command based on user (root→/root, others→/home/$user).
+    setup = f"stty -echo; export TERM=dumb PATH=/mnt/share/{vm_name}:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin\n"
+    s.sendall(setup.encode())
+    time.sleep(0.1)
+    _drain(s)
+
+    return s
+
+
+def mcp_disconnect(vm_name: str) -> None:
+    """Close a cached MCP connection (e.g. when a VM is stopped)."""
+    s = _mcp_sockets.pop(vm_name, None)
+    if s is not None:
+        try:
+            s.close()
+        except OSError:
+            pass
+
+
+def mcp_disconnect_all() -> None:
+    """Close all cached MCP connections."""
+    for vm_name in list(_mcp_sockets):
+        mcp_disconnect(vm_name)
+
+
 # ── serial console interaction ─────────────────────────────────────────────────
 
 
 def serial_send_recv(vm_name: str, command: str, timeout_s: int = 30, user: str = "pontoon") -> str:
     """Send a command to a VM via the MCP serial channel and return its output."""
-    sock_path = mcp_sock(vm_name)
     _audit_log(vm_name, "REQ", command)
 
     sentinel = f"__PONTOON_END_{int(time.time())}__"
 
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s = _mcp_connect(vm_name)
+    _drain(s)
+
+    inner = f'{command}; echo "{sentinel}:$?"'
+    if user and user != "root":
+        home = f"/home/{user}"
+        full_cmd = f"HOME={home} su {user} -s /bin/sh -c {shlex.quote(inner)}\n"
+    else:
+        full_cmd = f"HOME=/root {inner}\n"
+
     try:
-        s.connect(sock_path)
-        s.settimeout(0.1)
-
-        # Clear any partial input
-        s.sendall(b"\n")
-        time.sleep(0.1)
-
-        # Drain pending output
-        try:
-            while True:
-                chunk = s.recv(4096)
-                if not chunk:
-                    break
-        except socket.timeout:
-            pass
-        except OSError:
-            pass
-
-        inner = (
-            f"export TERM=dumb; "
-            f"export PATH=/mnt/share/{vm_name}:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin; "
-            f"{command}; "
-            f"echo \"{sentinel}:$?\""
-        )
-        if user and user != "root":
-            wrapped = f"su {user} -s /bin/sh -c {shlex.quote(inner)}"
-        else:
-            wrapped = inner
-        full_cmd = f"stty -echo 2>/dev/null; {wrapped}; stty echo 2>/dev/null\n"
         s.sendall(full_cmd.encode())
+    except (BrokenPipeError, ConnectionResetError, OSError):
+        # Connection died — drop it so next call reconnects
+        mcp_disconnect(vm_name)
+        raise
 
-        buf = b""
-        deadline = time.time() + timeout_s
+    buf = b""
+    deadline = time.time() + timeout_s
 
-        while time.time() < deadline:
-            try:
-                chunk = s.recv(4096)
-                if chunk:
-                    buf += chunk
-                    decoded = buf.decode(errors="replace")
-
-                    # Filter CPR (Cursor Position Report) escape sequences
-                    if "\x1b[" in decoded and "R" in decoded:
-                        decoded = re.sub(r'\x1b\[\d+;\d+R', '', decoded)
-
-                    match = re.search(re.escape(sentinel) + r':(\d+)', decoded)
-                    if match:
-                        output = decoded[:match.start()].strip()
-                        _audit_log(vm_name, "RES", output)
-                        return output
-            except socket.timeout:
-                pass
-            except KeyboardInterrupt:
-                print(f"\n[pontoon] sending interrupt to {vm_name}...", flush=True)
-                s.sendall(b"\x03")
-                time.sleep(0.5)
-                raise
-
-        # Send interrupt and drain so the console is left in a clean state
-        s.sendall(b"\x03")
-        time.sleep(0.3)
+    while time.time() < deadline:
         try:
-            s.settimeout(0.3)
+            chunk = s.recv(4096)
+            if chunk:
+                buf += chunk
+                decoded = buf.decode(errors="replace")
+
+                # Filter CPR (Cursor Position Report) escape sequences
+                if "\x1b[" in decoded and "R" in decoded:
+                    decoded = re.sub(r"\x1b\[\d+;\d+R", "", decoded)
+
+                match = re.search(re.escape(sentinel) + r":(\d+)", decoded)
+                if match:
+                    output = decoded[: match.start()]
+                    # Strip echoed command if echo leaked through
+                    # (the echoed line contains the sentinel echo command)
+                    first_nl = output.find("\n")
+                    if first_nl != -1 and sentinel in output[:first_nl]:
+                        output = output[first_nl + 1 :]
+                    output = output.strip()
+                    _audit_log(vm_name, "RES", output)
+                    return output
+            elif chunk == b"":
+                # EOF — connection died mid-command
+                mcp_disconnect(vm_name)
+                raise ConnectionError(f"MCP connection to {vm_name} closed unexpectedly")
+        except TimeoutError:
+            pass
+        except KeyboardInterrupt:
+            print(f"\n[pontoon] sending interrupt to {vm_name}...", flush=True)
+            s.sendall(b"\x03")
+            time.sleep(0.5)
+            raise
+
+    # Timeout — kill the hung command.  Ctrl-C alone won't work if the
+    # process trapped SIGINT or is in an uninterruptible state.
+    try:
+        s.sendall(b"\x03")
+        time.sleep(0.2)
+        # Kill all direct children of this shell, preserving the shell itself
+        s.sendall(b"kill -9 $(ps -o pid,ppid | awk -v me=$$ '$2==me{print $1}') 2>/dev/null\n")
+        time.sleep(0.2)
+        s.settimeout(0.3)
+        try:
             while s.recv(4096):
                 pass
-        except (socket.timeout, OSError):
+        except (TimeoutError, OSError):
             pass
-        raise TimeoutError(f"vm_exec timeout after {timeout_s}s on {vm_name}")
+        s.settimeout(0.1)
+    except (BrokenPipeError, ConnectionResetError, OSError):
+        mcp_disconnect(vm_name)
 
-    finally:
-        s.close()
+    raise TimeoutError(f"vm_exec timeout after {timeout_s}s on {vm_name}")
+
+
+def serial_fire_forget(vm_name: str, command: str, user: str = "root") -> None:
+    """Send a command to a VM without waiting for output or a sentinel.
+
+    Used for background commands where we don't need (or want) to track
+    completion — the command is backgrounded with & and we just need the
+    shell to receive it.
+    """
+    _audit_log(vm_name, "BG", command)
+
+    s = _mcp_connect(vm_name)
+    _drain(s)
+
+    if user and user != "root":
+        command = f"su {user} -s /bin/sh -c {shlex.quote(command)}"
+    full_cmd = f"{command}\n"
+
+    try:
+        s.sendall(full_cmd.encode())
+    except (BrokenPipeError, ConnectionResetError, OSError):
+        mcp_disconnect(vm_name)
+        raise
+
+    # Give the shell a moment to parse and background the command,
+    # then drain any job-control output ([1] 1234) so it doesn't
+    # pollute the next serial_send_recv call.
+    time.sleep(0.2)
+    try:
+        while True:
+            s.recv(4096)
+    except TimeoutError:
+        pass
+    except OSError:
+        pass
 
 
 def serial_read_duration(vm_name: str, duration_s: int) -> str:
@@ -178,6 +420,6 @@ def serial_read_duration(vm_name: str, duration_s: int) -> str:
                 chunk = s.recv(4096)
                 if chunk:
                     buf += chunk
-            except socket.timeout:
+            except TimeoutError:
                 pass
         return buf.decode(errors="replace")

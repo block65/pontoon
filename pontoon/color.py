@@ -6,13 +6,13 @@ import sys
 
 _TTY = sys.stdout.isatty()
 
-_RESET  = "\033[0m"  if _TTY else ""
-GREEN   = "\033[32m" if _TTY else ""
-YELLOW  = "\033[33m" if _TTY else ""
-RED     = "\033[31m" if _TTY else ""
-CYAN    = "\033[36m" if _TTY else ""
-BOLD    = "\033[1m"  if _TTY else ""
-RESET   = _RESET
+_RESET = "\033[0m" if _TTY else ""
+GREEN = "\033[32m" if _TTY else ""
+YELLOW = "\033[33m" if _TTY else ""
+RED = "\033[31m" if _TTY else ""
+CYAN = "\033[36m" if _TTY else ""
+BOLD = "\033[1m" if _TTY else ""
+RESET = _RESET
 
 
 def good(s: str) -> str:
