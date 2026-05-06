@@ -6,8 +6,22 @@ default:
 
 # Run tests
 test:
-    pytest -v
+    uv run pytest -v
 
-# Install in editable mode
+# Sync dev environment
 install:
-    pip install -e '.[dev]' --break-system-packages
+    uv sync --extra dev
+
+# Install pontoon as a global tool
+install-tool:
+    uv tool install --editable .
+
+# Lint and format check
+lint:
+    uvx ruff check .
+    uvx ruff format --check .
+
+# Apply formatter
+fmt:
+    uvx ruff format .
+    uvx ruff check --fix .
