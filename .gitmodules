@@ -1,3 +1,3 @@
-[submodule "standards"]
-	path = standards
+[submodule "agent-standards"]
+	path = agent-standards
 	url = https://github.com/block65/agent-standards
