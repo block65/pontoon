@@ -48,7 +48,11 @@ a VM that streams output continuously on its MCP virtconsole (e.g. a
 backgrounded job writing to hvc0) spins the drain forever — same all-calls-hang
 symptom, but with the helper runnable and accruing CPU rather than blocked.
 
-Fix candidates: connect with a short timeout and return a distinct "console
-busy — held by pid N of another pontoon process" error; bound `_drain` by
-total bytes/wall time; and/or disconnect idle cached consoles after each tool
-call so sessions can interleave.
+Done (f19b11c): connect timeout with a distinct "console busy" error; `_drain`
+bounded by wall time and bytes; EOF break in `_drain` and
+`serial_read_duration` (a closed peer previously hot-looped on zero-length
+reads).
+
+Still open: consoles are held for the helper's lifetime, so a VM's exec
+channel remains single-owner across sessions — disconnecting idle cached
+consoles after each tool call would let sessions interleave.
