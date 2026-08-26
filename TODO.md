@@ -26,3 +26,22 @@ VM count. Options worth investigating:
   admits).
 - Documenting a QEMU build without `CONFIG_LINUX_IO_URING` as the escape hatch
   for locked-down router deployments, including how to detect such a build.
+
+### MCP hangs instead of erroring when another process holds a VM's console
+
+Field report (27-VM range, three concurrent `pontoon mcp` processes): one
+session's MCP wedged so that every tool call hung to the client's idle timeout.
+Two compounding causes:
+
+- Each VM's MCP shell is a QEMU chardev socket (`server=on,wait=off`) that
+  serves one client at a time; pontoon caches its connection per VM for the
+  life of the process (`_mcp_sockets` in serial.py), so whichever pontoon
+  process first execs into a VM owns that VM's channel until it exits. A
+  stopped/orphaned process never releases it.
+- `_mcp_connect` does a blocking `connect()` with no timeout, and `serve_mcp`
+  is single-threaded — one call stuck in `connect()` blocks the stdin loop, so
+  every subsequent call from that session hangs too, including `helo`.
+
+Fix candidates: connect with a short timeout and return a distinct "console
+busy — held by pid N of another pontoon process" error; and/or disconnect idle
+cached consoles after each tool call so sessions can interleave.
