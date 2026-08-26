@@ -56,3 +56,11 @@ reads).
 Still open: consoles are held for the helper's lifetime, so a VM's exec
 channel remains single-owner across sessions — disconnecting idle cached
 consoles after each tool call would let sessions interleave.
+
+Non-goal, for the record: evicting OTHER processes' cached consoles when a VM
+is restarted or replaced. The restarting process already drops its own cache
+(`mcp_disconnect` in the stop/restart paths), but one process cannot reach
+into another's fd table — a field incident confirmed an entry-VM replacement
+stranded dead-peer console fds in every other helper that had touched it. The
+EOF break in `_drain` plus `_mcp_connect`'s MSG_PEEK probe (which evicts a
+dead cached socket on next use) is the intended self-heal for that case.
