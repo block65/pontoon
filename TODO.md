@@ -12,3 +12,17 @@ under `/var/log` or `/tmp`) are invisible. Either:
   `vm_exec cat <path>`), or
 - Have service start scripts tee output to the 9p share directory so it's
   accessible from the host without a `vm_exec`.
+
+### Hosts where `RLIMIT_MEMLOCK` cannot be raised
+
+Large topologies exhaust the per-user locked-memory ceiling because every QEMU
+process allocates an io_uring for its AioContext. That fd monitor is
+unconditional in QEMU builds compiled with `CONFIG_LINUX_IO_URING` and there is
+no CLI knob to disable it, so on a locked-down host the limit is a hard cap on
+VM count. Options worth investigating:
+
+- Detecting and reporting capacity so the ceiling is visible before launch
+  (done: the `doctor: memlock` section reports the limit and the VM count it
+  admits).
+- Documenting a QEMU build without `CONFIG_LINUX_IO_URING` as the escape hatch
+  for locked-down router deployments, including how to detect such a build.

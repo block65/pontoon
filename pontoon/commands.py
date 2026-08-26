@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import resource
 import shutil
 import signal
 import subprocess
@@ -34,6 +35,39 @@ def _cleanup_stale_processes() -> None:
     subprocess.run(["pkill", "-f", "pontoon.*console"], capture_output=True)
 
 
+# Some kernels charge each QEMU io_uring against the per-user RLIMIT_MEMLOCK
+# that every VM shares.  Observed ~370 KB per VM; 512 KB is the planning number.
+MEMLOCK_PER_VM_BYTES = 512 * 1024
+
+
+def memlock_required_bytes(vm_count: int) -> int:
+    """Locked memory a topology of vm_count VMs is expected to need."""
+    return vm_count * MEMLOCK_PER_VM_BYTES
+
+
+def memlock_recommended_bytes(vm_count: int) -> int:
+    """Limit to suggest for vm_count VMs: the estimate rounded up to a whole MB, plus 1 MB of headroom."""
+    mb = 1024 * 1024
+    return -(-memlock_required_bytes(vm_count) // mb) * mb + mb
+
+
+def memlock_sufficient(soft_limit: int, vm_count: int) -> bool:
+    """Whether an RLIMIT_MEMLOCK soft limit covers the estimate for vm_count VMs."""
+    if soft_limit == resource.RLIM_INFINITY:
+        return True
+    return soft_limit >= memlock_required_bytes(vm_count)
+
+
+def memlock_vm_capacity(soft_limit: int) -> int:
+    """How many VMs an RLIMIT_MEMLOCK soft limit is expected to admit.
+
+    RLIM_INFINITY is -1 on Linux, so it has to be handled before the division.
+    """
+    if soft_limit == resource.RLIM_INFINITY:
+        return sys.maxsize
+    return max(0, soft_limit // MEMLOCK_PER_VM_BYTES)
+
+
 def cmd_doctor(cfg: dict[str, Any]) -> None:
     """Check all prerequisites and report their status."""
     ok = True
@@ -46,6 +80,11 @@ def cmd_doctor(cfg: dict[str, Any]) -> None:
             ok = False
             if fix:
                 print(f"         {warn('→')} {fix}", flush=True)
+
+    def note(label: str, *fixes: str) -> None:
+        print(f"  [{warn('warn')}] {label}", flush=True)
+        for fix in fixes:
+            print(f"         {warn('→')} {fix}", flush=True)
 
     print(bold("doctor: system"), flush=True)
     check(
@@ -102,6 +141,28 @@ def cmd_doctor(cfg: dict[str, Any]) -> None:
         min_mem = int(est_peak_mb + MIN_HEADROOM_MB) + 1
         label = f"{vm_name}: {mem_mb}m ram, {initrd_mb:.1f}m initrd → ~{est_peak_mb:.0f}m peak, {headroom:.0f}m free"
         check(label, passed, f"increase memory to at least {min_mem}m")
+
+    # Whether the io_uring rings are actually charged to RLIMIT_MEMLOCK depends
+    # on the kernel version, so a shortfall is a warning rather than a failure.
+    print(bold("doctor: memlock"), flush=True)
+    soft, hard = resource.getrlimit(resource.RLIMIT_MEMLOCK)
+    vm_count = len(cfg["services"])
+    required = memlock_required_bytes(vm_count)
+    suggested = memlock_recommended_bytes(vm_count)
+    mb = 1024 * 1024
+    soft_str = "unlimited" if soft == resource.RLIM_INFINITY else f"{soft / mb:.1f}m"
+    hard_str = "unlimited" if hard == resource.RLIM_INFINITY else f"{hard / mb:.1f}m"
+    label = f"locked memory {soft_str} soft / {hard_str} hard, ~{required / mb:.1f}m needed for {vm_count} vms"
+    if memlock_sufficient(soft, vm_count):
+        check(label, True)
+    else:
+        note(
+            label,
+            "qemu may fail at startup with 'Failed to initialize io_uring: Cannot allocate memory'",
+            f"current limit supports at most {memlock_vm_capacity(soft)} vms",
+            f"sudo prlimit --pid $$ --memlock={suggested}:{suggested}",
+            "or add a memlock entry to /etc/security/limits.conf to make it durable",
+        )
 
     print(bold("doctor: network"), flush=True)
     link_nets = set(cfg.get("_links", {}).keys())

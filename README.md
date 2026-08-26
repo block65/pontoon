@@ -280,6 +280,34 @@ doctor: memory
 
 The peak includes the kernel (~22 MB), the compressed initrd in memory during decompression, and the decompressed rootfs in tmpfs. VMs need at least 15 MB of headroom above this peak to boot and run services.
 
+## Troubleshooting
+
+### Locked memory exhausted on large topologies
+
+In a topology of roughly 20 VMs or more, the first VMs boot and later ones exit immediately. The per-VM log `<vm>.log.qemu` ends with:
+
+```
+Failed to initialize io_uring: Cannot allocate memory
+```
+
+Each QEMU process allocates an io_uring for its event loop, and on some kernels the ring pages are charged against `RLIMIT_MEMLOCK`. That ceiling is per-user and shared by every QEMU process, so it is the total across the topology that runs out, not any single VM. A common default hard limit of 8 MB is exhausted somewhere past the twentieth VM.
+
+The limit required scales with VM count: roughly 512 KB per VM, rounded up to a whole MiB, plus 1 MiB of headroom. A 30-VM topology needs 16 MiB. `pontoon doctor` prints the computed value for the current topology, so no fixed figure needs to be memorised.
+
+Raise the limit on the invoking shell, which every VM launched from it inherits:
+
+```sh
+sudo prlimit --pid $$ --memlock=16777216:16777216
+```
+
+Then restart only the VMs that failed:
+
+```sh
+pontoon start agent-14 agent-15
+```
+
+The change lasts for the life of that shell. To apply it at every login, add a `memlock` entry to `/etc/security/limits.conf`.
+
 ## Docker Compose Comparison
 
 | Docker Compose | Pontoon | Notes |
