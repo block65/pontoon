@@ -200,12 +200,25 @@ def _audit_log(vm_name: str, direction: str, content: str) -> None:
 
 _mcp_sockets: dict[str, socket.socket] = {}
 
+MCP_CONNECT_TIMEOUT_S = 5.0
+DRAIN_MAX_SECONDS = 1.0
+DRAIN_MAX_BYTES = 256 * 1024
+
 
 def _drain(s: socket.socket) -> None:
-    """Read and discard all pending data on a socket."""
+    """Read and discard pending data, bounded by wall time and bytes.
+
+    A VM streaming continuously on its console never goes quiet, so the
+    caps are what guarantee this returns.
+    """
+    deadline = time.time() + DRAIN_MAX_SECONDS
+    seen = 0
     try:
-        while True:
-            s.recv(4096)
+        while time.time() < deadline and seen < DRAIN_MAX_BYTES:
+            chunk = s.recv(4096)
+            if not chunk:
+                return
+            seen += len(chunk)
     except TimeoutError:
         pass
     except OSError:
@@ -242,7 +255,22 @@ def _mcp_connect(vm_name: str) -> socket.socket:
     # New connection
     sock_path = mcp_sock(vm_name)
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.connect(sock_path)
+    s.settimeout(MCP_CONNECT_TIMEOUT_S)
+    try:
+        s.connect(sock_path)
+    except (TimeoutError, BlockingIOError) as e:
+        # A timeout makes the socket non-blocking, and Linux reports a full
+        # AF_UNIX accept queue as EAGAIN rather than ever timing out.
+        s.close()
+        cause = (
+            f"connect timed out after {MCP_CONNECT_TIMEOUT_S:g}s"
+            if isinstance(e, TimeoutError)
+            else "connect refused: accept queue full"
+        )
+        raise ConnectionError(f"console busy: another pontoon process holds {vm_name}'s console ({cause})") from None
+    except OSError:
+        s.close()
+        raise
     s.settimeout(0.1)
     _mcp_sockets[vm_name] = s
 
@@ -253,8 +281,9 @@ def _mcp_connect(vm_name: str) -> socket.socket:
     while time.time() < warmup_deadline:
         try:
             chunk = s.recv(4096)
-            if chunk:
-                got_data = True
+            if not chunk:
+                break
+            got_data = True
         except TimeoutError:
             if got_data:
                 break
@@ -398,13 +427,7 @@ def serial_fire_forget(vm_name: str, command: str, user: str = "root") -> None:
     # then drain any job-control output ([1] 1234) so it doesn't
     # pollute the next serial_send_recv call.
     time.sleep(0.2)
-    try:
-        while True:
-            s.recv(4096)
-    except TimeoutError:
-        pass
-    except OSError:
-        pass
+    _drain(s)
 
 
 def serial_read_duration(vm_name: str, duration_s: int) -> str:
@@ -418,8 +441,9 @@ def serial_read_duration(vm_name: str, duration_s: int) -> str:
         while time.time() < deadline:
             try:
                 chunk = s.recv(4096)
-                if chunk:
-                    buf += chunk
+                if not chunk:
+                    break
+                buf += chunk
             except TimeoutError:
                 pass
         return buf.decode(errors="replace")
