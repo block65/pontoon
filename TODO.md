@@ -42,6 +42,13 @@ Two compounding causes:
   is single-threaded — one call stuck in `connect()` blocks the stdin loop, so
   every subsequent call from that session hangs too, including `helo`.
 
+A second unbounded loop in the same path: `_drain` (and the fire-and-forget
+drain) reads until the socket is quiet for 0.1 s with no byte or time cap, so
+a VM that streams output continuously on its MCP virtconsole (e.g. a
+backgrounded job writing to hvc0) spins the drain forever — same all-calls-hang
+symptom, but with the helper runnable and accruing CPU rather than blocked.
+
 Fix candidates: connect with a short timeout and return a distinct "console
-busy — held by pid N of another pontoon process" error; and/or disconnect idle
-cached consoles after each tool call so sessions can interleave.
+busy — held by pid N of another pontoon process" error; bound `_drain` by
+total bytes/wall time; and/or disconnect idle cached consoles after each tool
+call so sessions can interleave.
