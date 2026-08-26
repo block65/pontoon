@@ -292,7 +292,9 @@ Failed to initialize io_uring: Cannot allocate memory
 
 Each QEMU process allocates an io_uring for its event loop, and on some kernels the ring pages are charged against `RLIMIT_MEMLOCK`. That ceiling is per-user and shared by every QEMU process, so it is the total across the topology that runs out, not any single VM. A common default hard limit of 8 MB is exhausted somewhere past the twentieth VM.
 
-The limit required scales with VM count: roughly 512 KB per VM, rounded up to a whole MiB, plus 1 MiB of headroom. A 30-VM topology needs 16 MiB. `pontoon doctor` prints the computed value for the current topology, so no fixed figure needs to be memorised.
+`pontoon restart <vm>` on a single VM can trigger the same failure while the rest of the topology stays up: the outgoing QEMU has not exited by the time its replacement starts, so for a moment one more VM's worth of locked memory is charged than the topology nominally holds. A limit that exactly covers the running VMs will fail on the next restart.
+
+The limit required scales with VM count: roughly 512 KB per VM, plus one more VM for that restart overlap. `pontoon doctor` suggests that estimate rounded up to a whole MiB with 1 MiB of headroom, computed for the current topology, so no fixed figure needs to be memorised. A 29-VM topology needs 30 × 512 KB = 15 MiB and is told to set 16 MiB.
 
 Raise the limit on the invoking shell, which every VM launched from it inherits:
 

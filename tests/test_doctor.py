@@ -3,6 +3,7 @@
 import resource
 
 from pontoon.commands import (
+    MEMLOCK_OVERLAP_VMS,
     MEMLOCK_PER_VM_BYTES,
     memlock_recommended_bytes,
     memlock_required_bytes,
@@ -12,8 +13,22 @@ from pontoon.commands import (
 
 
 def test_memlock_required_is_per_vm_estimate():
-    assert memlock_required_bytes(3) == 3 * MEMLOCK_PER_VM_BYTES
+    assert memlock_required_bytes(3) == (3 + MEMLOCK_OVERLAP_VMS) * MEMLOCK_PER_VM_BYTES
     assert memlock_required_bytes(0) == 0
+
+
+def test_memlock_required_covers_restart_overlap():
+    # Restarting one VM of n runs n+1 QEMUs for a moment.
+    for vm_count in (1, 4, 27, 29):
+        assert (
+            memlock_required_bytes(vm_count) - vm_count * MEMLOCK_PER_VM_BYTES
+            == MEMLOCK_OVERLAP_VMS * MEMLOCK_PER_VM_BYTES
+        )
+
+
+def test_memlock_limit_that_only_fits_running_vms_is_insufficient():
+    for vm_count in (1, 16, 27):
+        assert not memlock_sufficient(vm_count * MEMLOCK_PER_VM_BYTES, vm_count)
 
 
 def test_memlock_recommendation_rounds_up_to_whole_mb():
@@ -29,10 +44,10 @@ def test_memlock_infinity_always_sufficient():
     assert memlock_sufficient(resource.RLIM_INFINITY, 10_000)
 
 
-def test_memlock_default_8mb_fails_past_twenty_vms():
+def test_memlock_default_8mb_covers_fifteen_vms():
     eight_mb = 8 * 1024 * 1024
-    assert memlock_sufficient(eight_mb, 8)
-    assert not memlock_sufficient(eight_mb, 22)
+    assert memlock_sufficient(eight_mb, 15)
+    assert not memlock_sufficient(eight_mb, 16)
 
 
 def test_memlock_exact_estimate_is_sufficient():
@@ -60,19 +75,23 @@ def test_memlock_recommendation_stays_small_on_constrained_hosts():
 
 
 def test_memlock_recommendation_matches_documented_example():
-    # README quotes 30 vms → 16 MiB; the doctor output must agree.
-    assert memlock_recommended_bytes(30) == 16777216
+    # README quotes 29 vms → 15 MiB needed, 16 MiB suggested; the doctor must agree.
+    assert memlock_required_bytes(29) == 15728640
+    assert memlock_recommended_bytes(29) == 16777216
 
 
 def test_memlock_capacity_floors_at_zero():
     assert memlock_vm_capacity(0) == 0
     assert memlock_vm_capacity(MEMLOCK_PER_VM_BYTES - 1) == 0
+    assert memlock_vm_capacity(MEMLOCK_PER_VM_BYTES) == 0
 
 
-def test_memlock_capacity_counts_whole_vms():
-    assert memlock_vm_capacity(MEMLOCK_PER_VM_BYTES) == 1
-    assert memlock_vm_capacity(8 * 1024 * 1024) == 16
-    assert memlock_vm_capacity(MEMLOCK_PER_VM_BYTES * 3 + 1) == 3
+def test_memlock_capacity_reserves_the_overlap_vm():
+    assert memlock_vm_capacity(MEMLOCK_PER_VM_BYTES * 2) == 1
+    assert memlock_vm_capacity(8 * 1024 * 1024) == 15
+    assert memlock_vm_capacity(MEMLOCK_PER_VM_BYTES * 3 + 1) == 2
+    for vm_count in (1, 15, 29):
+        assert memlock_vm_capacity(memlock_required_bytes(vm_count)) == vm_count
 
 
 def test_memlock_capacity_handles_infinity_not_as_negative():

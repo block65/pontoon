@@ -39,10 +39,16 @@ def _cleanup_stale_processes() -> None:
 # that every VM shares.  Observed ~370 KB per VM; 512 KB is the planning number.
 MEMLOCK_PER_VM_BYTES = 512 * 1024
 
+# Restarting one VM briefly runs its outgoing and incoming QEMU together, so
+# peak demand is one VM above the topology size.
+MEMLOCK_OVERLAP_VMS = 1
+
 
 def memlock_required_bytes(vm_count: int) -> int:
-    """Locked memory a topology of vm_count VMs is expected to need."""
-    return vm_count * MEMLOCK_PER_VM_BYTES
+    """Peak locked memory a topology of vm_count VMs is expected to need, including one restart overlap."""
+    if vm_count <= 0:
+        return 0
+    return (vm_count + MEMLOCK_OVERLAP_VMS) * MEMLOCK_PER_VM_BYTES
 
 
 def memlock_recommended_bytes(vm_count: int) -> int:
@@ -59,13 +65,13 @@ def memlock_sufficient(soft_limit: int, vm_count: int) -> bool:
 
 
 def memlock_vm_capacity(soft_limit: int) -> int:
-    """How many VMs an RLIMIT_MEMLOCK soft limit is expected to admit.
+    """Largest topology an RLIMIT_MEMLOCK soft limit supports, restart overlap included.
 
     RLIM_INFINITY is -1 on Linux, so it has to be handled before the division.
     """
     if soft_limit == resource.RLIM_INFINITY:
         return sys.maxsize
-    return max(0, soft_limit // MEMLOCK_PER_VM_BYTES)
+    return max(0, soft_limit // MEMLOCK_PER_VM_BYTES - MEMLOCK_OVERLAP_VMS)
 
 
 def cmd_doctor(cfg: dict[str, Any]) -> None:
@@ -152,13 +158,17 @@ def cmd_doctor(cfg: dict[str, Any]) -> None:
     mb = 1024 * 1024
     soft_str = "unlimited" if soft == resource.RLIM_INFINITY else f"{soft / mb:.1f}m"
     hard_str = "unlimited" if hard == resource.RLIM_INFINITY else f"{hard / mb:.1f}m"
-    label = f"locked memory {soft_str} soft / {hard_str} hard, ~{required / mb:.1f}m needed for {vm_count} vms"
+    label = (
+        f"locked memory {soft_str} soft / {hard_str} hard, "
+        f"~{required / mb:.1f}m needed for {vm_count} vms plus one restart overlap"
+    )
     if memlock_sufficient(soft, vm_count):
         check(label, True)
     else:
         note(
             label,
             "qemu may fail at startup with 'Failed to initialize io_uring: Cannot allocate memory'",
+            "a restart of a single vm can hit this too, not just up",
             f"current limit supports at most {memlock_vm_capacity(soft)} vms",
             f"sudo prlimit --pid $$ --memlock={suggested}:{suggested}",
             "or add a memlock entry to /etc/security/limits.conf to make it durable",
