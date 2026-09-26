@@ -388,13 +388,7 @@ def serial_send_recv(vm_name: str, command: str, timeout_s: int = 30, user: str 
         # Kill all direct children of this shell, preserving the shell itself
         s.sendall(b"kill -9 $(ps -o pid,ppid | awk -v me=$$ '$2==me{print $1}') 2>/dev/null\n")
         time.sleep(0.2)
-        s.settimeout(0.3)
-        try:
-            while s.recv(4096):
-                pass
-        except (TimeoutError, OSError):
-            pass
-        s.settimeout(0.1)
+        _drain(s)
     except (BrokenPipeError, ConnectionResetError, OSError):
         mcp_disconnect(vm_name)
 

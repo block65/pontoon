@@ -1,6 +1,10 @@
 """Tests for bounded console draining and the busy-console connect path."""
 
+import os
+import select
 import socket
+import subprocess
+import tempfile
 import threading
 import time
 
@@ -8,7 +12,7 @@ import pytest
 
 from pontoon import serial
 from pontoon.mcp import handle_tool_call
-from pontoon.serial import _drain, _mcp_connect, serial_read_duration
+from pontoon.serial import _drain, _mcp_connect, mcp_disconnect_all, serial_read_duration, serial_send_recv
 
 
 def _quiet_pair():
@@ -191,3 +195,100 @@ def test_non_vm_tools_work_while_a_console_is_busy(tmp_path, monkeypatch):
     assert not helo.get("isError")
     assert not topology.get("isError")
     assert "busy-vm" in topology["content"][0]["text"]
+
+
+class _PtyGuest:
+    """Serve one client an interactive sh on a pty, as the guest init does on hvc0.
+
+    A pty rather than a pipe so Ctrl-C is delivered as SIGINT by the line
+    discipline, matching what the post-timeout interrupt relies on.
+    """
+
+    def __init__(self, sock_path: str, home: str):
+        self._home = home
+        self._server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self._server.bind(sock_path)
+        self._server.listen(1)
+        self._server.settimeout(5)
+        self._stop = threading.Event()
+        self._proc: subprocess.Popen | None = None
+        self._thread = threading.Thread(target=self._run)
+        self._thread.start()
+
+    def _run(self):
+        try:
+            conn, _ = self._server.accept()
+        except OSError:
+            return
+        master, slave = os.openpty()
+        env = {"PATH": os.environ["PATH"], "HOME": self._home, "PS1": "$ ", "HISTFILE": "/dev/null"}
+        self._proc = subprocess.Popen(
+            ["setsid", "-c", "sh", "-i"], stdin=slave, stdout=slave, stderr=slave, env=env, cwd=self._home
+        )
+        os.close(slave)
+        conn.settimeout(0.1)
+        try:
+            while not self._stop.is_set():
+                ready, _, _ = select.select([conn, master], [], [], 0.1)
+                if conn in ready:
+                    data = conn.recv(4096)
+                    if not data:
+                        break
+                    os.write(master, data)
+                if master in ready:
+                    data = os.read(master, 4096)
+                    if not data:
+                        break
+                    self._send(conn, data)
+        except OSError:
+            pass
+        finally:
+            conn.close()
+            os.close(master)
+
+    def _send(self, conn: socket.socket, data: bytes):
+        # A client that pauses reading must stall the shell, not drop the connection.
+        while data and not self._stop.is_set():
+            try:
+                data = data[conn.send(data) :]
+            except TimeoutError:
+                continue
+
+    def close(self):
+        self._stop.set()
+        if self._proc is not None:
+            self._proc.kill()
+            self._proc.wait(timeout=5)
+        self._thread.join(timeout=5)
+        self._server.close()
+
+
+@pytest.fixture
+def pty_guest(monkeypatch):
+    # Short directory: AF_UNIX paths are capped near 108 bytes.
+    with tempfile.TemporaryDirectory(prefix="pt-") as tmp:
+        sock_path = os.path.join(tmp, "guest-mcp.sock")
+        monkeypatch.setattr(serial, "mcp_sock", lambda name: sock_path)
+        monkeypatch.setattr(serial, "PONTOON_DIR", tmp)
+        monkeypatch.setattr(serial, "_mcp_sockets", {})
+        guest = _PtyGuest(sock_path, tmp)
+        try:
+            yield "guest"
+        finally:
+            mcp_disconnect_all()
+            guest.close()
+
+
+def test_exec_runs_command_on_pty_guest(pty_guest):
+    assert serial_send_recv(pty_guest, "echo hello", timeout_s=5, user="root") == "hello"
+
+
+def test_exec_timeout_returns_while_guest_streams_through_interrupt(pty_guest):
+    # The loop runs in the shell itself with SIGINT ignored, so neither the
+    # Ctrl-C nor the kill of child processes stops the output.
+    serial_send_recv(pty_guest, "true", timeout_s=5, user="root")
+    start = time.time()
+    with pytest.raises(TimeoutError):
+        serial_send_recv(pty_guest, "trap '' INT; while :; do echo spam; done", timeout_s=1, user="root")
+    elapsed = time.time() - start
+    assert elapsed < 1 + 0.4 + serial.DRAIN_MAX_SECONDS + 1.0
