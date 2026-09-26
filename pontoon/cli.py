@@ -74,7 +74,7 @@ def main() -> None:
     p_exec.add_argument("vm")
     p_exec.add_argument("command")
     p_exec.add_argument("--user", "-u", default="pontoon", help="User to run command as (default: pontoon)")
-    p_exec.add_argument("--timeout", type=int, default=10)
+    p_exec.add_argument("--timeout", type=int, default=None, help="Seconds to wait for the command (default: 30)")
 
     sub.add_parser("watch", help="Open tmux dashboard")
 
@@ -123,7 +123,7 @@ def main() -> None:
     )
     from pontoon.compose import parse_compose
     from pontoon.mcp import serve_mcp
-    from pontoon.serial import serial_send_recv
+    from pontoon.serial import EXEC_TIMEOUT_S, serial_send_recv
 
     cfg = parse_compose(compose_path)
 
@@ -162,7 +162,8 @@ def main() -> None:
         cmd_logs(cfg, args.vm, args.lines)
     elif args.cmd == "exec":
         try:
-            print(serial_send_recv(args.vm, args.command, timeout_s=args.timeout, user=args.user))
+            timeout_s = EXEC_TIMEOUT_S if args.timeout is None else args.timeout
+            print(serial_send_recv(args.vm, args.command, timeout_s=timeout_s, user=args.user))
         except Exception as e:
             print(f"error: {e}", file=sys.stderr)
             raise SystemExit(1) from e

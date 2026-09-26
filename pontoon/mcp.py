@@ -18,7 +18,7 @@ from pontoon.qemu import (
     pid_alive,
     vm_log,
 )
-from pontoon.serial import serial_fire_forget, serial_read_duration, serial_send_recv
+from pontoon.serial import EXEC_TIMEOUT_S, serial_fire_forget, serial_read_duration, serial_send_recv
 
 TOOLS: dict[str, dict[str, Any]] = {
     "helo": {
@@ -70,7 +70,7 @@ TOOLS: dict[str, dict[str, Any]] = {
                     "oneOf": [{"format": "ipv4"}, {"format": "hostname"}],
                 },
                 "command": {"type": "string", "description": "Shell command to run"},
-                "timeout_s": {"type": "integer", "default": 30},
+                "timeout_s": {"type": "integer", "default": EXEC_TIMEOUT_S},
                 "user": {
                     "type": "string",
                     "default": "pontoon",
@@ -377,7 +377,7 @@ def handle_tool_call(name: str, args: dict[str, Any], cfg: dict[str, Any]) -> di
             result = serial_send_recv(
                 vm,
                 args["command"],
-                timeout_s=args.get("timeout_s", 30),
+                timeout_s=args.get("timeout_s", EXEC_TIMEOUT_S),
                 user=user,
             )
             return _mcp_text(result)

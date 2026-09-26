@@ -202,6 +202,7 @@ _mcp_sockets: dict[str, socket.socket] = {}
 
 MCP_CONNECT_TIMEOUT_S = 5.0
 CONSOLE_PROBE_TIMEOUT_S = 2.0
+EXEC_TIMEOUT_S = 30
 DRAIN_MAX_SECONDS = 1.0
 DRAIN_MAX_BYTES = 256 * 1024
 
@@ -343,7 +344,7 @@ def mcp_disconnect_all() -> None:
 # ── serial console interaction ─────────────────────────────────────────────────
 
 
-def serial_send_recv(vm_name: str, command: str, timeout_s: int = 30, user: str = "pontoon") -> str:
+def serial_send_recv(vm_name: str, command: str, timeout_s: int = EXEC_TIMEOUT_S, user: str = "pontoon") -> str:
     """Send a command to a VM via the MCP serial channel and return its output."""
     _audit_log(vm_name, "REQ", command)
 
