@@ -178,7 +178,7 @@ Commands follow `docker compose` conventions where applicable.
 
 | Command | Description |
 |---|---|
-| `pontoon exec VM COMMAND [-u USER] [--timeout N]` | Run a command inside a VM via serial. |
+| `pontoon exec VM COMMAND [-u USER] [--timeout N]` | Run a command inside a VM via serial (default timeout 30s). |
 | `pontoon console VM` | Interactive serial console (Ctrl-] to exit). |
 | `pontoon watch` | Open a tmux dashboard with all VM consoles. |
 
@@ -265,7 +265,7 @@ Communication with VMs uses two serial channels:
 - **ttyS0** (console): interactive shell, log capture
 - **hvc0** (MCP): dedicated channel for programmatic command execution
 
-The MCP channel maintains persistent socket connections to avoid shell respawn overhead between commands.
+The MCP channel maintains persistent socket connections to avoid shell respawn overhead between commands. Each VM's channel serves one client at a time, so a pontoon process holds a lock file beside the socket (`<vm>-mcp.sock.lock`) for as long as it keeps the connection open.
 
 ### Memory Sizing
 
@@ -309,6 +309,20 @@ pontoon start agent-14 agent-15
 ```
 
 The change lasts for the life of that shell. To apply it at every login, add a `memlock` entry to `/etc/security/limits.conf`.
+
+### Exec errors and timeouts
+
+`pontoon exec` and the MCP exec tools report which of these happened:
+
+| Error | Meaning |
+|---|---|
+| `console busy: ... (lock held by pid N ...)` | Another pontoon process (often a running `pontoon mcp`) holds that VM's console. It is released when that process disconnects or exits. |
+| `console unresponsive: ...` | The connection opened but nothing answered: a non-pontoon client holds the console, or the guest shell is not running. |
+| `vm_exec timeout ...: command still running, interrupted` | The command outlived `--timeout` and was interrupted. Raise `--timeout` or use `vm_exec_bg`. |
+| `vm_exec timeout ...: guest still writing after interrupt ...` | The guest kept writing to the console after the interrupt and the shell did not answer. |
+| `vm_exec timeout ...: console unresponsive ...` | The shell stopped answering during the command. The next call reconnects. |
+
+Set `PONTOON_DEBUG=1` to log each phase (lock wait, connect, sentinel wait, post-timeout drain) with elapsed time and byte counts to stderr.
 
 ## Docker Compose Comparison
 

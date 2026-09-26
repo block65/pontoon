@@ -53,9 +53,34 @@ bounded by wall time and bytes; EOF break in `_drain` and
 `serial_read_duration` (a closed peer previously hot-looped on zero-length
 reads).
 
+Done (exec path): the post-timeout drain in `serial_send_recv` goes through
+the capped `_drain`; a timeout ends with a liveness probe and says whether
+the command was still running, the guest kept writing, or the console went
+unresponsive; pontoon processes serialize on a per-VM flock
+(`<vm>-mcp.sock.lock`, held while the connection is cached), so a second
+process queues for up to the connect timeout and is then refused by holder
+pid instead of connecting into the chardev's listen backlog and waiting out
+the exec timeout; a new connection that gets no reply at all (a holder
+outside the lock) fails as "console unresponsive" before any command is
+sent; `pontoon exec` defaults to the same 30s as `vm_exec`; phases are
+logged at debug level under `PONTOON_DEBUG=1`.
+
 Still open: consoles are held for the helper's lifetime, so a VM's exec
 channel remains single-owner across sessions — disconnecting idle cached
-consoles after each tool call would let sessions interleave.
+consoles after each tool call would let sessions interleave (and release
+the lock with them). Until then, a CLI exec against a VM an MCP helper has
+touched fails as "console busy" rather than hanging.
+
+Still open: the sentinel wait in `serial_send_recv` accumulates all output
+and re-decodes the whole buffer on every chunk, so a command that streams
+for the full timeout grows host memory and CPU quadratically (a local test
+saw 1.3 MB in 1 s). Output needs a cap, and the sentinel search only needs
+the tail.
+
+Still open: `vm_bulk_exec` listing the same VM twice runs two threads on one
+VM. If both open a connection at once, the second contends with its own
+process for the console lock and fails as "console busy" after the connect
+timeout; if not, they share one socket unsynchronized (as before the lock).
 
 Non-goal, for the record: evicting OTHER processes' cached consoles when a VM
 is restarted or replaced. The restarting process already drops its own cache
