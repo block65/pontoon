@@ -201,28 +201,51 @@ def _audit_log(vm_name: str, direction: str, content: str) -> None:
 _mcp_sockets: dict[str, socket.socket] = {}
 
 MCP_CONNECT_TIMEOUT_S = 5.0
+CONSOLE_PROBE_TIMEOUT_S = 2.0
 DRAIN_MAX_SECONDS = 1.0
 DRAIN_MAX_BYTES = 256 * 1024
 
 
-def _drain(s: socket.socket) -> None:
+def _drain(s: socket.socket, until: bytes | None = None, max_seconds: float | None = None) -> tuple[int, bool]:
     """Read and discard pending data, bounded by wall time and bytes.
 
-    A VM streaming continuously on its console never goes quiet, so the
-    caps are what guarantee this returns.
+    Stops at the first quiet interval, or with `until` waits through quiet
+    intervals for that marker. Returns (bytes read, marker seen). A VM
+    streaming continuously on its console never goes quiet, so the caps are
+    what guarantee this returns.
     """
-    deadline = time.time() + DRAIN_MAX_SECONDS
+    deadline = time.time() + (DRAIN_MAX_SECONDS if max_seconds is None else max_seconds)
     seen = 0
+    tail = b""
     try:
         while time.time() < deadline and seen < DRAIN_MAX_BYTES:
-            chunk = s.recv(4096)
+            try:
+                chunk = s.recv(4096)
+            except TimeoutError:
+                if until is None:
+                    break
+                continue
             if not chunk:
-                return
+                break
             seen += len(chunk)
-    except TimeoutError:
-        pass
+            if until is not None:
+                window = tail + chunk
+                if until in window:
+                    return seen, True
+                tail = window[-len(until) :]
     except OSError:
         pass
+    return seen, False
+
+
+def _probe(s: socket.socket, timeout_s: float) -> tuple[int, bool]:
+    """Ask the guest shell to echo a marker. Returns (bytes read, answered).
+
+    The quotes split the marker so an echoed command line cannot match it.
+    """
+    marker = f"__PONTOON_PROBE_{time.time_ns()}__"
+    s.sendall(f'echo "{marker[:10]}""{marker[10:]}"\n'.encode())
+    return _drain(s, until=marker.encode(), max_seconds=timeout_s)
 
 
 def _mcp_connect(vm_name: str) -> socket.socket:
@@ -388,11 +411,22 @@ def serial_send_recv(vm_name: str, command: str, timeout_s: int = 30, user: str 
         # Kill all direct children of this shell, preserving the shell itself
         s.sendall(b"kill -9 $(ps -o pid,ppid | awk -v me=$$ '$2==me{print $1}') 2>/dev/null\n")
         time.sleep(0.2)
-        _drain(s)
+        # The probe's reply also tells a slow command apart from a console
+        # nobody is answering, which look identical until now.
+        seen, answered = _probe(s, CONSOLE_PROBE_TIMEOUT_S)
     except (BrokenPipeError, ConnectionResetError, OSError):
         mcp_disconnect(vm_name)
+        raise TimeoutError(f"vm_exec timeout after {timeout_s}s on {vm_name}: console connection lost") from None
 
-    raise TimeoutError(f"vm_exec timeout after {timeout_s}s on {vm_name}")
+    if answered:
+        cause = "command still running, interrupted"
+    elif seen:
+        cause = "guest still writing after interrupt, shell did not answer"
+    else:
+        # Nothing came back at all; reconnect next time rather than reuse it.
+        mcp_disconnect(vm_name)
+        cause = "console unresponsive, shell did not answer"
+    raise TimeoutError(f"vm_exec timeout after {timeout_s}s on {vm_name}: {cause}")
 
 
 def serial_fire_forget(vm_name: str, command: str, user: str = "root") -> None:

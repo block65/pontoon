@@ -288,7 +288,47 @@ def test_exec_timeout_returns_while_guest_streams_through_interrupt(pty_guest):
     # Ctrl-C nor the kill of child processes stops the output.
     serial_send_recv(pty_guest, "true", timeout_s=5, user="root")
     start = time.time()
-    with pytest.raises(TimeoutError):
+    with pytest.raises(TimeoutError) as excinfo:
         serial_send_recv(pty_guest, "trap '' INT; while :; do echo spam; done", timeout_s=1, user="root")
     elapsed = time.time() - start
-    assert elapsed < 1 + 0.4 + serial.DRAIN_MAX_SECONDS + 1.0
+    assert elapsed < 1 + 0.4 + serial.CONSOLE_PROBE_TIMEOUT_S + 1.0
+    assert "guest still writing after interrupt" in str(excinfo.value)
+
+
+def test_exec_timeout_reports_running_command(pty_guest):
+    start = time.time()
+    with pytest.raises(TimeoutError) as excinfo:
+        serial_send_recv(pty_guest, "sleep 30", timeout_s=1, user="root")
+    elapsed = time.time() - start
+    assert str(excinfo.value) == "vm_exec timeout after 1s on guest: command still running, interrupted"
+    assert elapsed < 1 + 0.4 + serial.CONSOLE_PROBE_TIMEOUT_S + 1.0
+    # The interrupt left the shell usable for the next command.
+    assert serial_send_recv(pty_guest, "echo after", timeout_s=5, user="root") == "after"
+
+
+def test_exec_timeout_reports_unresponsive_console(pty_guest):
+    # The shell stops itself, so nothing reads the console any more.
+    with pytest.raises(TimeoutError) as excinfo:
+        serial_send_recv(pty_guest, "kill -STOP $$", timeout_s=1, user="root")
+    assert str(excinfo.value) == "vm_exec timeout after 1s on guest: console unresponsive, shell did not answer"
+    assert "guest" not in serial._mcp_sockets
+
+
+def test_drain_until_marker_spans_chunk_boundary():
+    reader, peer = _quiet_pair()
+    with reader, peer:
+        peer.sendall(b"noise __PONTOON_PRO")
+        threading.Timer(0.3, peer.sendall, args=(b"BE_1__ trailing",)).start()
+        seen, found = _drain(reader, until=b"__PONTOON_PROBE_1__", max_seconds=2.0)
+    assert found
+    assert seen >= len(b"noise __PONTOON_PROBE_1__")
+
+
+def test_drain_until_marker_gives_up_at_wall_clock():
+    reader, peer = _quiet_pair()
+    with reader, peer:
+        start = time.time()
+        seen, found = _drain(reader, until=b"never", max_seconds=0.5)
+        elapsed = time.time() - start
+    assert (seen, found) == (0, False)
+    assert 0.5 <= elapsed < 1.0
