@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import logging
 import os
 import re
 import shlex
@@ -14,6 +15,8 @@ from pontoon.color import err, good, hi, warn
 from pontoon.qemu import PONTOON_DIR, console_sock, mcp_sock, pid_alive, vm_log
 
 BOOT_TOKEN = "BOOT_COMPLETE_V2"
+
+log = logging.getLogger(__name__)
 
 
 # ── boot readiness ─────────────────────────────────────────────────────────────
@@ -217,7 +220,8 @@ def _drain(s: socket.socket, until: bytes | None = None, max_seconds: float | No
     streaming continuously on its console never goes quiet, so the caps are
     what guarantee this returns.
     """
-    deadline = time.time() + (DRAIN_MAX_SECONDS if max_seconds is None else max_seconds)
+    start = time.time()
+    deadline = start + (DRAIN_MAX_SECONDS if max_seconds is None else max_seconds)
     seen = 0
     tail = b""
     try:
@@ -236,6 +240,8 @@ def _drain(s: socket.socket, until: bytes | None = None, max_seconds: float | No
                 if until in window:
                     return seen, True
                 tail = window[-len(until) :]
+        else:
+            log.debug("drain hit its cap after %.2fs, %d bytes", time.time() - start, seen)
     except OSError:
         pass
     return seen, False
@@ -270,18 +276,25 @@ def _lock_console(vm_name: str) -> int:
     except PermissionError:
         # Created by another user (e.g. under sudo); a read-only fd still locks.
         fd = os.open(path, os.O_RDONLY)
-    deadline = time.time() + MCP_CONNECT_TIMEOUT_S
+    start = time.time()
+    deadline = start + MCP_CONNECT_TIMEOUT_S
+    contended = False
     while True:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             break
         except BlockingIOError:
+            holder = os.pread(fd, 32, 0).decode(errors="replace").strip()
+            who = f"pid {holder}" if holder.isdigit() else "another process"
             if time.time() >= deadline:
-                holder = os.pread(fd, 32, 0).decode(errors="replace").strip()
                 os.close(fd)
-                who = f"pid {holder}" if holder.isdigit() else "another process"
+                log.debug("%s: console lock still held by %s after %.2fs, giving up", vm_name, who, time.time() - start)
                 raise _console_busy(vm_name, f"lock held by {who} for over {MCP_CONNECT_TIMEOUT_S:g}s") from None
+            if not contended:
+                log.debug("%s: console lock held by %s, waiting", vm_name, who)
+                contended = True
             time.sleep(0.1)
+    log.debug("%s: console lock acquired in %.2fs", vm_name, time.time() - start)
     try:
         os.ftruncate(fd, 0)
         os.pwrite(fd, f"{os.getpid()}\n".encode(), 0)
@@ -294,6 +307,7 @@ def _mcp_open(vm_name: str) -> socket.socket:
     """Connect to a VM's MCP chardev and configure its shell."""
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(MCP_CONNECT_TIMEOUT_S)
+    start = time.time()
     try:
         s.connect(mcp_sock(vm_name))
     except (TimeoutError, BlockingIOError) as e:
@@ -305,10 +319,14 @@ def _mcp_open(vm_name: str) -> socket.socket:
             if isinstance(e, TimeoutError)
             else "connect refused: accept queue full"
         )
+        log.debug("%s: console %s", vm_name, cause)
         raise _console_busy(vm_name, cause) from None
     except OSError:
         s.close()
         raise
+    # connect() returning says nothing about QEMU having accepted; the
+    # warmup and probe below are what show a shell is on the other end.
+    log.debug("%s: console connected in %.2fs", vm_name, time.time() - start)
     s.settimeout(0.1)
 
     try:
@@ -335,6 +353,14 @@ def _mcp_open(vm_name: str) -> socket.socket:
     except OSError:
         s.close()
         raise
+    log.debug(
+        "%s: shell warmup output=%s, probe answered=%s (%d bytes), ready check %.2fs",
+        vm_name,
+        got_data,
+        answered,
+        seen,
+        time.time() - start,
+    )
 
     if not (got_data or seen or answered):
         # connect() also succeeds into the listen backlog of a chardev that
@@ -371,6 +397,7 @@ def _mcp_connect(vm_name: str) -> socket.socket:
                 s.settimeout(0.1)
             return s
         except OSError:
+            log.debug("%s: cached console is dead, reconnecting", vm_name)
             mcp_disconnect(vm_name)
 
     lock_fd = _lock_console(vm_name)
@@ -430,7 +457,9 @@ def serial_send_recv(vm_name: str, command: str, timeout_s: int = EXEC_TIMEOUT_S
         raise
 
     buf = b""
-    deadline = time.time() + timeout_s
+    start = time.time()
+    deadline = start + timeout_s
+    log.debug("%s: command sent, waiting up to %ds for sentinel", vm_name, timeout_s)
 
     while time.time() < deadline:
         try:
@@ -452,6 +481,7 @@ def serial_send_recv(vm_name: str, command: str, timeout_s: int = EXEC_TIMEOUT_S
                     if first_nl != -1 and sentinel in output[:first_nl]:
                         output = output[first_nl + 1 :]
                     output = output.strip()
+                    log.debug("%s: sentinel after %.2fs, %d bytes", vm_name, time.time() - start, len(buf))
                     _audit_log(vm_name, "RES", output)
                     return output
             elif chunk == b"":
@@ -466,8 +496,11 @@ def serial_send_recv(vm_name: str, command: str, timeout_s: int = EXEC_TIMEOUT_S
             time.sleep(0.5)
             raise
 
+    log.debug("%s: no sentinel after %ds, %d bytes received", vm_name, timeout_s, len(buf))
+
     # Timeout — kill the hung command.  Ctrl-C alone won't work if the
     # process trapped SIGINT or is in an uninterruptible state.
+    drain_start = time.time()
     try:
         s.sendall(b"\x03")
         time.sleep(0.2)
@@ -478,9 +511,17 @@ def serial_send_recv(vm_name: str, command: str, timeout_s: int = EXEC_TIMEOUT_S
         # nobody is answering, which look identical until now.
         seen, answered = _probe(s, CONSOLE_PROBE_TIMEOUT_S)
     except (BrokenPipeError, ConnectionResetError, OSError):
+        log.debug("%s: console connection lost during post-timeout drain", vm_name)
         mcp_disconnect(vm_name)
         raise TimeoutError(f"vm_exec timeout after {timeout_s}s on {vm_name}: console connection lost") from None
 
+    log.debug(
+        "%s: post-timeout drain %.2fs, %d bytes, probe answered=%s",
+        vm_name,
+        time.time() - drain_start,
+        seen,
+        answered,
+    )
     if answered:
         cause = "command still running, interrupted"
     elif seen:

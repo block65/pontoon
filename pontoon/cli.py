@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import logging
+import os
 import sys
 from pathlib import Path
 
@@ -89,6 +91,9 @@ def main() -> None:
     sub.add_parser("mcp", help="Start MCP stdio server")
 
     args = ap.parse_args()
+
+    if os.environ.get("PONTOON_DEBUG"):
+        logging.basicConfig(level=logging.DEBUG, stream=sys.stderr, format="%(asctime)s %(name)s: %(message)s")
 
     # version doesn't need a compose file
     if args.cmd == "version":
