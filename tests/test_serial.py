@@ -4,15 +4,23 @@ import os
 import select
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 
 import pytest
 
-from pontoon import serial
+from pontoon import cli, serial
 from pontoon.mcp import handle_tool_call
-from pontoon.serial import _drain, _mcp_connect, mcp_disconnect_all, serial_read_duration, serial_send_recv
+from pontoon.serial import (
+    _drain,
+    _mcp_connect,
+    mcp_disconnect,
+    mcp_disconnect_all,
+    serial_read_duration,
+    serial_send_recv,
+)
 
 
 def _quiet_pair():
@@ -153,6 +161,7 @@ def _busy_console(tmp_path, monkeypatch, vm_name):
     monkeypatch.setattr(serial, "MCP_CONNECT_TIMEOUT_S", 0.5)
     monkeypatch.setattr(serial, "PONTOON_DIR", str(tmp_path))
     monkeypatch.setattr(serial, "_mcp_sockets", {})
+    monkeypatch.setattr(serial, "_mcp_locks", {})
     return server, squatter
 
 
@@ -209,17 +218,23 @@ class _PtyGuest:
         self._server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self._server.bind(sock_path)
         self._server.listen(1)
-        self._server.settimeout(5)
+        self._server.settimeout(0.1)
         self._stop = threading.Event()
         self._proc: subprocess.Popen | None = None
         self._thread = threading.Thread(target=self._run)
         self._thread.start()
 
     def _run(self):
-        try:
-            conn, _ = self._server.accept()
-        except OSError:
-            return
+        while True:
+            try:
+                conn, _ = self._server.accept()
+                break
+            except TimeoutError:
+                # Some tests never connect; keep close() from waiting on accept.
+                if self._stop.is_set():
+                    return
+            except OSError:
+                return
         master, slave = os.openpty()
         env = {"PATH": os.environ["PATH"], "HOME": self._home, "PS1": "$ ", "HISTFILE": "/dev/null"}
         self._proc = subprocess.Popen(
@@ -271,6 +286,7 @@ def pty_guest(monkeypatch):
         monkeypatch.setattr(serial, "mcp_sock", lambda name: sock_path)
         monkeypatch.setattr(serial, "PONTOON_DIR", tmp)
         monkeypatch.setattr(serial, "_mcp_sockets", {})
+        monkeypatch.setattr(serial, "_mcp_locks", {})
         guest = _PtyGuest(sock_path, tmp)
         try:
             yield "guest"
@@ -332,3 +348,107 @@ def test_drain_until_marker_gives_up_at_wall_clock():
         elapsed = time.time() - start
     assert (seen, found) == (0, False)
     assert 0.5 <= elapsed < 1.0
+
+
+_HOLD_LOCK = """
+import fcntl, os, sys, time
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o666)
+fcntl.flock(fd, fcntl.LOCK_EX)
+os.write(fd, str(os.getpid()).encode())
+print("held", flush=True)
+time.sleep(float(sys.argv[2]))
+"""
+
+
+def _hold_console_lock(vm_name: str, seconds: float) -> subprocess.Popen:
+    """Hold a VM's console lock from a separate process, as a second pontoon would."""
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _HOLD_LOCK, serial.mcp_sock(vm_name) + ".lock", str(seconds)],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert proc.stdout.readline() == "held\n"
+    return proc
+
+
+def _lock_is_free(vm_name: str) -> bool:
+    probe = "import fcntl, os, sys; fcntl.flock(os.open(sys.argv[1], os.O_RDONLY), fcntl.LOCK_EX | fcntl.LOCK_NB)"
+    result = subprocess.run([sys.executable, "-c", probe, serial.mcp_sock(vm_name) + ".lock"], capture_output=True)
+    return result.returncode == 0
+
+
+def test_locked_console_fails_fast_naming_the_holder(pty_guest, monkeypatch):
+    monkeypatch.setattr(serial, "MCP_CONNECT_TIMEOUT_S", 0.5)
+    holder = _hold_console_lock(pty_guest, 30)
+    try:
+        start = time.time()
+        with pytest.raises(ConnectionError) as excinfo:
+            serial_send_recv(pty_guest, "true", timeout_s=5, user="root")
+        elapsed = time.time() - start
+    finally:
+        holder.kill()
+        holder.wait()
+    assert str(excinfo.value) == (
+        f"console busy: another pontoon process holds guest's console (lock held by pid {holder.pid} for over 0.5s)"
+    )
+    assert elapsed < 1.0
+
+
+def test_console_lock_queues_behind_a_short_holder(pty_guest):
+    holder = _hold_console_lock(pty_guest, 0.5)
+    try:
+        assert serial_send_recv(pty_guest, "echo queued", timeout_s=5, user="root") == "queued"
+    finally:
+        holder.wait(timeout=5)
+
+
+def test_console_lock_held_while_cached_and_released_on_disconnect(pty_guest):
+    serial_send_recv(pty_guest, "true", timeout_s=5, user="root")
+    assert not _lock_is_free(pty_guest)
+    mcp_disconnect(pty_guest)
+    assert _lock_is_free(pty_guest)
+
+
+def test_connect_into_chardev_backlog_reports_unresponsive(tmp_path, monkeypatch):
+    # A listener that never accepts: connect() succeeds into its backlog, as
+    # it does against a chardev whose client is not a pontoon process.
+    sock_path = str(tmp_path / "held-mcp.sock")
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(sock_path)
+    server.listen(1)
+    monkeypatch.setattr(serial, "mcp_sock", lambda name: sock_path)
+    monkeypatch.setattr(serial, "CONSOLE_PROBE_TIMEOUT_S", 0.3)
+    monkeypatch.setattr(serial, "_mcp_sockets", {})
+    monkeypatch.setattr(serial, "_mcp_locks", {})
+    with server:
+        start = time.time()
+        with pytest.raises(ConnectionError) as excinfo:
+            _mcp_connect("held")
+        elapsed = time.time() - start
+    assert str(excinfo.value).startswith("console unresponsive: held sent nothing in 0.6s")
+    assert elapsed < 0.6 + 0.5
+    assert serial._mcp_sockets == {}
+    assert serial._mcp_locks == {}
+    assert _lock_is_free("held")
+
+
+def test_cli_exec_fails_fast_on_locked_console(pty_guest, monkeypatch, capsys, tmp_path):
+    compose = tmp_path / "pontoon.yml"
+    compose.write_text(
+        "networks:\n  lan:\n    subnet: 10.0.0.0/24\n"
+        "services:\n  guest:\n    layers: [base]\n    networks:\n      lan:\n        ipv4_address: 10.0.0.2\n"
+    )
+    monkeypatch.setattr(serial, "MCP_CONNECT_TIMEOUT_S", 0.5)
+    monkeypatch.setattr(sys, "argv", ["pontoon", "-f", str(compose), "exec", pty_guest, "true"])
+    holder = _hold_console_lock(pty_guest, 30)
+    try:
+        start = time.time()
+        with pytest.raises(SystemExit) as excinfo:
+            cli.main()
+        elapsed = time.time() - start
+    finally:
+        holder.kill()
+        holder.wait()
+    assert excinfo.value.code == 1
+    assert capsys.readouterr().err.startswith("error: console busy: another pontoon process holds guest's console")
+    assert elapsed < 1.0

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
 import re
 import shlex
@@ -199,6 +200,7 @@ def _audit_log(vm_name: str, direction: str, content: str) -> None:
 # ── persistent MCP connections ────────────────────────────────────────────────
 
 _mcp_sockets: dict[str, socket.socket] = {}
+_mcp_locks: dict[str, int] = {}
 
 MCP_CONNECT_TIMEOUT_S = 5.0
 CONSOLE_PROBE_TIMEOUT_S = 2.0
@@ -249,11 +251,110 @@ def _probe(s: socket.socket, timeout_s: float) -> tuple[int, bool]:
     return _drain(s, until=marker.encode(), max_seconds=timeout_s)
 
 
+def _console_busy(vm_name: str, cause: str) -> ConnectionError:
+    return ConnectionError(f"console busy: another pontoon process holds {vm_name}'s console ({cause})")
+
+
+def _lock_console(vm_name: str) -> int:
+    """Take this process's claim on a VM's console, waiting up to the connect timeout.
+
+    The chardev serves one client and parks the next in its listen backlog,
+    where connect() succeeds and the command then waits out the whole exec
+    timeout. An flock beside the socket makes pontoon processes queue for
+    the console, and refuse by holder pid, instead of racing into that
+    backlog. The kernel drops it when the holder exits, however it exits.
+    """
+    path = mcp_sock(vm_name) + ".lock"
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
+    except PermissionError:
+        # Created by another user (e.g. under sudo); a read-only fd still locks.
+        fd = os.open(path, os.O_RDONLY)
+    deadline = time.time() + MCP_CONNECT_TIMEOUT_S
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if time.time() >= deadline:
+                holder = os.pread(fd, 32, 0).decode(errors="replace").strip()
+                os.close(fd)
+                who = f"pid {holder}" if holder.isdigit() else "another process"
+                raise _console_busy(vm_name, f"lock held by {who} for over {MCP_CONNECT_TIMEOUT_S:g}s") from None
+            time.sleep(0.1)
+    try:
+        os.ftruncate(fd, 0)
+        os.pwrite(fd, f"{os.getpid()}\n".encode(), 0)
+    except OSError:
+        pass
+    return fd
+
+
+def _mcp_open(vm_name: str) -> socket.socket:
+    """Connect to a VM's MCP chardev and configure its shell."""
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(MCP_CONNECT_TIMEOUT_S)
+    try:
+        s.connect(mcp_sock(vm_name))
+    except (TimeoutError, BlockingIOError) as e:
+        # A timeout makes the socket non-blocking, and Linux reports a full
+        # AF_UNIX accept queue as EAGAIN rather than ever timing out.
+        s.close()
+        cause = (
+            f"connect timed out after {MCP_CONNECT_TIMEOUT_S:g}s"
+            if isinstance(e, TimeoutError)
+            else "connect refused: accept queue full"
+        )
+        raise _console_busy(vm_name, cause) from None
+    except OSError:
+        s.close()
+        raise
+    s.settimeout(0.1)
+
+    try:
+        # Wait for shell to be ready, then set up the environment once
+        s.sendall(b"\n")
+        warmup_deadline = time.time() + CONSOLE_PROBE_TIMEOUT_S
+        got_data = False
+        while time.time() < warmup_deadline:
+            try:
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                got_data = True
+            except TimeoutError:
+                if got_data:
+                    break
+                s.sendall(b"\n")
+
+        # Configure shell once: disable echo, set PATH and TERM.
+        # HOME is set per-command based on user (root→/root, others→/home/$user).
+        setup = f"stty -echo; export TERM=dumb PATH=/mnt/share/{vm_name}:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin\n"
+        s.sendall(setup.encode())
+        seen, answered = _probe(s, CONSOLE_PROBE_TIMEOUT_S)
+    except OSError:
+        s.close()
+        raise
+
+    if not (got_data or seen or answered):
+        # connect() also succeeds into the listen backlog of a chardev that
+        # already has a client, so total silence is the only sign of a holder
+        # outside the lock (another tool, an older pontoon). Nothing but the
+        # warmup and setup lines has been queued, so a late accept is harmless.
+        s.close()
+        raise ConnectionError(
+            f"console unresponsive: {vm_name} sent nothing in {2 * CONSOLE_PROBE_TIMEOUT_S:g}s "
+            "(held by another client, or the guest shell is not running)"
+        )
+    return s
+
+
 def _mcp_connect(vm_name: str) -> socket.socket:
     """Return a persistent MCP socket, reconnecting if needed.
 
     On first connect, configures the shell environment once (stty, PATH,
-    TERM) so per-command overhead is minimal.
+    TERM) so per-command overhead is minimal. The console lock is held for
+    as long as the connection stays cached.
     """
     s = _mcp_sockets.get(vm_name)
     if s is not None:
@@ -270,58 +371,16 @@ def _mcp_connect(vm_name: str) -> socket.socket:
                 s.settimeout(0.1)
             return s
         except OSError:
-            try:
-                s.close()
-            except OSError:
-                pass
-            _mcp_sockets.pop(vm_name, None)
+            mcp_disconnect(vm_name)
 
-    # New connection
-    sock_path = mcp_sock(vm_name)
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(MCP_CONNECT_TIMEOUT_S)
+    lock_fd = _lock_console(vm_name)
     try:
-        s.connect(sock_path)
-    except (TimeoutError, BlockingIOError) as e:
-        # A timeout makes the socket non-blocking, and Linux reports a full
-        # AF_UNIX accept queue as EAGAIN rather than ever timing out.
-        s.close()
-        cause = (
-            f"connect timed out after {MCP_CONNECT_TIMEOUT_S:g}s"
-            if isinstance(e, TimeoutError)
-            else "connect refused: accept queue full"
-        )
-        raise ConnectionError(f"console busy: another pontoon process holds {vm_name}'s console ({cause})") from None
-    except OSError:
-        s.close()
+        s = _mcp_open(vm_name)
+    except BaseException:
+        os.close(lock_fd)
         raise
-    s.settimeout(0.1)
     _mcp_sockets[vm_name] = s
-
-    # Wait for shell to be ready, then set up the environment once
-    s.sendall(b"\n")
-    warmup_deadline = time.time() + 2.0
-    got_data = False
-    while time.time() < warmup_deadline:
-        try:
-            chunk = s.recv(4096)
-            if not chunk:
-                break
-            got_data = True
-        except TimeoutError:
-            if got_data:
-                break
-            s.sendall(b"\n")
-        except OSError:
-            break
-
-    # Configure shell once: disable echo, set PATH and TERM.
-    # HOME is set per-command based on user (root→/root, others→/home/$user).
-    setup = f"stty -echo; export TERM=dumb PATH=/mnt/share/{vm_name}:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin\n"
-    s.sendall(setup.encode())
-    time.sleep(0.1)
-    _drain(s)
-
+    _mcp_locks[vm_name] = lock_fd
     return s
 
 
@@ -333,6 +392,9 @@ def mcp_disconnect(vm_name: str) -> None:
             s.close()
         except OSError:
             pass
+    lock_fd = _mcp_locks.pop(vm_name, None)
+    if lock_fd is not None:
+        os.close(lock_fd)
 
 
 def mcp_disconnect_all() -> None:
