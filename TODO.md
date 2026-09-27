@@ -87,6 +87,14 @@ whole requested duration (5.9 MB traced in 1 s locally). Still open:
 `duration_s` itself is uncapped, so a caller can hold the single-threaded
 helper for as long as it asks.
 
+Done (log tail): MCP `vm_logs` and `pontoon logs <vm>` read at most
+`LOG_TAIL_MAX_BYTES` (64 KiB) from the end of the VM log instead of loading
+the whole file, which holds everything the guest ever printed on its console
+(20 MB traced for a 10.8 MB log). Asking for more lines than fit says so in a
+leading marker line. Left as is: `pontoon up`/`status` check for the boot
+token with a whole-file read of the same log; `wait_ready` reads it
+incrementally but can miss a token split across two reads.
+
 Still open: `vm_bulk_exec` listing the same VM twice runs two threads on one
 VM. If both open a connection at once, the second contends with its own
 process for the console lock and fails as "console busy" after the connect

@@ -16,6 +16,7 @@ from pontoon.qemu import (
     PONTOON_DIR,
     load_state,
     pid_alive,
+    read_log_tail,
     vm_log,
 )
 from pontoon.serial import EXEC_TIMEOUT_S, serial_fire_forget, serial_read_duration, serial_send_recv
@@ -439,9 +440,7 @@ def handle_tool_call(name: str, args: dict[str, Any], cfg: dict[str, Any]) -> di
             log_path = vm_log(vm)
             if not os.path.exists(log_path):
                 return _mcp_text(f"no log found at {log_path}")
-            with open(log_path) as f:
-                all_lines = f.readlines()
-            return _mcp_text("".join(all_lines[-int(args.get("lines", 50)) :]))
+            return _mcp_text(read_log_tail(log_path, int(args.get("lines", 50))))
 
         elif name == "vm_console_stream":
             vm, err = _resolve_vm_arg(cfg, args["vm"])

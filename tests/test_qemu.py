@@ -1,6 +1,9 @@
 """Tests for QEMU command builder."""
 
-from pontoon.qemu import build_kernel_cmdline, build_qemu_cmd, cid_for_vm
+import tracemalloc
+
+from pontoon import mcp, qemu
+from pontoon.qemu import build_kernel_cmdline, build_qemu_cmd, cid_for_vm, read_log_tail
 
 
 def _make_cfg(services: dict, networks: dict | None = None) -> dict:
@@ -151,3 +154,62 @@ def test_link_kernel_cmdline_still_assigns_ip():
     cfg = _make_link_cfg()
     cmdline = build_kernel_cmdline("entry", cfg["services"]["entry"], cfg)
     assert "net.ip=eth0:10.99.9.1/24" in cmdline
+
+
+def _vm_logs(monkeypatch, path, lines):
+    monkeypatch.setattr(mcp, "vm_log", lambda name: str(path))
+    result = mcp.handle_tool_call("vm_logs", {"vm": "vm", "lines": lines}, {"services": {"vm": {}}})
+    assert not result.get("isError"), result
+    return result["content"][0]["text"]
+
+
+def test_vm_logs_reads_only_the_end_of_a_large_log(tmp_path, monkeypatch):
+    log = tmp_path / "vm.log"
+    with open(log, "wb") as f:
+        for i in range(200_000):
+            f.write(f"line {i:06d} {'x' * 40}\r\n".encode())
+    assert log.stat().st_size > 100 * qemu.LOG_TAIL_MAX_BYTES
+
+    tracemalloc.start()
+    try:
+        text = _vm_logs(monkeypatch, log, 50)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert text == "".join(f"line {i:06d} {'x' * 40}\n" for i in range(199_950, 200_000))
+    assert peak < 4 * qemu.LOG_TAIL_MAX_BYTES, f"peak {peak} bytes traced for a {log.stat().st_size} byte log"
+
+
+def test_log_tail_marks_lines_beyond_the_byte_limit(tmp_path, monkeypatch):
+    log = tmp_path / "vm.log"
+    line_len = 1000
+    n = 3 * qemu.LOG_TAIL_MAX_BYTES // line_len
+    log.write_bytes(b"".join(f"{i:04d}".encode() + b"y" * (line_len - 5) + b"\n" for i in range(n)))
+
+    text = _vm_logs(monkeypatch, log, n)
+
+    first, _, rest = text.partition("\n")
+    assert first == f"[pontoon: earlier lines omitted, log tail limited to {qemu.LOG_TAIL_MAX_BYTES} bytes]"
+    kept = rest.splitlines()
+    assert 0 < len(kept) <= qemu.LOG_TAIL_MAX_BYTES // line_len
+    assert all(len(line) == line_len - 1 for line in kept), "a partial line leaked in at the window edge"
+    assert kept[-1].startswith(f"{n - 1:04d}")
+
+
+def test_log_tail_keeps_a_line_that_starts_exactly_at_the_window(tmp_path, monkeypatch):
+    monkeypatch.setattr(qemu, "LOG_TAIL_MAX_BYTES", 10)
+    log = tmp_path / "vm.log"
+    log.write_bytes(b"aaaaaaaa\nbbbbbbbbb\n")
+
+    assert read_log_tail(str(log), 5) == "[pontoon: earlier lines omitted, log tail limited to 10 bytes]\nbbbbbbbbb\n"
+    assert read_log_tail(str(log), 1) == "bbbbbbbbb\n"
+    assert read_log_tail(str(log), 0) == ""
+
+
+def test_log_tail_of_a_small_log_is_whole(tmp_path):
+    log = tmp_path / "vm.log"
+    log.write_bytes(b"one\r\ntwo\n\xffthree")
+
+    assert read_log_tail(str(log), 50) == "one\ntwo\n\ufffdthree"
+    assert read_log_tail(str(log), 2) == "two\n\ufffdthree"

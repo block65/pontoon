@@ -36,6 +36,36 @@ def vm_log(vm_name: str) -> str:
     return f"{PONTOON_DIR}/{vm_name}.log"
 
 
+# Most a log tail request reads. A VM's log holds its console output for as
+# long as it has run, so reading the whole file to take its last lines would
+# cost host memory in proportion to everything the guest ever printed.
+LOG_TAIL_MAX_BYTES = 64 * 1024
+
+
+def read_log_tail(path: str, lines: int) -> str:
+    """Return the last `lines` lines of a log, reading only its final bytes.
+
+    Line endings are normalised as text-mode reads do. If the byte limit
+    leaves fewer lines than asked for, a marker line says so.
+    """
+    if lines <= 0:
+        return ""
+    with open(path, "rb") as f:
+        size = f.seek(0, os.SEEK_END)
+        # One byte before the window tells whether its first line is whole.
+        start = max(0, size - LOG_TAIL_MAX_BYTES - 1)
+        f.seek(start)
+        data = f.read(LOG_TAIL_MAX_BYTES + 1)
+    if start:
+        cut = data.find(b"\n")
+        data = data[cut + 1 :] if cut != -1 else data[1:]
+    kept = data.splitlines(keepends=True)[-lines:]
+    text = b"".join(kept).decode(errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    if start and len(kept) < lines:
+        text = f"[pontoon: earlier lines omitted, log tail limited to {LOG_TAIL_MAX_BYTES} bytes]\n{text}"
+    return text
+
+
 # ── state management ───────────────────────────────────────────────────────────
 
 

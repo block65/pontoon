@@ -24,6 +24,7 @@ from pontoon.qemu import (
     launch_vms,
     load_state,
     pid_alive,
+    read_log_tail,
     save_state,
     vm_log,
 )
@@ -721,10 +722,7 @@ def cmd_logs(cfg: dict[str, Any], vm_name: str | None = None, lines: int = 50) -
         if not os.path.exists(log_path):
             print(f"no log found for {vm_name} at {log_path}", file=sys.stderr)
             return
-        with open(log_path) as f:
-            all_lines = f.readlines()
-        for line in all_lines[-lines:]:
-            print(line, end="")
+        print(read_log_tail(log_path, lines), end="")
     else:
         targets = {vm: vm_log(vm) for vm in cfg["services"]}
         audit = os.path.join(PONTOON_DIR, "mcp-audit.log")
