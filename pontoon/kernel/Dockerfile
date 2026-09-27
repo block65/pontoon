@@ -95,12 +95,38 @@ RUN ./scripts/config \
     -e POSIX_TIMERS \
     `# --- Packet socket (needed by nmap raw socket mode: AF_PACKET) ---` \
     -e PACKET \
+    `# --- Netfilter: egress-* layer filtering + gateway NAT/masquerade. ` \
+    `#     Kernel had none of this, so egress-udp53-only/egress-web-only/ ` \
+    `#     egress-ssh-only installed no rules and masquerade:true was inert. ` \
+    `#     Deps enabled in order so olddefconfig keeps them (MODULES is off). ---` \
+    -e NETFILTER \
+    -e NETFILTER_ADVANCED \
+    -e NF_CONNTRACK \
+    -e NF_NAT \
+    -e NETFILTER_XTABLES \
+    `# 6.19 gates all legacy tables (iptables-legacy) behind this umbrella ` \
+    -e NETFILTER_XTABLES_LEGACY \
+    -e NETFILTER_XT_TARGET_MASQUERADE \
+    `# legacy IPv4 tables — base-slim VMs run iptables-legacy. On 6.19 the ` \
+    `# filter/nat tables sit under IP_NF_IPTABLES_LEGACY, not the umbrella. ` \
+    -e IP_NF_IPTABLES \
+    -e IP_NF_IPTABLES_LEGACY \
+    -e IP_NF_FILTER \
+    -e IP_NF_NAT \
+    `# nft-backed iptables — base VMs (gateways) default to iptables-nft ` \
+    -e NF_TABLES \
+    -e NF_TABLES_IPV4 \
+    -e NFT_COMPAT \
+    -e NFT_NAT \
+    -e NFT_MASQ \
     -d MODULES
 
 RUN make olddefconfig
 
 RUN ok=true; \
-    for opt in TUN VIRTIO_NET VIRTIO_MMIO NET_SCH_NETEM VSOCKETS VIRTIO_VSOCKETS VIRTIO_BLK EROFS_FS OVERLAY_FS BLOCK; do \
+    for opt in TUN VIRTIO_NET VIRTIO_MMIO NET_SCH_NETEM VSOCKETS VIRTIO_VSOCKETS VIRTIO_BLK EROFS_FS OVERLAY_FS BLOCK \
+               NETFILTER NF_CONNTRACK NF_NAT NETFILTER_XTABLES NETFILTER_XTABLES_LEGACY NETFILTER_XT_TARGET_MASQUERADE \
+               IP_NF_IPTABLES IP_NF_IPTABLES_LEGACY IP_NF_FILTER IP_NF_NAT NF_TABLES NF_TABLES_IPV4 NFT_COMPAT NFT_NAT NFT_MASQ; do \
         grep -q "CONFIG_${opt}=y" .config || { echo "FAIL: CONFIG_${opt} not built-in"; ok=false; }; \
     done; \
     for opt in MODULES PCI; do \
