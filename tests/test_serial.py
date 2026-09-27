@@ -146,6 +146,58 @@ def test_read_duration_returns_buffer_on_peer_eof(tmp_path, monkeypatch):
     assert elapsed < 1.0
 
 
+def test_read_duration_memory_stays_bounded_while_guest_streams(tmp_path, monkeypatch):
+    sock_path = str(tmp_path / "console.sock")
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(sock_path)
+    server.listen(1)
+    # An odd period keeps the pattern from lining up with recv sizes or the caps,
+    # so any misplaced byte in the head or tail shows up as a mismatch.
+    block = _random_text(64 * 1024 + 7)
+    sent = [0]
+    stop = threading.Event()
+
+    def _serve():
+        conn, _ = server.accept()
+        conn.settimeout(0.1)
+        with conn:
+            while not stop.is_set():
+                try:
+                    sent[0] += conn.send(block)
+                except TimeoutError:
+                    continue
+                except OSError:
+                    return
+
+    def stream(start: int, end: int) -> bytes:
+        return bytes(block[i % len(block)] for i in range(start, end))
+
+    monkeypatch.setattr(serial, "console_sock", lambda name: sock_path)
+    thread = threading.Thread(target=_serve)
+    thread.start()
+    tracemalloc.start()
+    try:
+        output = serial_read_duration("noisy-vm", 1)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+        stop.set()
+        thread.join(timeout=5)
+        server.close()
+
+    head, tail = serial.CONSOLE_READ_HEAD_BYTES, serial.CONSOLE_READ_TAIL_BYTES
+    cap = head + tail
+    assert sent[0] > 20 * cap, f"guest only wrote {sent[0]} bytes; the cap was never exercised"
+    assert peak < 4 * cap, f"peak {peak} bytes traced after the guest wrote {sent[0]}"
+    match = re.search(r"\n\[pontoon: (\d+) bytes of output truncated\]\n", output)
+    assert match, "no truncation marker"
+    dropped = int(match.group(1))
+    received = head + dropped + tail
+    assert received <= sent[0]
+    assert output[: match.start()] == stream(0, head).decode()
+    assert output[match.end() :] == stream(head + dropped, received).decode()
+
+
 def _busy_console(tmp_path, monkeypatch, vm_name):
     """Bind a unix socket whose accept queue is already full.
 

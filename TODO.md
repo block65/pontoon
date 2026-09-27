@@ -79,6 +79,14 @@ the result says `[pontoon: N bytes of output truncated]`. Previously a
 command streaming for the full timeout grew host memory without bound at
 quadratic CPU cost (1.3 MB in 1 s locally).
 
+Done (console stream): `serial_read_duration` (MCP `vm_console_stream`) keeps
+output in the same capped buffer, `CONSOLE_READ_HEAD_BYTES` +
+`CONSOLE_READ_TAIL_BYTES` (4 + 60 KiB, weighted to the newest output), with
+the same truncation marker. Previously a noisy guest grew host memory for the
+whole requested duration (5.9 MB traced in 1 s locally). Still open:
+`duration_s` itself is uncapped, so a caller can hold the single-threaded
+helper for as long as it asks.
+
 Still open: `vm_bulk_exec` listing the same VM twice runs two threads on one
 VM. If both open a connection at once, the second contends with its own
 process for the console lock and fails as "console busy" after the connect

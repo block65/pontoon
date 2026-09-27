@@ -199,6 +199,12 @@ DRAIN_MAX_BYTES = 256 * 1024
 # middle is dropped and counted.
 EXEC_OUTPUT_HEAD_BYTES = 16 * 1024
 EXEC_OUTPUT_TAIL_BYTES = 48 * 1024
+# Console output kept per vm_console_stream read, which a noisy guest can fill
+# for as long as the caller asks. Same total as exec, weighted to the tail
+# because the newest output is what a log read is for; the head keeps what the
+# console was saying when the read began.
+CONSOLE_READ_HEAD_BYTES = 4 * 1024
+CONSOLE_READ_TAIL_BYTES = 60 * 1024
 
 
 def _drain(s: socket.socket, until: bytes | None = None, max_seconds: float | None = None) -> tuple[int, bool]:
@@ -606,14 +612,14 @@ def serial_read_duration(vm_name: str, duration_s: int) -> str:
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
         s.connect(sock_path)
         s.settimeout(0.1)
-        buf = b""
+        out = _CappedOutput(CONSOLE_READ_HEAD_BYTES, CONSOLE_READ_TAIL_BYTES)
         deadline = time.time() + duration_s
         while time.time() < deadline:
             try:
                 chunk = s.recv(4096)
                 if not chunk:
                     break
-                buf += chunk
+                out.add(chunk)
             except TimeoutError:
                 pass
-        return buf.decode(errors="replace")
+        return out.text()
