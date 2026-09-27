@@ -182,6 +182,10 @@ def build_layers(cfg: dict[str, Any], base_dir: Path, only: str | None = None) -
 
         # docker build → extract rootfs
         rootfs_dir = build_dir / f"rootfs-{vm_name}"
+        # Local output writes the image's files but does not prune ones that are
+        # no longer in it, so a previous build's leftovers would be packed into
+        # this initrd — dropping a layer would never drop its files.
+        shutil.rmtree(rootfs_dir, ignore_errors=True)
         subprocess.run(
             [
                 "docker",
