@@ -23,6 +23,7 @@ from pontoon.qemu import (
     launch_vm,
     launch_vms,
     load_state,
+    log_contains,
     pid_alive,
     read_log_tail,
     save_state,
@@ -477,13 +478,7 @@ def cmd_up(cfg: dict[str, Any]) -> None:
     running: dict[str, int] = {}
     zombie: dict[str, int] = {}
     for vm, pid in alive.items():
-        log_path = vm_log(vm)
-        try:
-            with open(log_path, errors="replace") as f:
-                booted = BOOT_TOKEN in f.read()
-        except OSError:
-            booted = False
-        if booted:
+        if log_contains(vm_log(vm), BOOT_TOKEN.encode()):
             running[vm] = pid
         else:
             zombie[vm] = pid
@@ -690,13 +685,7 @@ def cmd_status(cfg: dict[str, Any]) -> None:
     for vm_name in cfg["services"]:
         pid = pids.get(vm_name)
         if pid and pid_alive(pid):
-            log_path = vm_log(vm_name)
-            try:
-                with open(log_path, errors="replace") as f:
-                    booted = BOOT_TOKEN in f.read()
-            except OSError:
-                booted = False
-            if booted:
+            if log_contains(vm_log(vm_name), BOOT_TOKEN.encode()):
                 sock = console_sock(vm_name)
                 sock_ok = os.path.exists(sock)
                 print(

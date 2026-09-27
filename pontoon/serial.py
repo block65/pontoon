@@ -12,7 +12,7 @@ import time
 from typing import Any
 
 from pontoon.color import err, good, hi, warn
-from pontoon.qemu import PONTOON_DIR, console_sock, mcp_sock, pid_alive, vm_log
+from pontoon.qemu import PONTOON_DIR, console_sock, mcp_sock, pid_alive, read_log_tail, scan_log, vm_log
 
 BOOT_TOKEN = "BOOT_COMPLETE_V2"
 
@@ -25,9 +25,7 @@ log = logging.getLogger(__name__)
 def _read_qemu_log_tail(vm: str, lines: int = 5) -> str:
     path = vm_log(vm) + ".qemu"
     try:
-        with open(path, errors="replace") as f:
-            tail = f.readlines()[-lines:]
-        return "".join(tail).strip()
+        return read_log_tail(path, lines).strip()
     except OSError:
         return "(no qemu log)"
 
@@ -41,6 +39,7 @@ def wait_ready(
     ready: set[str] = set()
     deadline = time.time() + timeout
     fds: dict[str, Any] = {}
+    carries: dict[str, bytes] = {}
 
     last_report = time.time()
     try:
@@ -59,14 +58,14 @@ def wait_ready(
                     log_path = vm_log(vm)
                     if os.path.exists(log_path):
                         try:
-                            fds[vm] = open(log_path, errors="replace")
+                            fds[vm] = open(log_path, "rb")
                         except OSError:
                             pass
 
                 if vm in fds:
                     try:
-                        lines = fds[vm].read()
-                        if BOOT_TOKEN in lines:
+                        found, carries[vm] = scan_log(fds[vm], BOOT_TOKEN.encode(), carries.get(vm, b""))
+                        if found:
                             ready.add(vm)
                             print(f"  {good(f'[{vm}]')} ready ({len(ready)}/{len(vm_names)})", flush=True)
                     except OSError:

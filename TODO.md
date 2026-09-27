@@ -91,9 +91,17 @@ Done (log tail): MCP `vm_logs` and `pontoon logs <vm>` read at most
 `LOG_TAIL_MAX_BYTES` (64 KiB) from the end of the VM log instead of loading
 the whole file, which holds everything the guest ever printed on its console
 (20 MB traced for a 10.8 MB log). Asking for more lines than fit says so in a
-leading marker line. Left as is: `pontoon up`/`status` check for the boot
-token with a whole-file read of the same log; `wait_ready` reads it
-incrementally but can miss a token split across two reads.
+leading marker line.
+
+Done (boot token): `pontoon up`/`status` and `wait_ready` look for the boot
+token by scanning the VM log in `LOG_SCAN_CHUNK_BYTES` (64 KiB) chunks with a
+carry of token length - 1 bytes, instead of reading the whole log (73 MB
+traced for a 24 MB log) or, in `wait_ready`, everything new since the last
+poll in one read. The whole log is still scanned, not a tail, since the token
+comes early and later output can push it any distance from the end; time
+grows with log size, memory does not. The carry also fixes `wait_ready`
+missing a token split across two reads, which left a booted VM reported as
+failing to boot.
 
 Still open: `vm_bulk_exec` listing the same VM twice runs two threads on one
 VM. If both open a connection at once, the second contends with its own

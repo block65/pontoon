@@ -8,7 +8,7 @@ import signal
 import subprocess
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from pontoon.compose import parse_memory
 from pontoon.network import mac_for_vm, tap_name
@@ -64,6 +64,39 @@ def read_log_tail(path: str, lines: int) -> str:
     if start and len(kept) < lines:
         text = f"[pontoon: earlier lines omitted, log tail limited to {LOG_TAIL_MAX_BYTES} bytes]\n{text}"
     return text
+
+
+# Most a log scan holds at once, for the same reason as LOG_TAIL_MAX_BYTES.
+LOG_SCAN_CHUNK_BYTES = 64 * 1024
+
+
+def scan_log(f: BinaryIO, token: bytes, carry: bytes = b"") -> tuple[bool, bytes]:
+    """Read `f` to EOF in fixed chunks, looking for `token`.
+
+    `carry` is the tail of what an earlier call read, so a token split across
+    calls is still found. Returns whether the token was seen and the carry to
+    pass next time.
+    """
+    keep = len(token) - 1
+    while chunk := f.read(LOG_SCAN_CHUNK_BYTES):
+        window = carry + chunk
+        if token in window:
+            return True, b""
+        carry = window[len(window) - keep :] if keep else b""
+    return False, carry
+
+
+def log_contains(path: str, token: bytes) -> bool:
+    """Whether `token` appears anywhere in the log, holding one chunk at a time.
+
+    The whole log is scanned rather than its tail: a token printed early can be
+    followed by any amount of later output.
+    """
+    try:
+        with open(path, "rb") as f:
+            return scan_log(f, token)[0]
+    except OSError:
+        return False
 
 
 # ── state management ───────────────────────────────────────────────────────────

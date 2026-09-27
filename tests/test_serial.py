@@ -14,7 +14,7 @@ import tracemalloc
 
 import pytest
 
-from pontoon import cli, serial
+from pontoon import cli, qemu, serial
 from pontoon.mcp import handle_tool_call
 from pontoon.serial import (
     _drain,
@@ -643,3 +643,54 @@ def test_sentinel_status_split_across_reads():
         status = serial._await_sentinel(reader, "__PONTOON_END_1__", time.time() + 2, out)
     assert status == 127
     assert out.text() == "out\n"
+
+
+def _wait_ready_on(monkeypatch, log, between_polls=None) -> None:
+    """Run wait_ready for one VM whose log is `log`, calling `between_polls` instead of sleeping."""
+    monkeypatch.setattr(serial, "vm_log", lambda name: str(log))
+    polls = iter(between_polls or [])
+
+    def sleep(_seconds):
+        step = next(polls, None)
+        if step is not None:
+            step()
+        else:
+            time.sleep(0.01)
+
+    monkeypatch.setattr(
+        serial, "time", type("_Clock", (), {"time": staticmethod(time.time), "sleep": staticmethod(sleep)})
+    )
+    serial.wait_ready(["vm"], timeout=2)
+
+
+def test_wait_ready_finds_a_boot_token_split_across_reads(tmp_path, monkeypatch, capsys):
+    token = serial.BOOT_TOKEN.encode()
+    log = tmp_path / "vm.log"
+    log.write_bytes(b"booting...\n" + token[:5])
+
+    def finish_line():
+        with open(log, "ab") as f:
+            f.write(token[5:] + b"\n")
+
+    _wait_ready_on(monkeypatch, log, [finish_line])
+    assert "ready (1/1)" in capsys.readouterr().out
+
+
+def test_wait_ready_memory_does_not_grow_with_the_log(tmp_path, monkeypatch, capsys):
+    log = tmp_path / "vm.log"
+    noise = b"guest console noise " + b"z" * 100 + b"\n"
+    with open(log, "wb") as f:
+        for _ in range(200):
+            f.write(noise * 1000)
+        f.write(serial.BOOT_TOKEN.encode() + b"\n")
+    assert log.stat().st_size > 100 * qemu.LOG_SCAN_CHUNK_BYTES
+
+    tracemalloc.start()
+    try:
+        _wait_ready_on(monkeypatch, log)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert "ready (1/1)" in capsys.readouterr().out
+    assert peak < 4 * qemu.LOG_SCAN_CHUNK_BYTES, f"peak {peak} bytes traced for a {log.stat().st_size} byte log"
