@@ -169,6 +169,8 @@ def test_vm_logs_reads_only_the_end_of_a_large_log(tmp_path, monkeypatch):
         for i in range(200_000):
             f.write(f"line {i:06d} {'x' * 40}\r\n".encode())
     assert log.stat().st_size > 100 * qemu.LOG_TAIL_MAX_BYTES
+    # The first tool call imports modules; keep that out of the measurement.
+    _vm_logs(monkeypatch, log, 1)
 
     tracemalloc.start()
     try:
