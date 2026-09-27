@@ -24,7 +24,14 @@ def _gen_dockerfile(
     lines.append("RUN mkdir -p /mnt/share /svc && adduser -D pontoon")
     if packages:
         pkg_str = " \\\n        ".join(packages)
-        lines.append(f"RUN apk add --no-cache \\\n        {pkg_str}")
+        # BuildKit cache mount, not --no-cache: apk otherwise re-fetches both
+        # APKINDEX files per VM, which dominates a full-range build. The cache
+        # lives outside the image, so the extracted rootfs stays as small as
+        # --no-cache left it.
+        lines.append(
+            "RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\\n"
+            f"        apk add --cache-dir=/var/cache/apk \\\n        {pkg_str}"
+        )
     for cmd in run_cmds:
         lines.append(f"RUN {cmd}")
 
