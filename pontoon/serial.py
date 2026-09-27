@@ -106,28 +106,11 @@ def serial_check(vm_name: str, command: str, timeout_s: int = 5) -> bool:
         mcp_disconnect(vm_name)
         return False
 
-    buf = b""
-    deadline = time.time() + timeout_s
-
-    while time.time() < deadline:
-        try:
-            chunk = s.recv(4096)
-            if chunk:
-                buf += chunk
-                decoded = buf.decode(errors="replace")
-                match = re.search(re.escape(sentinel) + r":(\d+)", decoded)
-                if match:
-                    return match.group(1) == "0"
-            elif chunk == b"":
-                mcp_disconnect(vm_name)
-                return False
-        except TimeoutError:
-            pass
-        except (ConnectionError, OSError):
-            mcp_disconnect(vm_name)
-            return False
-
-    return False
+    try:
+        return _await_sentinel(s, sentinel, time.time() + timeout_s, None) == 0
+    except OSError:
+        mcp_disconnect(vm_name)
+        return False
 
 
 def wait_healthy(
@@ -210,6 +193,12 @@ CONSOLE_PROBE_TIMEOUT_S = 2.0
 EXEC_TIMEOUT_S = 30
 DRAIN_MAX_SECONDS = 1.0
 DRAIN_MAX_BYTES = 256 * 1024
+# Exec output kept per command. A command can write for its whole timeout,
+# and vm_bulk_exec runs one exec per VM at once, so this is what bounds host
+# memory on a small router. The start and end of the output are kept; the
+# middle is dropped and counted.
+EXEC_OUTPUT_HEAD_BYTES = 16 * 1024
+EXEC_OUTPUT_TAIL_BYTES = 48 * 1024
 
 
 def _drain(s: socket.socket, until: bytes | None = None, max_seconds: float | None = None) -> tuple[int, bool]:
@@ -245,6 +234,66 @@ def _drain(s: socket.socket, until: bytes | None = None, max_seconds: float | No
     except OSError:
         pass
     return seen, False
+
+
+class _CappedOutput:
+    """Command output bounded to a head and a tail, counting what falls between."""
+
+    def __init__(self, head_bytes: int, tail_bytes: int):
+        self._head_cap = head_bytes
+        self._tail_cap = tail_bytes
+        self.head = bytearray()
+        self.tail = bytearray()
+        self.dropped = 0
+
+    def add(self, data: bytes) -> None:
+        room = self._head_cap - len(self.head)
+        if room > 0:
+            self.head += data[:room]
+            data = data[room:]
+        self.tail += data
+        excess = len(self.tail) - self._tail_cap
+        if excess > 0:
+            del self.tail[:excess]
+            self.dropped += excess
+
+    def text(self) -> str:
+        head = self.head.decode(errors="replace")
+        tail = self.tail.decode(errors="replace")
+        if self.dropped:
+            return f"{head}\n[pontoon: {self.dropped} bytes of output truncated]\n{tail}"
+        return head + tail
+
+
+def _await_sentinel(s: socket.socket, sentinel: str, deadline: float, out: _CappedOutput | None) -> int | None:
+    """Read until `sentinel:<status>` arrives or the deadline passes.
+
+    Returns the exit status, or None on timeout. Output before the sentinel
+    goes to `out` (discarded if None). Each chunk is searched together with
+    only the few bytes before it that could start a split sentinel, so time
+    and memory stay flat however much the command writes.
+    """
+    # The trailing non-digit makes a status split across reads wait for its last digit.
+    pattern = re.compile(re.escape(sentinel.encode()) + rb":(\d+)\D")
+    carry_len = len(sentinel) + 8
+    pending = b""
+    while time.time() < deadline:
+        try:
+            chunk = s.recv(4096)
+        except TimeoutError:
+            continue
+        if not chunk:
+            raise ConnectionError("console connection closed unexpectedly")
+        window = pending + chunk
+        match = pattern.search(window)
+        if match:
+            if out is not None:
+                out.add(window[: match.start()])
+            return int(match.group(1))
+        if out is not None:
+            out.add(window[:-carry_len])
+        pending = window[-carry_len:]
+    return None
 
 
 def _probe(s: socket.socket, timeout_s: float) -> tuple[int, bool]:
@@ -456,47 +505,36 @@ def serial_send_recv(vm_name: str, command: str, timeout_s: int = EXEC_TIMEOUT_S
         mcp_disconnect(vm_name)
         raise
 
-    buf = b""
+    out = _CappedOutput(EXEC_OUTPUT_HEAD_BYTES, EXEC_OUTPUT_TAIL_BYTES)
     start = time.time()
-    deadline = start + timeout_s
     log.debug("%s: command sent, waiting up to %ds for sentinel", vm_name, timeout_s)
 
-    while time.time() < deadline:
-        try:
-            chunk = s.recv(4096)
-            if chunk:
-                buf += chunk
-                decoded = buf.decode(errors="replace")
+    try:
+        status = _await_sentinel(s, sentinel, start + timeout_s, out)
+    except ConnectionError as e:
+        mcp_disconnect(vm_name)
+        raise ConnectionError(f"MCP connection to {vm_name} closed unexpectedly") from e
+    except KeyboardInterrupt:
+        print(f"\n[pontoon] sending interrupt to {vm_name}...", flush=True)
+        s.sendall(b"\x03")
+        time.sleep(0.5)
+        raise
 
-                # Filter CPR (Cursor Position Report) escape sequences
-                if "\x1b[" in decoded and "R" in decoded:
-                    decoded = re.sub(r"\x1b\[\d+;\d+R", "", decoded)
+    received = len(out.head) + len(out.tail) + out.dropped
+    if status is not None:
+        # Filter CPR (Cursor Position Report) escape sequences
+        output = re.sub(r"\x1b\[\d+;\d+R", "", out.text())
+        # Strip echoed command if echo leaked through
+        # (the echoed line contains the sentinel echo command)
+        first_nl = output.find("\n")
+        if first_nl != -1 and sentinel in output[:first_nl]:
+            output = output[first_nl + 1 :]
+        output = output.strip()
+        log.debug("%s: sentinel after %.2fs, %d bytes, %d dropped", vm_name, time.time() - start, received, out.dropped)
+        _audit_log(vm_name, "RES", output)
+        return output
 
-                match = re.search(re.escape(sentinel) + r":(\d+)", decoded)
-                if match:
-                    output = decoded[: match.start()]
-                    # Strip echoed command if echo leaked through
-                    # (the echoed line contains the sentinel echo command)
-                    first_nl = output.find("\n")
-                    if first_nl != -1 and sentinel in output[:first_nl]:
-                        output = output[first_nl + 1 :]
-                    output = output.strip()
-                    log.debug("%s: sentinel after %.2fs, %d bytes", vm_name, time.time() - start, len(buf))
-                    _audit_log(vm_name, "RES", output)
-                    return output
-            elif chunk == b"":
-                # EOF — connection died mid-command
-                mcp_disconnect(vm_name)
-                raise ConnectionError(f"MCP connection to {vm_name} closed unexpectedly")
-        except TimeoutError:
-            pass
-        except KeyboardInterrupt:
-            print(f"\n[pontoon] sending interrupt to {vm_name}...", flush=True)
-            s.sendall(b"\x03")
-            time.sleep(0.5)
-            raise
-
-    log.debug("%s: no sentinel after %ds, %d bytes received", vm_name, timeout_s, len(buf))
+    log.debug("%s: no sentinel after %ds, %d bytes received", vm_name, timeout_s, received)
 
     # Timeout — kill the hung command.  Ctrl-C alone won't work if the
     # process trapped SIGINT or is in an uninterruptible state.

@@ -1,13 +1,16 @@
 """Tests for bounded console draining and the busy-console connect path."""
 
 import os
+import re
 import select
 import socket
+import string
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import tracemalloc
 
 import pytest
 
@@ -452,3 +455,139 @@ def test_cli_exec_fails_fast_on_locked_console(pty_guest, monkeypatch, capsys, t
     assert excinfo.value.code == 1
     assert capsys.readouterr().err.startswith("error: console busy: another pontoon process holds guest's console")
     assert elapsed < 1.0
+
+
+class _ScriptedConsole:
+    """Guest end of a cached console: reads one exec command, then runs `script`.
+
+    `script(conn, sentinel, stop)` writes whatever the command would print.
+    """
+
+    def __init__(self, monkeypatch, vm_name: str, script):
+        host, self._conn = socket.socketpair()
+        host.settimeout(0.1)
+        self._conn.settimeout(0.1)
+        monkeypatch.setattr(serial, "_mcp_sockets", {vm_name: host})
+        monkeypatch.setattr(serial, "_mcp_locks", {})
+        self._script = script
+        self.stop = threading.Event()
+        self._thread = threading.Thread(target=self._run)
+
+    def _run(self):
+        line = b""
+        while b"\n" not in line and not self.stop.is_set():
+            try:
+                line += self._conn.recv(4096)
+            except TimeoutError:
+                continue
+        match = re.search(rb"__PONTOON_END_\d+__", line)
+        if match:
+            self._script(self._conn, match.group().decode(), self.stop)
+
+    def send(self, data: bytes):
+        # A host that stops reading must stall the guest, not wedge the test.
+        while data and not self.stop.is_set():
+            try:
+                data = data[self._conn.send(data) :]
+            except TimeoutError:
+                continue
+
+    def __enter__(self):
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.stop.set()
+        self._thread.join(timeout=5)
+        mcp_disconnect_all()
+        self._conn.close()
+
+
+def _random_text(n: int) -> bytes:
+    alphabet = string.ascii_letters.encode() + b"0123456789 \n"
+    return bytes(alphabet[b % len(alphabet)] for b in os.urandom(n))
+
+
+_EXEC_CAP = serial.EXEC_OUTPUT_HEAD_BYTES + serial.EXEC_OUTPUT_TAIL_BYTES
+
+
+def test_exec_memory_stays_bounded_while_guest_streams_until_timeout(monkeypatch):
+    monkeypatch.setattr(serial, "PONTOON_DIR", tempfile.gettempdir())
+    monkeypatch.setattr(serial, "CONSOLE_PROBE_TIMEOUT_S", 0.3)
+    payload = _random_text(64 * 1024)
+    sent = [0]
+    console: _ScriptedConsole
+
+    def stream(conn, sentinel, stop):
+        while not stop.is_set():
+            console.send(payload)
+            sent[0] += len(payload)
+
+    with _ScriptedConsole(monkeypatch, "vm", stream) as console:
+        tracemalloc.start()
+        try:
+            start = time.time()
+            with pytest.raises(TimeoutError) as excinfo:
+                serial_send_recv("vm", "yes", timeout_s=2, user="root")
+            elapsed = time.time() - start
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+    assert "guest still writing after interrupt" in str(excinfo.value)
+    assert sent[0] > 20 * _EXEC_CAP, f"guest only wrote {sent[0]} bytes; the cap was never exercised"
+    assert peak < 3 * _EXEC_CAP, f"peak {peak} bytes traced after the guest wrote {sent[0]}"
+    assert elapsed < 2 + 0.4 + serial.CONSOLE_PROBE_TIMEOUT_S + 1.0
+
+
+def test_exec_finds_split_sentinel_after_output_past_the_cap(monkeypatch):
+    monkeypatch.setattr(serial, "PONTOON_DIR", tempfile.gettempdir())
+    total = 20 * _EXEC_CAP + int.from_bytes(os.urandom(2), "big")
+    body = b"<" + _random_text(total - 2) + b">"
+    cut = 1 + int.from_bytes(os.urandom(1), "big") % 20
+    console: _ScriptedConsole
+
+    def emit(conn, sentinel, stop):
+        for i in range(0, len(body), 3001):
+            console.send(body[i : i + 3001])
+        tail = f"{sentinel}:0\n".encode()
+        console.send(tail[:cut])
+        time.sleep(0.3)
+        console.send(tail[cut:])
+
+    with _ScriptedConsole(monkeypatch, "vm", emit) as console:
+        tracemalloc.start()
+        try:
+            output = serial_send_recv("vm", "cat big", timeout_s=10, user="root")
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+    head, tail = serial.EXEC_OUTPUT_HEAD_BYTES, serial.EXEC_OUTPUT_TAIL_BYTES
+    dropped = total - head - tail
+    expected = f"{body[:head].decode()}\n[pontoon: {dropped} bytes of output truncated]\n{body[-tail:].decode()}"
+    assert output == expected, f"total={total} cut={cut}"
+    assert peak < 6 * _EXEC_CAP, f"peak {peak} bytes traced for {total} bytes of output"
+
+
+def test_exec_output_under_the_cap_is_returned_whole(monkeypatch):
+    monkeypatch.setattr(serial, "PONTOON_DIR", tempfile.gettempdir())
+    body = b"<" + _random_text(_EXEC_CAP - 2) + b">"
+    console: _ScriptedConsole
+
+    def emit(conn, sentinel, stop):
+        console.send(body + f"{sentinel}:0\n".encode())
+
+    with _ScriptedConsole(monkeypatch, "vm", emit) as console:
+        assert serial_send_recv("vm", "cat file", timeout_s=5, user="root") == body.decode()
+
+
+def test_sentinel_status_split_across_reads():
+    reader, peer = _quiet_pair()
+    with reader, peer:
+        peer.sendall(b"out\n__PONTOON_END_1__:1")
+        threading.Timer(0.3, peer.sendall, args=(b"27\n",)).start()
+        out = serial._CappedOutput(64, 64)
+        status = serial._await_sentinel(reader, "__PONTOON_END_1__", time.time() + 2, out)
+    assert status == 127
+    assert out.text() == "out\n"

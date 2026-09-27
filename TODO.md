@@ -71,11 +71,13 @@ consoles after each tool call would let sessions interleave (and release
 the lock with them). Until then, a CLI exec against a VM an MCP helper has
 touched fails as "console busy" rather than hanging.
 
-Still open: the sentinel wait in `serial_send_recv` accumulates all output
-and re-decodes the whole buffer on every chunk, so a command that streams
-for the full timeout grows host memory and CPU quadratically (a local test
-saw 1.3 MB in 1 s). Output needs a cap, and the sentinel search only needs
-the tail.
+Done (sentinel wait): `serial_send_recv` and `serial_check` search each
+chunk plus a short carry for the sentinel instead of re-decoding the whole
+buffer, and exec output is capped at `EXEC_OUTPUT_HEAD_BYTES` +
+`EXEC_OUTPUT_TAIL_BYTES` (16 + 48 KiB); past that the middle is dropped and
+the result says `[pontoon: N bytes of output truncated]`. Previously a
+command streaming for the full timeout grew host memory without bound at
+quadratic CPU cost (1.3 MB in 1 s locally).
 
 Still open: `vm_bulk_exec` listing the same VM twice runs two threads on one
 VM. If both open a connection at once, the second contends with its own
