@@ -11,6 +11,8 @@ from typing import Any
 
 import yaml
 
+from pontoon.compose import parse_memory
+
 
 def _gen_dockerfile(
     alpine_tag: str,
@@ -57,6 +59,41 @@ def _resolve_layer_dir(name: str, local_layers: Path, stdlib_layers: Path) -> Pa
     if (stdlib_layers / name).is_dir():
         return stdlib_layers / name
     return local_layers / name  # will produce a clean FileNotFoundError below
+
+
+def _layer_roots(cfg: dict[str, Any]) -> tuple[Path, Path]:
+    """The project's local layers directory and the stdlib one shipped in the package."""
+    import pontoon as _pkg
+
+    return Path(cfg["_base"]) / "layers", Path(_pkg.__file__).parent / "profiles" / "stdlib" / "layers"
+
+
+def started_layers(svc: dict[str, Any]) -> list[str]:
+    """The VM's layers whose start script its init runs, through svc.pre or svc.start."""
+    kernel_args = svc.get("kernel_args") or {}
+    named = {
+        name.strip()
+        for key in ("svc.pre", "svc.start")
+        for name in str(kernel_args.get(key, "")).split(",")
+        if name.strip()
+    }
+    return [name for name in svc.get("layers", []) if name in named]
+
+
+def runtime_memory_mb(cfg: dict[str, Any], svc: dict[str, Any]) -> dict[str, int]:
+    """Memory each started layer declares its service takes once running, beyond the image's own files."""
+    local_layers, stdlib_layers = _layer_roots(cfg)
+    declared: dict[str, int] = {}
+    for name in started_layers(svc):
+        layer_file = _resolve_layer_dir(name, local_layers, stdlib_layers) / "layer.yml"
+        try:
+            with open(layer_file) as f:
+                layer_cfg = yaml.safe_load(f) or {}
+        except OSError:
+            continue
+        if "runtime_memory" in layer_cfg:
+            declared[name] = parse_memory(layer_cfg["runtime_memory"])
+    return declared
 
 
 def resolve_init(base_dir: Path, stdlib_init: Path) -> Path:

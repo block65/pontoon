@@ -163,6 +163,7 @@ start: |
 | `run` | Commands to execute during the Docker build |
 | `start` | Shell script run at VM boot as a background service, when the layer is named in the `svc.start` kernel arg |
 | `binary` | Host binary to inject (`path/to/bin -> /dest/in/vm`) |
+| `runtime_memory` | Memory the layer's service takes once started, beyond the image's files (`50m`): data it writes, shared memory, process heap. The guest root is RAM, so `pontoon doctor` subtracts it from the VM's free memory when the layer is named in `svc.start` or `svc.pre`. |
 
 Layers are resolved in order: local `layers/` directory first, then the stdlib layers shipped with pontoon. Later layers override earlier ones for the same destination path.
 

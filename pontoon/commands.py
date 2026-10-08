@@ -12,11 +12,13 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from pontoon.color import bold, err, good, hi, warn
-from pontoon.layers import build_layers
+from pontoon.compose import parse_memory
+from pontoon.layers import build_layers, runtime_memory_mb
 from pontoon.network import cfg_bridge, cfg_tap, check_network, iface_exists, setup_network, teardown_network
 from pontoon.project import check_cids, other_projects
 from pontoon.qemu import (
@@ -80,6 +82,58 @@ def memlock_vm_capacity(soft_limit: int) -> int:
     return max(0, soft_limit // MEMLOCK_PER_VM_BYTES - MEMLOCK_OVERLAP_VMS)
 
 
+# Boot memory. The kernel takes ~22 MB (code + reserved) on a 64 MB VM. The
+# initrd cpio is unpacked into the RAM root while the compressed initrd is
+# still held, so both coexist at the boot peak; the compressed copy is freed
+# afterwards. Observed: 11-13 MB headroom above that peak OOMs, 16 MB+ boots.
+KERNEL_FIXED_MB = 22
+MIN_HEADROOM_MB = 15
+# Ratio of rootfs to compressed initrd, for an initrd whose gzip trailer gives no size.
+DECOMPRESS_RATIO = 2.3
+
+
+@dataclass(frozen=True)
+class MemoryEstimate:
+    rootfs_mb: float
+    boot_free_mb: float
+    serving_free_mb: float
+    min_memory_mb: int
+
+    @property
+    def free_mb(self) -> float:
+        return min(self.boot_free_mb, self.serving_free_mb)
+
+
+def gzip_isize(path: Path) -> int | None:
+    """Uncompressed size of a single-member gzip file, from its trailer (modulo 4 GiB)."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(-4, os.SEEK_END)
+            return int.from_bytes(f.read(4), "little")
+    except OSError:
+        return None
+
+
+def estimate_vm_memory(mem_mb: int, initrd_bytes: int, rootfs_bytes: int | None, runtime_mb: int) -> MemoryEstimate:
+    """Memory left in a VM at its boot peak and once its services run.
+
+    The root filesystem is RAM, so the rootfs costs its full size for the VM's
+    lifetime, and whatever the started layers declare as `runtime_memory`
+    (data they write, shared memory, process heap) comes on top once they run.
+    """
+    mb = 1024 * 1024
+    initrd_mb = initrd_bytes / mb
+    rootfs_mb = rootfs_bytes / mb if rootfs_bytes else initrd_mb * DECOMPRESS_RATIO
+    boot_used = KERNEL_FIXED_MB + initrd_mb + rootfs_mb
+    serving_used = KERNEL_FIXED_MB + rootfs_mb + runtime_mb
+    return MemoryEstimate(
+        rootfs_mb=rootfs_mb,
+        boot_free_mb=mem_mb - boot_used,
+        serving_free_mb=mem_mb - serving_used,
+        min_memory_mb=int(max(boot_used, serving_used) + MIN_HEADROOM_MB) + 1,
+    )
+
+
 def cmd_doctor(cfg: dict[str, Any]) -> None:
     """Check all prerequisites and report their status."""
     ok = True
@@ -124,35 +178,30 @@ def cmd_doctor(cfg: dict[str, Any]) -> None:
         "pontoon build",
     )
 
-    # Estimate boot memory: the kernel uses ~22 MB (code + reserved) on a
-    # 64 MB VM.  The initrd cpio is then unpacked into tmpfs; during unpack
-    # both the compressed initrd and the extracted files coexist briefly.
-    # Observed: VMs with <2 MB headroom after this peak OOM reliably.
-    #
-    #   peak ≈ kernel_fixed + compressed_initrd + decompressed_initrd
-    #        ≈ 22 MB + initrd_gz + initrd_gz * 2.3
-    #
-    # We require ≥ 15 MB headroom above that peak for init + services.
-    # Observed: 11-13 MB headroom OOMs, 16 MB+ boots fine.
-    KERNEL_FIXED_MB = 22
-    DECOMPRESS_RATIO = 2.3
-    MIN_HEADROOM_MB = 15
-
-    from pontoon.compose import parse_memory
-
     print(bold("doctor: memory"), flush=True)
+    undeclared: list[str] = []
     for vm_name, svc in cfg["services"].items():
         mem_mb = parse_memory(svc.get("memory", "256m"))
         initrd = base_dir / "vm" / "build" / f"initrd-{vm_name}.gz"
         if not initrd.exists():
             continue
-        initrd_mb = initrd.stat().st_size / (1024 * 1024)
-        est_peak_mb = KERNEL_FIXED_MB + initrd_mb + initrd_mb * DECOMPRESS_RATIO
-        headroom = mem_mb - est_peak_mb
-        passed = headroom >= MIN_HEADROOM_MB
-        min_mem = int(est_peak_mb + MIN_HEADROOM_MB) + 1
-        label = f"{vm_name}: {mem_mb}m ram, {initrd_mb:.1f}m initrd → ~{est_peak_mb:.0f}m peak, {headroom:.0f}m free"
-        check(label, passed, f"increase memory to at least {min_mem}m")
+        runtime = runtime_memory_mb(cfg, svc)
+        est = estimate_vm_memory(mem_mb, initrd.stat().st_size, gzip_isize(initrd), sum(runtime.values()))
+        declared = "".join(f" + {mb}m {name}" for name, mb in runtime.items())
+        label = (
+            f"{vm_name}: {mem_mb}m ram, {est.rootfs_mb:.1f}m rootfs → ~{est.boot_free_mb:.0f}m free at boot, "
+            f"~{est.serving_free_mb:.0f}m once serving (kernel + rootfs{declared})"
+        )
+        check(label, est.free_mb >= MIN_HEADROOM_MB, f"increase memory to at least {est.min_memory_mb}m")
+        if not runtime:
+            undeclared.append(vm_name)
+    if undeclared:
+        # The root is RAM, so data a service writes and its shared memory come out of the free figure.
+        print(
+            f"  note: no started layer declares runtime_memory for {', '.join(undeclared)}; "
+            "their free figures leave out data their services write once running",
+            flush=True,
+        )
 
     # Whether the io_uring rings are actually charged to RLIMIT_MEMLOCK depends
     # on the kernel version, so a shortfall is a warning rather than a failure.

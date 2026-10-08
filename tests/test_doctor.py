@@ -1,15 +1,22 @@
 """Tests for doctor prerequisite estimates."""
 
+import gzip
 import resource
 
 from pontoon.commands import (
+    DECOMPRESS_RATIO,
+    KERNEL_FIXED_MB,
     MEMLOCK_OVERLAP_VMS,
     MEMLOCK_PER_VM_BYTES,
+    MIN_HEADROOM_MB,
+    estimate_vm_memory,
+    gzip_isize,
     memlock_recommended_bytes,
     memlock_required_bytes,
     memlock_sufficient,
     memlock_vm_capacity,
 )
+from pontoon.layers import runtime_memory_mb, started_layers
 
 
 def test_memlock_required_is_per_vm_estimate():
@@ -106,3 +113,50 @@ def test_memlock_capacity_agrees_with_sufficiency():
         capacity = memlock_vm_capacity(limit)
         assert memlock_sufficient(limit, capacity), limit
         assert not memlock_sufficient(limit, capacity + 1), limit
+
+
+def test_memory_estimate_charges_declared_runtime_once_serving():
+    mb = 1024 * 1024
+    est = estimate_vm_memory(128, 16 * mb, 37 * mb, 50)
+    assert est.rootfs_mb == 37
+    # At boot the compressed initrd is still held beside the unpacked rootfs.
+    assert est.boot_free_mb == 128 - KERNEL_FIXED_MB - 16 - 37
+    # Once serving it is freed, and the service's own data takes its place.
+    assert est.serving_free_mb == 128 - KERNEL_FIXED_MB - 37 - 50
+    assert est.free_mb == est.serving_free_mb
+
+
+def test_memory_estimate_suggests_a_size_that_passes():
+    mb = 1024 * 1024
+    est = estimate_vm_memory(128, 16 * mb, 37 * mb, 70)
+    assert est.free_mb < MIN_HEADROOM_MB
+    again = estimate_vm_memory(est.min_memory_mb, 16 * mb, 37 * mb, 70)
+    assert again.free_mb >= MIN_HEADROOM_MB
+
+
+def test_memory_estimate_falls_back_to_ratio_without_rootfs_size():
+    mb = 1024 * 1024
+    assert estimate_vm_memory(128, 10 * mb, None, 0).rootfs_mb == 10 * DECOMPRESS_RATIO
+
+
+def test_gzip_isize_is_the_uncompressed_size(tmp_path):
+    data = b"pontoon" * 10000
+    path = tmp_path / "initrd.gz"
+    path.write_bytes(gzip.compress(data))
+    assert gzip_isize(path) == len(data)
+
+
+def test_runtime_memory_counts_only_started_layers(tmp_path):
+    for name, decl in (("db", "runtime_memory: 40m\n"), ("tools", "runtime_memory: 9m\n"), ("plain", "")):
+        (tmp_path / "layers" / name).mkdir(parents=True)
+        (tmp_path / "layers" / name / "layer.yml").write_text(decl)
+    cfg = {"_base": str(tmp_path)}
+    svc = {"layers": ["db", "tools", "plain"], "kernel_args": {"svc.start": "db,plain"}}
+    assert runtime_memory_mb(cfg, svc) == {"db": 40}
+    assert started_layers({**svc, "kernel_args": {"svc.pre": "tools", "svc.start": "db"}}) == ["db", "tools"]
+    assert runtime_memory_mb(cfg, {"layers": ["db"]}) == {}
+
+
+def test_stdlib_postgres_declares_runtime_memory():
+    cfg = {"_base": "/nonexistent"}
+    assert runtime_memory_mb(cfg, {"layers": ["postgres"], "kernel_args": {"svc.start": "postgres"}})["postgres"] > 0
