@@ -202,7 +202,11 @@ class Range:
 def pontoon_range(request: pytest.FixtureRequest):
     r = Range(Path(request.path).parent)
     r.preflight()
-    r.pontoon("build-kernel", timeout=BUILD_TIMEOUT_S)
+    # Examples share one kernel. build-kernel writes vm/build/ beside the
+    # pontoon.yml it is given, so it runs against the example that holds it.
+    kernel = Path(r.cfg["defaults"]["kernel"])
+    if not kernel.exists():
+        r.pontoon("-f", str(kernel.parent.parent.parent / "pontoon.yml"), "build-kernel", timeout=BUILD_TIMEOUT_S)
     r.pontoon("build", timeout=BUILD_TIMEOUT_S)
     try:
         r.up_output = r.pontoon("up", timeout=UP_TIMEOUT_S).stdout
