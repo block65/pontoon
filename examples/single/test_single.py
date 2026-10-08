@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import secrets
+import signal
+import time
 
 VM = "single-web"
 NET = "single"
@@ -79,3 +82,18 @@ def test_restart_returns_healthy(pontoon_range):
     assert r.ipv4_addrs(VM, "eth0") == [r.address(VM, NET)]
     status, body = r.http_get(_url(r))
     assert status == 200 and "pontoon single" in body
+
+
+def test_ps_reports_a_killed_qemu_exited_and_start_brings_it_back(pontoon_range):
+    r = pontoon_range
+    pid = r.pid(VM)
+    os.kill(pid, signal.SIGKILL)
+    deadline = time.monotonic() + 5
+    while r.vm_ps_status(VM) != "exited" and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert r.vm_ps_status(VM) == "exited"
+
+    r.pontoon("start", VM, timeout=60)
+    assert r.vm_ps_status(VM) == "running"
+    assert r.pid(VM) != pid
+    r.wait_healthy(VM)
