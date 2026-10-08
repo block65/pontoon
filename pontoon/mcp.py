@@ -59,8 +59,8 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "vm_exec": {
         "description": (
-            "Run a shell command inside a VM as the unprivileged 'pontoon' user. "
-            "Cannot modify network interfaces, routing tables, iptables rules, or kill root-owned daemons. "
+            "Run a shell command inside a VM, by default as the unprivileged 'pontoon' user. "
+            "Returns its output, with '[exit status N]' appended when it fails. "
             "Use vm_exec_bg for long-running commands."
         ),
         "inputSchema": {
@@ -76,7 +76,7 @@ TOOLS: dict[str, dict[str, Any]] = {
                 "user": {
                     "type": "string",
                     "default": "pontoon",
-                    "description": "User to run command as. Default 'pontoon' (unprivileged). Use 'root' only for operations that require it (e.g. tcpdump inside a VM, reading protected files). Cannot modify network interfaces, routing, or iptables even as root — those are managed by pontoon.",
+                    "description": "User to run command as. Default 'pontoon' (unprivileged). Use 'root' only for operations that require it, such as changing interfaces, routes or firewall rules, or running tcpdump.",
                 },
             },
             "required": ["vm", "command"],
