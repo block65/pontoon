@@ -223,7 +223,7 @@ Commands follow `docker compose` conventions where applicable. Global options: `
 
 | Command | Description |
 |---|---|
-| `pontoon exec VM COMMAND [-u USER] [--timeout N]` | Run a command inside a VM via serial (default timeout 30s). Exits with the command's exit status; 1 if pontoon itself fails. |
+| `pontoon exec VM COMMAND [-u USER] [--timeout N]` | Run a command inside a VM via serial (default timeout 30s). Exits with the command's exit status, or 255 if the console could not be reached or the command timed out. |
 | `pontoon console VM` | Interactive serial console (Ctrl-] to exit). |
 | `pontoon watch` | Open a tmux dashboard (session `pontoon-<project>`) with all VM consoles. |
 

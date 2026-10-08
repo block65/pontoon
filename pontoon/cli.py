@@ -8,6 +8,10 @@ import os
 import sys
 from pathlib import Path
 
+# `pontoon exec` exits with the guest command's status, so its own failures
+# need a status a command rarely returns; ssh uses 255 for the same reason.
+EXEC_FAILED_STATUS = 255
+
 
 def _find_compose() -> str:
     """Walk up from CWD looking for pontoon.yml, like docker-compose."""
@@ -182,7 +186,7 @@ def main() -> None:
             output, status = serial_exec(args.vm, args.command, timeout_s=timeout_s, user=args.user)
         except Exception as e:
             print(f"error: {e}", file=sys.stderr)
-            raise SystemExit(1) from e
+            raise SystemExit(EXEC_FAILED_STATUS) from e
         print(output)
         if status:
             raise SystemExit(status)

@@ -545,7 +545,7 @@ def test_cli_exec_fails_fast_on_locked_console(pty_guest, monkeypatch, capsys, t
     finally:
         holder.kill()
         holder.wait()
-    assert excinfo.value.code == 1
+    assert excinfo.value.code == cli.EXEC_FAILED_STATUS
     assert capsys.readouterr().err.startswith("error: console busy: another pontoon process holds guest's console")
     assert elapsed < 1.0
 
