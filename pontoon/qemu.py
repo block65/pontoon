@@ -11,45 +11,81 @@ from pathlib import Path
 from typing import Any
 
 from pontoon.compose import parse_memory
-from pontoon.network import mac_for_vm, tap_name
+from pontoon.network import cfg_tap, mac_for_vm
 
-PONTOON_DIR = "/tmp/pontoon"
-STATE_FILE = f"{PONTOON_DIR}/state.json"
+# Each project keeps its runtime state in RUN_ROOT/<project>.  LEGACY_DIR is
+# where pontoon kept the state of its single global project before scoping;
+# a range started that way keeps using it until its network is torn down.
+# RUN_ROOT is deliberately not under LEGACY_DIR: an older pontoon removes
+# LEGACY_DIR wholesale on up and down.
+RUN_ROOT = "/tmp/pontoon-projects"
+LEGACY_DIR = "/tmp/pontoon"
 QEMU = "qemu-system-x86_64"
 
 # CIDs 0=hypervisor, 1=local, 2=host — guests start at 3.
 VSOCK_CID_BASE = 3
+
+# The runtime directory and owner of the project this process operates on.
+# One pontoon process serves one project; cli and mcp set it via
+# pontoon.project.apply_project before any command runs.
+_active: dict[str, str | None] = {"run_dir": None, "owner": None}
+
+
+def set_active_project(run_dir: str, owner: str) -> None:
+    _active["run_dir"] = run_dir
+    _active["owner"] = owner
+
+
+def run_dir() -> str:
+    path = _active["run_dir"]
+    if path is None:
+        raise RuntimeError("no pontoon project is active")
+    return path
 
 
 # ── path helpers ───────────────────────────────────────────────────────────────
 
 
 def console_sock(vm_name: str) -> str:
-    return f"{PONTOON_DIR}/{vm_name}-console.sock"
+    return f"{run_dir()}/{vm_name}-console.sock"
 
 
 def mcp_sock(vm_name: str) -> str:
-    return f"{PONTOON_DIR}/{vm_name}-mcp.sock"
+    return f"{run_dir()}/{vm_name}-mcp.sock"
 
 
 def vm_log(vm_name: str) -> str:
-    return f"{PONTOON_DIR}/{vm_name}.log"
+    return f"{run_dir()}/{vm_name}.log"
+
+
+def share_dir(vm_name: str) -> str:
+    return f"{run_dir()}/share/{vm_name}"
+
+
+def state_file() -> str:
+    return f"{run_dir()}/state.json"
 
 
 # ── state management ───────────────────────────────────────────────────────────
 
 
-def load_state() -> dict[str, Any]:
-    if not os.path.exists(STATE_FILE):
+def read_state(path: str) -> dict[str, Any]:
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
         return {}
-    with open(STATE_FILE) as f:
-        return json.load(f)
+
+
+def load_state() -> dict[str, Any]:
+    return read_state(state_file())
 
 
 def save_state(state: dict[str, Any]) -> None:
-    os.makedirs(PONTOON_DIR, exist_ok=True)
-    with open(STATE_FILE, "w") as f:
-        json.dump(state, f, indent=2)
+    """Write the active project's state, stamped with its compose file as owner."""
+    os.makedirs(run_dir(), exist_ok=True)
+    with open(state_file(), "w") as f:
+        json.dump({**state, "owner": _active["owner"]}, f, indent=2)
 
 
 # ── process management ─────────────────────────────────────────────────────────
@@ -85,8 +121,8 @@ def pid_alive(pid: int) -> bool:
 
 
 def cid_for_vm(cfg: dict[str, Any], vm_name: str) -> int:
-    """Return the vsock CID for a VM (deterministic, based on service order)."""
-    return VSOCK_CID_BASE + list(cfg["services"].keys()).index(vm_name)
+    """Return the vsock CID for a VM: the project's CID base plus its position in services."""
+    return cfg.get("_cid_base", VSOCK_CID_BASE) + list(cfg["services"].keys()).index(vm_name)
 
 
 def build_kernel_cmdline(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any]) -> str:
@@ -143,7 +179,7 @@ def build_qemu_cmd(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any]) -> li
     memory_mb = parse_memory(svc.get("memory", "256m"))
     cpus = svc.get("cpus", 1)
     networks = svc.get("networks", {})
-    share_dir = f"{PONTOON_DIR}/share/{vm_name}"
+    share = share_dir(vm_name)
     cid = cid_for_vm(cfg, vm_name)
 
     cmdline = build_kernel_cmdline(vm_name, svc, cfg)
@@ -172,7 +208,7 @@ def build_qemu_cmd(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any]) -> li
                     f"virtio-net-device,netdev={netdev_id},mac={mac}",
                 ]
         else:
-            tap = tap_name(vm_name, iface_idx)
+            tap = cfg_tap(cfg, vm_name, iface_idx)
             netdev_args += [
                 "-netdev",
                 f"tap,id={netdev_id},ifname={tap},script=no,downscript=no",
@@ -215,7 +251,7 @@ def build_qemu_cmd(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any]) -> li
         "virtconsole,chardev=char1",
         # 9p virtio share for vm_cp
         "-fsdev",
-        f"local,id=fs0,path={share_dir},security_model=none",
+        f"local,id=fs0,path={share},security_model=none",
         "-device",
         "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
         *netdev_args,
@@ -239,8 +275,7 @@ def _drop_privs_preexec() -> None:
 
 
 def launch_vm(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any]) -> int:
-    share_dir = f"{PONTOON_DIR}/share/{vm_name}"
-    os.makedirs(share_dir, exist_ok=True)
+    os.makedirs(share_dir(vm_name), exist_ok=True)
     cmd = build_qemu_cmd(vm_name, svc, cfg)
     qemu_log = vm_log(vm_name) + ".qemu"
     with open(qemu_log, "w") as qemu_log_f:
@@ -287,3 +322,43 @@ def launch_vms(cfg: dict[str, Any], only: set[str] | None = None) -> dict[str, i
         pids[vm_name] = pid
         print(f"  [{vm_name}] launched (pid={pid})", flush=True)
     return pids
+
+
+# ── host-wide process inspection ──────────────────────────────────────────────
+
+
+def proc_cmdline(pid: int) -> list[str]:
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            raw = f.read()
+    except OSError:
+        return []
+    return [a.decode(errors="replace") for a in raw.split(b"\0") if a]
+
+
+def qemu_processes() -> dict[int, list[str]]:
+    """Every QEMU process on the host, whichever project or pontoon version started it."""
+    procs: dict[int, list[str]] = {}
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return procs
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        argv = proc_cmdline(int(entry))
+        if argv and os.path.basename(argv[0]) == QEMU:
+            procs[int(entry)] = argv
+    return procs
+
+
+def guest_cid(argv: list[str]) -> int | None:
+    for arg in argv:
+        if arg.startswith("vhost-vsock-device"):
+            for opt in arg.split(","):
+                if opt.startswith("guest-cid="):
+                    try:
+                        return int(opt.split("=", 1)[1])
+                    except ValueError:
+                        return None
+    return None

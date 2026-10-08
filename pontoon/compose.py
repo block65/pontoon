@@ -28,6 +28,8 @@ def parse_compose(path: str) -> dict[str, Any]:
         "networks": raw.get("networks", {}),
         "services": raw.get("services", {}),
         "build": raw.get("build", {}),
+        "vsock": raw.get("vsock", {}),
+        "_name_key": raw.get("name"),
         "_base": str(base),
         "_path": str(Path(path).resolve()),
     }

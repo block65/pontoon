@@ -1,6 +1,18 @@
 """Tests for QEMU command builder."""
 
+import pytest
+
+from pontoon import qemu
+from pontoon.network import tap_name
 from pontoon.qemu import build_kernel_cmdline, build_qemu_cmd, cid_for_vm
+
+
+@pytest.fixture(autouse=True)
+def active_project(tmp_path, monkeypatch):
+    run = str(tmp_path / "run")
+    monkeypatch.setitem(qemu._active, "run_dir", run)
+    monkeypatch.setitem(qemu._active, "owner", str(tmp_path / "pontoon.yml"))
+    return run
 
 
 def _make_cfg(services: dict, networks: dict | None = None) -> dict:
@@ -16,6 +28,36 @@ def test_cid_for_vm_base():
     cfg = _make_cfg({"attacker": {}, "gateway": {}})
     assert cid_for_vm(cfg, "attacker") == 3
     assert cid_for_vm(cfg, "gateway") == 4
+
+
+def test_cid_base_comes_from_project():
+    cfg = _make_cfg({"a": {}, "b": {}})
+    cfg["_cid_base"] = 40
+    assert cid_for_vm(cfg, "a") == 40
+    assert cid_for_vm(cfg, "b") == 41
+
+
+def test_run_dir_required():
+    qemu._active["run_dir"] = None
+    with pytest.raises(RuntimeError):
+        qemu.console_sock("vm")
+
+
+def test_qemu_cmd_paths_and_taps_are_project_scoped(active_project):
+    cfg = _make_cfg({"vm": {"networks": {"net": {"ipv4_address": "10.0.0.10"}}}})
+    cfg["_scope"] = "alpha"
+    cmd = " ".join(build_qemu_cmd("vm", cfg["services"]["vm"], cfg))
+    assert f"path={active_project}/vm-console.sock," in cmd
+    assert f"path={active_project}/vm-mcp.sock," in cmd
+    assert f"path={active_project}/share/vm," in cmd
+    assert f"ifname={tap_name('alpha', 'vm', 0)}," in cmd
+    assert "/tmp/pontoon/" not in cmd
+
+
+def test_qemu_cmd_without_scope_uses_legacy_tap():
+    cfg = _make_cfg({"vm": {"networks": {"net": {"ipv4_address": "10.0.0.10"}}}})
+    cmd = " ".join(build_qemu_cmd("vm", cfg["services"]["vm"], cfg))
+    assert f"ifname={tap_name(None, 'vm', 0)}," in cmd
 
 
 def test_cid_deterministic():

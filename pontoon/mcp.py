@@ -12,10 +12,11 @@ import sys
 from typing import Any
 
 from pontoon.compose import resolve_vm
+from pontoon.network import cfg_bridge
 from pontoon.qemu import (
-    PONTOON_DIR,
     load_state,
     pid_alive,
+    share_dir,
     vm_log,
 )
 from pontoon.serial import serial_fire_forget, serial_read_duration, serial_send_recv
@@ -454,7 +455,12 @@ def handle_tool_call(name: str, args: dict[str, Any], cfg: dict[str, Any]) -> di
             return _mcp_text(result)
 
         elif name == "network_tcpdump":
-            br = f"br-{args['network']}"
+            if args["network"] not in cfg["networks"] or args["network"] in cfg.get("_links", {}):
+                return {
+                    "content": [{"type": "text", "text": f"error: no bridged network {args['network']!r}"}],
+                    "isError": True,
+                }
+            br = cfg_bridge(cfg, args["network"])
             duration_s = args.get("duration_s", 5)
             filt = args.get("filter", "")
             cmd = ["sudo", "tcpdump", "-i", br, "-n", "-c", "200"]
@@ -481,10 +487,10 @@ def handle_tool_call(name: str, args: dict[str, Any], cfg: dict[str, Any]) -> di
                 return err
             src = args["src"]
             dst = args["dst"]
-            share_dir = f"{PONTOON_DIR}/share/{vm}"
-            os.makedirs(share_dir, exist_ok=True)
+            share = share_dir(vm)
+            os.makedirs(share, exist_ok=True)
             basename = os.path.basename(src)
-            host_dest = os.path.join(share_dir, basename)
+            host_dest = os.path.join(share, basename)
             shutil.copy2(src, host_dest)
             is_exec = os.access(src, os.X_OK)
             try:

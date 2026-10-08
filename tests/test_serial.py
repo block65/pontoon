@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from pontoon import serial
+from pontoon import qemu, serial
 from pontoon.mcp import handle_tool_call
 from pontoon.serial import _drain, _mcp_connect, serial_read_duration
 
@@ -147,7 +147,8 @@ def _busy_console(tmp_path, monkeypatch, vm_name):
 
     monkeypatch.setattr(serial, "mcp_sock", lambda name: sock_path)
     monkeypatch.setattr(serial, "MCP_CONNECT_TIMEOUT_S", 0.5)
-    monkeypatch.setattr(serial, "PONTOON_DIR", str(tmp_path))
+    # The MCP audit log is written into the active project's runtime dir.
+    monkeypatch.setitem(qemu._active, "run_dir", str(tmp_path))
     monkeypatch.setattr(serial, "_mcp_sockets", {})
     return server, squatter
 

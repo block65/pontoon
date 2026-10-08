@@ -30,6 +30,13 @@ def main() -> None:
         dest="compose",
         help="Path to pontoon.yml (default: walk up from CWD)",
     )
+    ap.add_argument(
+        "--project-name",
+        "-p",
+        metavar="NAME",
+        dest="project_name",
+        help="Project name (default: PONTOON_PROJECT_NAME, then `name:` in pontoon.yml, then the directory name)",
+    )
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("doctor", help="Check all prerequisites")
@@ -123,9 +130,13 @@ def main() -> None:
     )
     from pontoon.compose import parse_compose
     from pontoon.mcp import serve_mcp
+    from pontoon.project import apply_project, check_claim, needs_claim
     from pontoon.serial import serial_send_recv
 
     cfg = parse_compose(compose_path)
+    apply_project(cfg, args.project_name)
+    if needs_claim(args.cmd):
+        check_claim(cfg)
 
     if args.cmd == "doctor":
         cmd_doctor(cfg)
