@@ -1,0 +1,8 @@
+# Site A's edge router: forward IPv4 between its interfaces and masquerade only
+# what leaves UP_IFACE, so traffic to site B keeps its real source. Run through
+# svc.pre, so it is in force before the healthcheck can pass.
+packages:
+  - iptables
+start: |
+  echo 1 > /proc/sys/net/ipv4/ip_forward
+  iptables -t nat -A POSTROUTING -o "${UP_IFACE:?set UP_IFACE to the upstream interface}" -j MASQUERADE

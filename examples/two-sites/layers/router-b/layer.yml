@@ -1,0 +1,17 @@
+# Site B's router: forward IPv4, no NAT, and an allow-list on what arrives from
+# site A on SITE_A_IFACE. ALLOW_TCP holds SRC>DST:PORT entries, space
+# separated; every other packet in from site A meets the final DROP, whose
+# counter `iptables -L FORWARD -v` shows. The shared kernel has no conntrack
+# match, so the rules are stateless: replies from site B pass because only the
+# SITE_A_IFACE ingress is filtered. Run through svc.pre, so the rules are in
+# force before the healthcheck can pass.
+packages:
+  - iptables
+start: |
+  : "${SITE_A_IFACE:?set SITE_A_IFACE to the interface site A arrives on}"
+  echo 1 > /proc/sys/net/ipv4/ip_forward
+  for entry in $ALLOW_TCP; do
+    src="${entry%%>*}" dst="${entry#*>}"
+    iptables -A FORWARD -i "$SITE_A_IFACE" -s "$src" -d "${dst%:*}" -p tcp --dport "${dst##*:}" -j ACCEPT
+  done
+  iptables -A FORWARD -i "$SITE_A_IFACE" -j DROP

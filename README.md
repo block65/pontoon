@@ -209,7 +209,7 @@ networks:
     link: true
 ```
 
-The socket is a TCP stream on a free loopback port. Pontoon binds it to 127.0.0.1 and has it listening before either end launches, then hands it to the QEMU of the first of the two VMs in `services`; the second connects to it. The port is never free for something else to take in between, and nothing off the host can reach it. Any local user can connect to a loopback port, so a link is no barrier against other users on the same host.
+The socket is a TCP stream on a free loopback port. Pontoon binds it to 127.0.0.1 and has it listening before either end launches, then hands it to the QEMU of the first of the two VMs in `services`; the second connects to it. The port is never free for something else to take in between, and nothing off the host can reach it. Any local user can connect to a loopback port, so a link is no barrier against other users on the same host. [`examples/two-sites`](examples/two-sites/) joins two routers with one.
 
 ### Packet capture
 
