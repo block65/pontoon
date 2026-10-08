@@ -348,7 +348,7 @@ def test_healthcheck_cmd_list_form(tmp_path):
 def test_quickstart_example_parses():
     """The shipped quickstart example must parse cleanly and produce the
     documented topology — `router` gateways `web` via the `lan` network, with
-    `wan` masqueraded out to the host."""
+    its own `router` layer masquerading `wan` out to the host."""
     cfg = parse_compose(str(REPO_ROOT / "examples" / "quickstart" / "pontoon.yml"))
 
     assert set(cfg["services"]) == {"router", "web"}
@@ -356,7 +356,8 @@ def test_quickstart_example_parses():
 
     router = cfg["services"]["router"]
     assert router["networks"]["lan"]["ipv4_address"] == "10.10.0.1"
-    assert router["networks"]["wan"]["masquerade"] is True
+    assert router["environment"] == {"WAN_IFACE": "eth1"}
+    assert router["kernel_args"]["svc.pre"] == "router"
 
     web = cfg["services"]["web"]
     assert web["networks"]["lan"]["ipv4_address"] == "10.10.0.80"
