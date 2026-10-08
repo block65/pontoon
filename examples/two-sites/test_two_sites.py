@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import ipaddress
+import os
 import re
 import secrets
+import stat
 import subprocess
 from pathlib import Path
 
@@ -123,13 +125,13 @@ def _qemu_start_ticks(pid: int) -> int:
     return int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19])
 
 
-def _p2p_port(r) -> int:
-    """The loopback port router-b's QEMU connects to, from its command line."""
+def _p2p_sock(r) -> str:
+    """The Unix socket router-b's QEMU connects to, from its command line."""
     argv = Path(f"/proc/{r.pid(ROUTER_B)}/cmdline").read_bytes().split(b"\0")
     (netdev,) = [a.decode() for a in argv if a.startswith(b"stream,")]
-    m = re.search(r"\baddr\.port=(\d+)\b", netdev)
-    assert m and "server=off" in netdev and "addr.host=127.0.0.1" in netdev, netdev
-    return int(m.group(1))
+    m = re.search(r"\baddr\.path=([^,]+)", netdev)
+    assert m and "server=off" in netdev and "addr.type=unix" in netdev, netdev
+    return m.group(1)
 
 
 def _ss(*args: str) -> list[list[str]]:
@@ -309,25 +311,40 @@ def test_link_listener_is_started_before_its_connector(pontoon_range):
     assert [a for a in argv if a.startswith(b"stream,") and b"server=on" in a], argv
 
 
-def test_link_port_listens_on_loopback_only_and_joins_the_two_routers(pontoon_range):
+def test_link_is_a_unix_socket_only_this_user_reaches_and_joins_the_two_routers(pontoon_range):
     r = pontoon_range
-    port = _p2p_port(r)
-    listeners = [row for row in _ss("-lt") if row[3].rsplit(":", 1)[1] == str(port)]
-    assert [row[3] for row in listeners] == [f"127.0.0.1:{port}"], f"port {port} listens beyond loopback: {listeners}"
-    # Each end's socket is held by that router's QEMU (ss names processes of this user without root).
+    path = _p2p_sock(r)
+    assert path == f"{r.cfg['_run_dir']}/links/{P2P}.sock", path
+    st = os.lstat(path)
+    assert stat.S_ISSOCK(st.st_mode) and st.st_uid == os.getuid(), st
+    assert stat.S_IMODE(st.st_mode) == 0o600, oct(st.st_mode)
+    # The directories above it are this user's alone.
+    for d in (os.path.dirname(path), r.cfg["_run_dir"]):
+        dst = os.stat(d)
+        assert dst.st_uid == os.getuid() and stat.S_IMODE(dst.st_mode) == 0o700, (d, oct(dst.st_mode))
     pids = {r.pid(ROUTER_A): ROUTER_A, r.pid(ROUTER_B): ROUTER_B}
-    owners = {}
-    for row in _ss("-tp", "state", "established"):
-        local, peer = row[2], row[3]
-        if f":{port}" not in (local[local.rfind(":") :], peer[peer.rfind(":") :]):
-            continue
+    # router-a's QEMU listens on it, and nothing else does.
+    listeners = [row for row in _ss("-lxp") if row[4] == path]
+    assert [re.search(r"pid=(\d+)", " ".join(row)).group(1) for row in listeners] == [str(r.pid(ROUTER_A))], listeners
+    # Exactly one connection: router-b's QEMU on one end, router-a's on the other, none waiting to be accepted.
+    (listener,) = listeners
+    assert listener[2] == "0", f"connections queued on {path}: {listener}"
+    # Columns under a state filter: netid, recv-q, send-q, local path and inode, peer path and inode, process.
+    conns = []
+    for row in _ss("-xp", "state", "established"):
         m = re.search(r"pid=(\d+)", " ".join(row))
-        owners[local] = pids.get(int(m.group(1))) if m else None
-    assert sorted(owners.values()) == [ROUTER_A, ROUTER_B], owners
-    assert all(addr.startswith("127.0.0.1:") for addr in owners), owners
-    # No QEMU of this project listens on any address but loopback.
+        owner = pids.get(int(m.group(1))) if m else None
+        if owner or row[3] == path:
+            conns.append((owner, row[3], row[4], row[6]))
+    accepted = [c for c in conns if c[1] == path]
+    assert [c[0] for c in accepted] == [ROUTER_A], f"connections on {path}: {accepted}"
+    (connector,) = [c for c in conns if c[2] == accepted[0][3]]
+    assert connector[0] == ROUTER_B and connector[3] == accepted[0][2], conns
+    # No TCP listener exists for the link, nor any QEMU of this project listening on TCP beyond loopback.
     for row in _ss("-ltp"):
         m = re.search(r"pid=(\d+)", " ".join(row))
+        if m and int(m.group(1)) in pids:
+            raise AssertionError(f"a router's QEMU listens on TCP: {row}")
         if m and int(m.group(1)) in {r.pid(vm) for vm in VMS}:
             assert row[3].startswith("127.0.0.1:"), row
 

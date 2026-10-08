@@ -227,7 +227,7 @@ def test_restart_of_one_vm_launches_only_it(tiered):
     assert [e for e in events if e[0] == "launch"] == [("launch", ("app",))]
 
 
-def test_link_sockets_are_shared_across_tiers_and_closed_after(tiered, monkeypatch):
+def test_link_sockets_are_shared_across_tiers_and_closed_after(tiered, monkeypatch, short_run_dir):
     cfg, events = tiered
     cfg["_links"] = {"wire": {"listener": "db", "connector": "web"}}
     seen = []

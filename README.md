@@ -120,6 +120,8 @@ $XDG_RUNTIME_DIR/pontoon/            /run/user/<uid>/pontoon unless set
       booted                         initrd mtime and environment digest of this boot
       console.sock  mcp.sock         serial consoles
       share/                         9p share (vm_cp, .pontoon-env)
+    links/                           0700
+      <network>.sock                 a link network's socket, 0600
 $XDG_STATE_HOME/pontoon/             ~/.local/state/pontoon unless set
   <project>/
     mcp-audit.log
@@ -201,7 +203,7 @@ services:
 
 That is all pontoon configures in the guest's network stack. Forwarding, NAT and firewalling belong to the image: a router's own layer sets `net.ipv4.ip_forward` and installs its iptables rules, typically from a start script named in `svc.pre`, so the rules are in force before any service starts, with values such as the WAN interface taken from `environment`. [`examples/nat-office`](examples/nat-office/) is a worked router. A project `init.sh` that replaces the stdlib init can instead read its own `kernel_args` from `/proc/cmdline`.
 
-Link networks connect exactly two VMs with a direct QEMU socket (no bridge):
+Link networks connect exactly two VMs with a direct socket between their QEMUs (no bridge):
 
 ```yaml
 networks:
@@ -209,7 +211,7 @@ networks:
     link: true
 ```
 
-The socket is a TCP stream on a free loopback port. Pontoon binds it to 127.0.0.1 and has it listening before either end launches, then hands it to the QEMU of the first of the two VMs in `services`; the second connects to it. The port is never free for something else to take in between, and nothing off the host can reach it. Any local user can connect to a loopback port, so a link is no barrier against other users on the same host. [`examples/two-sites`](examples/two-sites/) joins two routers with one.
+The socket is a Unix stream socket, `links/<network>.sock` in the project's runtime directory (see [Where VM state lives](#where-vm-state-lives)). Pontoon binds it and has it listening before either end launches, then hands it to the QEMU of the first of the two VMs in `services`; the second connects to it by path. A connection made before the listener's QEMU starts waits in the backlog, so the ends can sit in different `depends_on` tiers. The socket is mode 0600 in 0700 directories, so only its owner and root can connect; nothing listens on TCP. QEMU accepts one connection at a time but goes on listening, and accepts the next waiting connection if the first closes, so the link is as private as the user who runs it and no more. [`examples/two-sites`](examples/two-sites/) joins two routers with one.
 
 ### Packet capture
 

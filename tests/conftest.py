@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable, Iterator
 
 import pytest
+
+from pontoon import qemu
 
 # Takes the lock QEMU's -pidfile takes (lockf F_TLOCK: a POSIX write lock on
 # the whole file), writes its pid, says so and sleeps. Its argv carries
@@ -40,3 +44,12 @@ def pidfile_holder() -> Iterator[Callable[..., subprocess.Popen]]:
     for proc in procs:
         proc.kill()
         proc.wait()
+
+
+@pytest.fixture
+def short_run_dir(monkeypatch) -> Iterator[str]:
+    """A runtime directory short enough for the AF_UNIX sockets under it, made the active project's."""
+    run = tempfile.mkdtemp(prefix="pt-")
+    monkeypatch.setitem(qemu._active, "run_dir", run)
+    yield run
+    shutil.rmtree(run, ignore_errors=True)

@@ -158,7 +158,7 @@ def test_launch_returns_once_qemu_holds_its_pidfile(fake_launch):
         qemu.launch_vm("vm", cfg["services"]["vm"], cfg)
 
 
-def test_link_listener_inherits_pontoons_listening_socket(fake_launch):
+def test_link_listener_inherits_pontoons_listening_socket(fake_launch, short_run_dir):
     cfg = fake_launch
     cfg["services"]["peer"] = {}
     cfg["_links"] = {"wire": {"listener": "vm", "connector": "peer"}}

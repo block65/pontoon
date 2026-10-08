@@ -20,7 +20,8 @@ networks:
   site-b:
     subnet: 10.20.7.0/24
     internal: true
-  # The point-to-point link between the routers: a QEMU socket, no bridge.
+  # The point-to-point link between the routers: a Unix socket between their
+  # QEMUs, no bridge.
   # router-a comes first in services, so its QEMU listens and router-b's connects.
   p2p:
     subnet: 10.20.8.0/30

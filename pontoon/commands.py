@@ -358,7 +358,7 @@ def _launch(cfg: dict[str, Any], vms: list[str], verb: str) -> None:
     check_cids(cfg, vms, set(running.values()))
 
     claim_project(cfg)
-    cfg["_link_socks"] = open_link_sockets(cfg)
+    cfg["_link_socks"] = open_link_sockets(cfg, vms)
     try:
         tiers = cfg.get("_launch_order", [list(cfg["services"].keys())])
         for tier in tiers:

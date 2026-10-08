@@ -16,10 +16,12 @@ from typing import Any
 from pontoon.network import cfg_bridge, cfg_tap
 from pontoon.paths import PathError, ensure_dir, give_to_owner, owner_uid, runtime_root, state_root
 from pontoon.qemu import (
+    LINKS_DIR_NAME,
     VSOCK_CID_BASE,
     cid_for_vm,
     console_sock,
     guest_cid,
+    link_sock,
     lock_holder,
     mcp_sock,
     named_qemus,
@@ -88,7 +90,7 @@ def resolve_cid_base(env_value: str | None, vsock_cfg: Any) -> int:
 
 
 def _check_names(cfg: dict[str, Any]) -> None:
-    """Hashed interface names can collide within a project; so can over-long socket paths."""
+    """Hashed interface names can collide within a project; socket paths can run too long or out of their directory."""
     seen: dict[str, str] = {}
     problems: list[str] = []
     for vm_name, svc in cfg["services"].items():
@@ -106,6 +108,15 @@ def _check_names(cfg: dict[str, Any]) -> None:
                     problems.append(
                         f"socket path {sock} exceeds {_UNIX_PATH_MAX} bytes — use a shorter project or VM name"
                     )
+    if LINKS_DIR_NAME in cfg["services"] and cfg.get("_links"):
+        problems.append(f"service name {LINKS_DIR_NAME!r} is taken by the project's link sockets — rename the service")
+    for net_name in cfg.get("_links", {}):
+        if "/" in net_name or net_name.startswith("."):
+            problems.append(f"link network name {net_name!r} must not contain '/' or start with '.'")
+        elif cfg["_run_dir"] is not None and len(link_sock(net_name).encode()) > _UNIX_PATH_MAX:
+            problems.append(
+                f"socket path {link_sock(net_name)} exceeds {_UNIX_PATH_MAX} bytes — use a shorter project or network name"
+            )
     for net_name in cfg["networks"]:
         if net_name in cfg.get("_links", {}):
             continue

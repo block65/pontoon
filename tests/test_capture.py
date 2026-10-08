@@ -72,7 +72,7 @@ def test_capture_false_is_off(tmp_path):
     assert _dumps(build_qemu_cmd("vm", cfg["services"]["vm"], cfg)) == []
 
 
-def test_capture_works_on_both_ends_of_a_link(tmp_path):
+def test_capture_works_on_both_ends_of_a_link(tmp_path, short_run_dir):
     cfg = _compose(
         tmp_path,
         {"a": {"networks": {"wire": {"capture": True}}}, "b": {"networks": {"wire": {"capture": True}}}},

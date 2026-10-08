@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import hashlib
 import os
@@ -84,6 +85,19 @@ def console_sock(vm_name: str) -> str:
 
 def mcp_sock(vm_name: str) -> str:
     return f"{vm_dir(vm_name)}/mcp.sock"
+
+
+# A VM may not take this name: its directory would be the link sockets'.
+LINKS_DIR_NAME = "links"
+
+
+def links_dir() -> str:
+    return f"{run_dir()}/{LINKS_DIR_NAME}"
+
+
+def link_sock(net_name: str) -> str:
+    """The Unix socket a link network's two QEMUs meet on."""
+    return f"{links_dir()}/{net_name}.sock"
 
 
 def vm_log(vm_name: str) -> str:
@@ -381,14 +395,12 @@ def build_qemu_cmd(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any]) -> li
         mac = mac_for_vm(vm_name, iface_idx)
         netdev_id = f"net{iface_idx}"
         if net_name in link_nets:
-            listen = link_socks[net_name]
             if link_nets[net_name]["listener"] == vm_name:
-                # QEMU takes pontoon's listening socket as is: it was bound to
-                # loopback and listening before either end launched.
-                netdev = f"stream,id={netdev_id},server=on,addr.type=fd,addr.str={listen.fileno()}"
+                # QEMU takes pontoon's listening socket as is: it was bound and
+                # listening before either end launched.
+                netdev = f"stream,id={netdev_id},server=on,addr.type=fd,addr.str={link_socks[net_name].fileno()}"
             else:
-                host, port = listen.getsockname()
-                netdev = f"stream,id={netdev_id},server=off,addr.type=inet,addr.host={host},addr.port={port}"
+                netdev = f"stream,id={netdev_id},server=off,addr.type=unix,addr.path={link_sock(net_name)}"
             netdev_args += ["-netdev", netdev, "-device", f"virtio-net-device,netdev={netdev_id},mac={mac}"]
         else:
             tap = cfg_tap(cfg, vm_name, iface_idx)
@@ -578,20 +590,31 @@ def launch_vm(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any]) -> int:
     raise LaunchError(f"QEMU for {vm_name!r} did not lock {pid_file(vm_name)} within {QEMU_START_TIMEOUT_S:g}s")
 
 
-def open_link_sockets(cfg: dict[str, Any]) -> dict[str, socket.socket]:
-    """A listening socket on a free loopback port for each link network.
+def open_link_sockets(cfg: dict[str, Any], only: list[str] | None = None) -> dict[str, socket.socket]:
+    """A listening Unix socket for each link network with an end among `only` (default: every link).
 
-    Bound and listening here, then handed to the listener's QEMU, so the port
-    is never free between choosing it and QEMU taking it, and a connector
-    launched first still connects. Loopback only: nothing off the host can
-    reach a link. The caller closes them once both ends have launched.
+    Bound and listening here, then handed to the listener's QEMU, so a
+    connector launched first, or in an earlier depends_on tier, still
+    connects. The socket lives in the project's 0700 runtime directory, so only
+    its owner (and root) can reach it. The caller closes pontoon's copies once
+    both ends have launched.
     """
     socks: dict[str, socket.socket] = {}
+    links = {net: ends for net, ends in cfg.get("_links", {}).items() if only is None or set(ends.values()) & set(only)}
+    if not links:
+        return socks
+    ensure_dir(links_dir())
     try:
-        for net_name in cfg.get("_links", {}):
-            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        for net_name in links:
+            path = link_sock(net_name)
+            # Left by an earlier launch of both ends, neither of which runs now.
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(path)
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             socks[net_name] = s
-            s.bind(("127.0.0.1", 0))
+            s.bind(path)
+            os.chmod(path, 0o600)
+            give_to_owner(path)
             s.listen(1)
     except OSError:
         close_link_sockets(socks)

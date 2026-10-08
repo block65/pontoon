@@ -274,6 +274,40 @@ def test_overlong_socket_path_is_rejected(tmp_path):
         _cfg(tmp_path / "p", [_rand("vm")], cli_name="n" * 100)
 
 
+def _linked(name: str, vms: tuple[str, str] = ("a", "b")) -> dict:
+    return {
+        "networks": {name: {"link": True}},
+        "services": {vm: {"networks": {name: {"ipv4_address": f"10.9.9.{i + 1}"}}} for i, vm in enumerate(vms)},
+    }
+
+
+def test_overlong_link_socket_path_is_rejected(tmp_path, capsys):
+    path = tmp_path / "p" / "pontoon.yml"
+    path.parent.mkdir()
+    path.write_text(yaml.dump(_linked("w" * 100)))
+    with pytest.raises(SystemExit):
+        apply_project(parse_compose(str(path)))
+    assert "links/" + "w" * 100 + ".sock exceeds" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", ["../escape", ".hidden"])
+def test_link_network_name_must_stay_in_the_links_directory(tmp_path, name):
+    path = tmp_path / "p" / "pontoon.yml"
+    path.parent.mkdir()
+    path.write_text(yaml.dump(_linked(name)))
+    with pytest.raises(SystemExit):
+        apply_project(parse_compose(str(path)))
+
+
+def test_service_named_like_the_links_directory_is_rejected(tmp_path, capsys):
+    path = tmp_path / "p" / "pontoon.yml"
+    path.parent.mkdir()
+    path.write_text(yaml.dump(_linked("wire", ("links", "b"))))
+    with pytest.raises(SystemExit):
+        apply_project(parse_compose(str(path)))
+    assert "'links' is taken" in capsys.readouterr().err
+
+
 # CLI.
 
 

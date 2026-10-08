@@ -1,6 +1,8 @@
 """Tests for QEMU command builder."""
 
+import os
 import socket
+import stat
 import tracemalloc
 
 import pytest
@@ -167,7 +169,7 @@ def test_build_qemu_cmd_microvm():
 
 
 @pytest.fixture
-def link_cfg():
+def link_cfg(short_run_dir):
     cfg = {
         "defaults": {"kernel": "/tmp/vmlinuz"},
         "networks": {"wire": {"link": True}},
@@ -187,19 +189,33 @@ def _netdev(cmd: list[str]) -> str:
     return cmd[cmd.index("-netdev") + 1]
 
 
-def test_link_socket_listens_on_loopback_only(link_cfg):
+def test_link_socket_is_a_unix_socket_only_its_owner_can_reach(link_cfg, short_run_dir):
     sock = link_cfg["_link_socks"]["wire"]
-    assert sock.getsockname()[0] == "127.0.0.1"
+    path = qemu.link_sock("wire")
+    assert path == f"{short_run_dir}/links/wire.sock"
+    assert sock.family == socket.AF_UNIX and sock.getsockname() == path
     assert sock.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN) == 1
+    assert stat.S_ISSOCK(os.stat(path).st_mode)
+    assert os.stat(path).st_mode & 0o777 == 0o600
+    assert os.stat(qemu.links_dir()).st_mode & 0o777 == 0o700
 
 
-def test_link_port_stays_taken_and_accepts_before_any_qemu_runs(link_cfg):
-    """No gap between choosing the port and QEMU binding it, and no ordering the connector depends on."""
-    port = link_cfg["_link_socks"]["wire"].getsockname()[1]
-    with socket.socket() as other, pytest.raises(OSError):
-        other.bind(("127.0.0.1", port))
-    with socket.create_connection(("127.0.0.1", port), timeout=1):
-        pass
+def test_link_socket_accepts_before_any_qemu_runs(link_cfg):
+    """No ordering the connector depends on: a connection made before the listener's QEMU starts waits."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as early:
+        early.settimeout(1)
+        early.connect(qemu.link_sock("wire"))
+
+
+def test_link_socket_left_by_an_earlier_launch_is_replaced(link_cfg):
+    qemu.close_link_sockets(link_cfg["_link_socks"])
+    link_cfg["_link_socks"] = qemu.open_link_sockets(link_cfg)
+    assert link_cfg["_link_socks"]["wire"].getsockname() == qemu.link_sock("wire")
+
+
+def test_only_links_with_an_end_launching_get_a_socket(link_cfg):
+    link_cfg["services"]["other"] = {}
+    assert qemu.open_link_sockets(link_cfg, ["other"]) == {}
 
 
 def test_link_listener_takes_pontoons_listening_socket(link_cfg):
@@ -210,12 +226,12 @@ def test_link_listener_takes_pontoons_listening_socket(link_cfg):
     assert not any("tap" in a for a in cmd)
 
 
-def test_link_connector_connects_to_the_loopback_port(link_cfg):
-    port = link_cfg["_link_socks"]["wire"].getsockname()[1]
+def test_link_connector_connects_to_the_unix_socket(link_cfg):
     cmd = build_qemu_cmd("exit", link_cfg["services"]["exit"], link_cfg)
-    assert _netdev(cmd) == f"stream,id=net0,server=off,addr.type=inet,addr.host=127.0.0.1,addr.port={port}"
+    assert _netdev(cmd) == f"stream,id=net0,server=off,addr.type=unix,addr.path={qemu.link_sock('wire')}"
     assert qemu.link_fds("exit", link_cfg) == ()
     assert not any("tap" in a for a in cmd)
+    assert not any("inet" in a for a in cmd)
 
 
 def test_link_kernel_cmdline_still_assigns_ip(link_cfg):
