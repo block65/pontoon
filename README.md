@@ -290,7 +290,7 @@ Commands follow `docker compose` conventions where applicable. Global options: `
 | Command | Description |
 |---|---|
 | `pontoon build [vm]` | Build per-VM initrds from layer definitions. |
-| `pontoon build-kernel [--no-cache]` | Build the Linux kernel. Cached after first build. |
+| `pontoon build-kernel [--no-cache]` | Build the Linux kernel to `defaults.kernel` (default `vm/build/vmlinuz`), with its config beside it as `<name>.config`. Kept, not rebuilt, while that file exists; `--no-cache` rebuilds it, and the old kernel stays until the new one is built. |
 
 ### Inspection
 

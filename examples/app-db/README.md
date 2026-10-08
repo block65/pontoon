@@ -27,7 +27,7 @@ The examples share the kernel built in `../single/vm/build/`.
 
 ```sh
 cd examples/app-db
-(cd ../single && pontoon build-kernel)   # one-time, shared
+pontoon build-kernel                    # one-time, into ../single/vm/build/, shared
 pontoon build
 sudo pontoon network up    # create the bridge and both TAPs
 pontoon up                 # db first, web once db is healthy

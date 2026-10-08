@@ -245,3 +245,61 @@ def test_restarting_one_end_of_a_link_is_refused(tiered):
         commands.cmd_restart(cfg, ["web"])
     assert not [e for e in events if e[0] == "launch"]
     assert commands.running_vms(["web"]), "web was stopped before the restart was refused"
+
+
+# build-kernel.
+
+
+@pytest.fixture
+def fake_docker(monkeypatch):
+    """docker build that exports what the kernel Dockerfile does; records each run."""
+    runs: list[list[str]] = []
+
+    def run(argv, check):
+        runs.append(argv)
+        dest = Path(next(a for a in argv if a.startswith("type=local,dest=")).split("dest=", 1)[1])
+        (dest / "vmlinuz").write_bytes(b"new kernel")
+        (dest / "kernel.config").write_text("CONFIG_NF_CONNTRACK=y\n")
+
+    monkeypatch.setattr(commands.subprocess, "run", run)
+    return runs
+
+
+def test_build_kernel_writes_where_defaults_kernel_points(tmp_path, fake_docker):
+    shared = tmp_path / "single" / "vm" / "build" / "vmlinuz"
+    cfg = {"defaults": {"kernel": str(shared)}, "_base": str(tmp_path / "two-sites")}
+    commands.cmd_build_kernel(cfg)
+    assert shared.read_bytes() == b"new kernel"
+    assert (shared.parent / "vmlinuz.config").read_text() == "CONFIG_NF_CONNTRACK=y\n"
+    assert not (tmp_path / "two-sites").exists()
+    assert sorted(p.name for p in shared.parent.iterdir()) == ["vmlinuz", "vmlinuz.config"]
+
+
+def test_build_kernel_without_defaults_kernel_writes_next_to_pontoon_yml(tmp_path, fake_docker):
+    commands.cmd_build_kernel({"defaults": {}, "_base": str(tmp_path)})
+    assert (tmp_path / "vm" / "build" / "vmlinuz").read_bytes() == b"new kernel"
+
+
+def test_build_kernel_keeps_a_cached_kernel_unless_told_not_to(tmp_path, fake_docker, capsys):
+    kernel = tmp_path / "vmlinuz"
+    kernel.write_bytes(b"old kernel")
+    cfg = {"defaults": {"kernel": str(kernel)}, "_base": str(tmp_path)}
+    commands.cmd_build_kernel(cfg)
+    assert kernel.read_bytes() == b"old kernel" and not fake_docker
+    assert "--no-cache" in capsys.readouterr().out
+    commands.cmd_build_kernel(cfg, force=True)
+    assert kernel.read_bytes() == b"new kernel"
+
+
+def test_failed_kernel_build_keeps_the_old_kernel(tmp_path, monkeypatch):
+    kernel = tmp_path / "vmlinuz"
+    kernel.write_bytes(b"old kernel")
+
+    def fail(argv, check):
+        raise commands.subprocess.CalledProcessError(1, argv)
+
+    monkeypatch.setattr(commands.subprocess, "run", fail)
+    with pytest.raises(commands.subprocess.CalledProcessError):
+        commands.cmd_build_kernel({"defaults": {"kernel": str(kernel)}, "_base": str(tmp_path)}, force=True)
+    assert kernel.read_bytes() == b"old kernel"
+    assert [p.name for p in tmp_path.iterdir()] == ["vmlinuz"]

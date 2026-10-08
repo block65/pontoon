@@ -53,7 +53,7 @@ The examples share the kernel built in `../single/vm/build/`.
 
 ```sh
 cd examples/two-sites
-(cd ../single && pontoon build-kernel)   # one-time, shared
+pontoon build-kernel                    # one-time, into ../single/vm/build/, shared
 pontoon build
 sudo pontoon -p two-sites network up    # three bridges and their TAPs; no host address on the sites
 pontoon up

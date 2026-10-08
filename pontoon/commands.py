@@ -269,36 +269,43 @@ def cmd_build(cfg: dict[str, Any], vm: str | None = None) -> None:
     build_layers(cfg, base_dir, only=vm)
 
 
+def kernel_path(cfg: dict[str, Any]) -> Path:
+    """Where the project boots its kernel from: defaults.kernel, else vm/build/vmlinuz next to pontoon.yml."""
+    kernel = cfg.get("defaults", {}).get("kernel")
+    return Path(kernel) if kernel else Path(cfg["_base"]) / "vm" / "build" / "vmlinuz"
+
+
 def cmd_build_kernel(cfg: dict[str, Any], force: bool = False) -> None:
-    """Build the Linux kernel image into vm/build/vmlinuz next to pontoon.yml."""
+    """Build the Linux kernel to the path the project boots from, its config beside it as <name>.config."""
+    import tempfile
+
     import pontoon as _pkg
 
-    pkg_root = Path(_pkg.__file__).parent
-    kernel_ctx = pkg_root / "kernel"
-
-    out_dir = Path(cfg["_base"]) / "vm" / "build"
-    vmlinuz = out_dir / "vmlinuz"
+    kernel_ctx = Path(_pkg.__file__).parent / "kernel"
+    vmlinuz = kernel_path(cfg)
 
     if vmlinuz.exists() and not force:
-        print("build-kernel: using cached kernel (use --force to rebuild)", flush=True)
+        print(f"build-kernel: using cached kernel {vmlinuz} (use --no-cache to rebuild)", flush=True)
         return
-    if vmlinuz.exists():
-        vmlinuz.unlink()
 
-    out_dir.mkdir(parents=True, exist_ok=True)
-    print("build-kernel: building (this takes ~5 minutes)...", flush=True)
-    subprocess.run(
-        [
-            "docker",
-            "build",
-            "-f",
-            str(kernel_ctx / "Dockerfile"),
-            "--output",
-            f"type=local,dest={out_dir}",
-            str(kernel_ctx),
-        ],
-        check=True,
-    )
+    vmlinuz.parent.mkdir(parents=True, exist_ok=True)
+    print("build-kernel: building (a cold build compiles Linux and takes a while)...", flush=True)
+    # The old kernel stays in place until the new one is built.
+    with tempfile.TemporaryDirectory(dir=vmlinuz.parent, prefix=".build-kernel-") as out_dir:
+        subprocess.run(
+            [
+                "docker",
+                "build",
+                "-f",
+                str(kernel_ctx / "Dockerfile"),
+                "--output",
+                f"type=local,dest={out_dir}",
+                str(kernel_ctx),
+            ],
+            check=True,
+        )
+        os.replace(Path(out_dir) / "kernel.config", vmlinuz.with_name(vmlinuz.name + ".config"))
+        os.replace(Path(out_dir) / "vmlinuz", vmlinuz)
     print(f"build-kernel: done → {vmlinuz}", flush=True)
 
 

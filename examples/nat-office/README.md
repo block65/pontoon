@@ -26,7 +26,7 @@ The examples share the kernel built in `../single/vm/build/`.
 
 ```sh
 cd examples/nat-office
-(cd ../single && pontoon build-kernel)   # one-time, shared
+pontoon build-kernel                    # one-time, into ../single/vm/build/, shared
 pontoon build
 sudo pontoon network up    # both bridges and the four TAPs; no host address on lan
 pontoon up
