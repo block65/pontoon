@@ -4,12 +4,20 @@ Each example directory holds a pontoon.yml and a test_<name>.py. The module-scop
 `pontoon_range` fixture builds that example, brings it up, hands the tests a
 `Range` to drive it through the pontoon CLI, and takes it down afterwards.
 
+Each example runs as its own project, named after its directory as a manual
+run in that directory would be (one host interface per subnet means a second
+name could not have its network up at the same time). Its state, bridges and
+TAPs are its own and `pontoon down` stops nothing else. Its pontoon.yml
+sets `vsock.cid_base` to a block at or above MIN_CID_BASE that no other example
+uses, so checks run beside a range holding the default CIDs from 3.
+
 Needs KVM, QEMU and Docker, and the example's host bridges and TAPs, which only
 root can create; the fixture fails with the exact command when they are missing.
 """
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
 import shutil
@@ -19,21 +27,32 @@ import time
 import urllib.request
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import pytest
 
+from pontoon.cli import EXEC_FAILED_STATUS
 from pontoon.compose import parse_compose
-from pontoon.network import iface_exists, tap_name
-from pontoon.qemu import PONTOON_DIR, load_state, pid_alive
+from pontoon.network import cfg_bridge, cfg_tap, foreign_ifaces, iface_exists
+from pontoon.project import ENV_CID_BASE, ENV_PROJECT_NAME, apply_project, normalize_name, resolve_cid_base
+from pontoon.qemu import load_state, pid_alive
 
-_RC_MARK = "__CHECK_RC="
+EXAMPLES_DIR = Path(__file__).parent
+
+# Above any CID a range on the default base uses (a 27-VM range holds 3-29).
+MIN_CID_BASE = 100
 
 # Healthy-path budgets. These are the slack a ~1 s microVM boot gets; a step
 # that needs longer has found a problem.
 BUILD_TIMEOUT_S = 900
 UP_TIMEOUT_S = 180
-EXEC_TIMEOUT_S = 10
 HTTP_TIMEOUT_S = 5
+
+
+def _cid_block(cfg: dict[str, Any]) -> range:
+    """The CIDs a topology's VMs take, by its pontoon.yml alone."""
+    base = resolve_cid_base(None, cfg.get("vsock"))
+    return range(base, base + len(cfg["services"]))
 
 
 class Range:
@@ -42,11 +61,17 @@ class Range:
     def __init__(self, example_dir: Path) -> None:
         self.dir = example_dir
         self.compose = example_dir / "pontoon.yml"
+        self.project = normalize_name(example_dir.name)
+        # The project and CID base come from -p and pontoon.yml only, never the caller's shell.
+        self.env = {k: v for k, v in os.environ.items() if k not in (ENV_PROJECT_NAME, ENV_CID_BASE)}
         self.cfg: dict[str, Any] = parse_compose(str(self.compose))
+        self.up_output = ""
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            apply_project(self.cfg, self.project)
 
     def pontoon(self, *args: str, timeout: float = 60, check: bool = True) -> subprocess.CompletedProcess[str]:
-        cmd = [sys.executable, "-m", "pontoon", *args]
-        proc = subprocess.run(cmd, cwd=self.dir, capture_output=True, text=True, timeout=timeout)
+        cmd = [sys.executable, "-m", "pontoon", "-p", self.project, *args]
+        proc = subprocess.run(cmd, cwd=self.dir, env=self.env, capture_output=True, text=True, timeout=timeout)
         if check and proc.returncode != 0:
             pytest.fail(
                 f"`pontoon {shlex.join(args)}` exited {proc.returncode}\n"
@@ -55,23 +80,17 @@ class Range:
             )
         return proc
 
-    def exec(self, vm: str, command: str, user: str = "root", expect_rc: int | None = 0) -> str:
-        """Run a command in the VM via `pontoon exec`, returning its output.
-
-        `pontoon exec` exits 0 whatever the command returns, so the exit
-        status is carried back in-band and checked here.
-        """
-        wrapped = f'( {command} ); echo "{_RC_MARK}$?"'
-        proc = self.pontoon("exec", vm, wrapped, "--user", user, "--timeout", str(EXEC_TIMEOUT_S))
-        out = proc.stdout.rstrip("\n")
-        m = re.search(rf"(?:^|\n){re.escape(_RC_MARK)}(\d+)$", out)
-        if not m:
-            pytest.fail(f"no exit status from `{command}` on {vm} (as {user}); output:\n{proc.stdout}", pytrace=False)
-        rc = int(m.group(1))
-        body = out[: m.start()]
-        if expect_rc is not None and rc != expect_rc:
-            pytest.fail(f"`{command}` on {vm} (as {user}) exited {rc}, expected {expect_rc}:\n{body}", pytrace=False)
-        return body
+    def exec(self, vm: str, command: str, user: str = "root", expect_rc: int | None = 0, timeout: int = 10) -> str:
+        """Run a command in the VM via `pontoon exec`, returning its output."""
+        proc = self.pontoon("exec", vm, command, "--user", user, "--timeout", str(timeout), check=False)
+        if proc.returncode == EXEC_FAILED_STATUS:
+            pytest.fail(f"`pontoon exec` could not run `{command}` on {vm} (as {user}):\n{proc.stderr}", pytrace=False)
+        if expect_rc is not None and proc.returncode != expect_rc:
+            pytest.fail(
+                f"`{command}` on {vm} (as {user}) exited {proc.returncode}, expected {expect_rc}:\n{proc.stdout}",
+                pytrace=False,
+            )
+        return proc.stdout.rstrip("\n")
 
     def address(self, vm: str, network: str) -> str:
         """The ADDR/PREFIX the topology assigns `vm` on `network`."""
@@ -89,7 +108,7 @@ class Range:
 
     def pid(self, vm: str) -> int:
         pid = load_state().get("pids", {}).get(vm)
-        assert pid and pid_alive(pid), f"{vm} has no live QEMU pid in {PONTOON_DIR}/state.json"
+        assert pid and pid_alive(pid), f"{vm} has no live QEMU pid in {self.cfg['_run_dir']}/state.json"
         return pid
 
     def wait_healthy(self, vm: str) -> float:
@@ -104,18 +123,11 @@ class Range:
         last = ""
         while time.monotonic() - start < budget:
             proc = self.pontoon(
-                "exec",
-                vm,
-                f'( {hc["test"]} ) >/dev/null 2>&1; echo "{_RC_MARK}$?"',
-                "--user",
-                "root",
-                "--timeout",
-                str(int(hc["timeout"])),
-                check=False,
+                "exec", vm, hc["test"], "--user", "root", "--timeout", str(int(hc["timeout"])), check=False
             )
-            last = proc.stdout + proc.stderr
-            if f"{_RC_MARK}0" in proc.stdout:
+            if proc.returncode == 0:
                 return time.monotonic() - start
+            last = f"exit {proc.returncode}\n{proc.stdout}{proc.stderr}"
             time.sleep(hc["interval"])
         pytest.fail(f"{vm} healthcheck `{hc['test']}` not passing after {budget:.0f}s; last:\n{last}", pytrace=False)
 
@@ -125,28 +137,54 @@ class Range:
         with opener.open(url, timeout=HTTP_TIMEOUT_S) as resp:
             return resp.status, resp.read().decode(errors="replace")
 
+    def bridge(self, network: str) -> str:
+        return cfg_bridge(self.cfg, network)
+
+    def tap(self, vm: str, network: str) -> str:
+        return cfg_tap(self.cfg, vm, list(self.cfg["services"][vm]["networks"]).index(network))
+
     def preflight(self) -> None:
-        live = {vm: pid for vm, pid in load_state().get("pids", {}).items() if pid_alive(pid)}
-        if live:
-            pytest.fail(
-                f"pontoon VMs already running ({', '.join(sorted(live))}); state in {PONTOON_DIR} is global, "
-                "so this check's `pontoon down` would stop them. Run `pontoon down` from their project first.",
-                pytrace=False,
-            )
+        self._check_cid_block()
         links = set(self.cfg.get("_links", {}))
-        missing = [f"br-{n}" for n in self.cfg["networks"] if n not in links and not iface_exists(f"br-{n}")]
+        missing = [self.bridge(n) for n in self.cfg["networks"] if n not in links and not iface_exists(self.bridge(n))]
         missing += [
-            tap_name(vm, i)
+            self.tap(vm, net)
             for vm, svc in self.cfg["services"].items()
-            for i, net in enumerate(svc.get("networks") or {})
-            if net not in links and not iface_exists(tap_name(vm, i))
+            for net in svc.get("networks") or {}
+            if net not in links and not iface_exists(self.tap(vm, net))
         ]
         if missing:
+            # -p, not PONTOON_PROJECT_NAME: sudo drops the environment.
             pytest.fail(
-                f"host network missing ({', '.join(missing)}); as root run:\n"
-                f"  sudo {sys.executable} -m pontoon -f {self.compose} network up",
+                f"host network for project {self.project} missing ({', '.join(missing)}); as root run:\n"
+                f"  sudo {sys.executable} -m pontoon -f {self.compose} -p {self.project} network up",
                 pytrace=False,
             )
+        foreign = foreign_ifaces(self.cfg)
+        if foreign:
+            pytest.fail(
+                f"interfaces named for project {self.project} belong to something else: {foreign}", pytrace=False
+            )
+
+    def _check_cid_block(self) -> None:
+        mine = _cid_block(self.cfg)
+        if mine.start < MIN_CID_BASE:
+            pytest.fail(
+                f"{self.compose}: vsock.cid_base is {mine.start}; examples need {MIN_CID_BASE} or more "
+                "so they never take a CID from a range on the default base",
+                pytrace=False,
+            )
+        for other in sorted(EXAMPLES_DIR.glob("*/test_*.py")):
+            other_dir = other.parent
+            if other_dir == self.dir:
+                continue
+            theirs = _cid_block(parse_compose(str(other_dir / "pontoon.yml")))
+            if set(mine) & set(theirs):
+                pytest.fail(
+                    f"CIDs {mine.start}-{mine.stop - 1} of {self.dir.name} overlap "
+                    f"{theirs.start}-{theirs.stop - 1} of {other_dir.name}; give each example its own vsock.cid_base",
+                    pytrace=False,
+                )
 
     def save_logs(self) -> Path:
         dest = self.dir / "vm" / "build" / "check-logs"
@@ -154,7 +192,7 @@ class Range:
         dest.mkdir(parents=True)
         for vm in self.cfg["services"]:
             for suffix in (".log", ".log.qemu"):
-                src = Path(PONTOON_DIR) / f"{vm}{suffix}"
+                src = Path(self.cfg["_run_dir"]) / f"{vm}{suffix}"
                 if src.exists():
                     shutil.copy2(src, dest / src.name)
         return dest
@@ -167,7 +205,7 @@ def pontoon_range(request: pytest.FixtureRequest):
     r.pontoon("build-kernel", timeout=BUILD_TIMEOUT_S)
     r.pontoon("build", timeout=BUILD_TIMEOUT_S)
     try:
-        r.pontoon("up", timeout=UP_TIMEOUT_S)
+        r.up_output = r.pontoon("up", timeout=UP_TIMEOUT_S).stdout
         yield r
     finally:
         logs = r.save_logs()
