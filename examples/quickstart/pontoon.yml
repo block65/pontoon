@@ -1,7 +1,7 @@
 version: "1"
 
 defaults:
-  kernel: ../../vm/build/vmlinuz
+  kernel: ./vm/build/vmlinuz
   alpine: "3.21"
 
 networks:
@@ -33,6 +33,8 @@ services:
       lan:
         ipv4_address: 10.10.0.80
         gateway: 10.10.0.1
+    kernel_args:
+      svc.start: web
     depends_on:
       - router
     healthcheck:

@@ -116,7 +116,7 @@ start: |
 | `packages` | Alpine packages to install |
 | `configs` | Files to copy from the layer directory into the image |
 | `run` | Commands to execute during the Docker build |
-| `start` | Shell script run at VM boot (as a background service) |
+| `start` | Shell script run at VM boot as a background service, when the layer is named in the `svc.start` kernel arg |
 | `binary` | Host binary to inject (`path/to/bin -> /dest/in/vm`) |
 
 Layers are resolved in order: local `layers/` directory first, then the stdlib layers shipped with pontoon. Later layers override earlier ones for the same destination path.
