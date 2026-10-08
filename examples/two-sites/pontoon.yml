@@ -99,8 +99,9 @@ services:
       retries: 5
       start_period: 1s
 
-  # Site B's router: forwards, no NAT, and lets only app-a's postgres
-  # connections to db-b in from site A (p2p is eth0).
+  # Site B's router: forwards, no NAT, lets only app-a's postgres connections
+  # to db-b in from site A and their replies back (p2p is eth0), and lets
+  # nothing in site B open a connection into site A.
   router-b:
     memory: 64m
     cpus: 1
@@ -120,7 +121,7 @@ services:
       svc.pre: router-b
       net.route: 10.20.6.0/24=10.20.8.1
     healthcheck:
-      test: test "$$(cat /proc/sys/net/ipv4/ip_forward)" = 1 && iptables -C FORWARD -i eth0 -j DROP
+      test: test "$$(cat /proc/sys/net/ipv4/ip_forward)" = 1 && iptables -C FORWARD -o eth0 -j DROP
       interval: 1s
       timeout: 3s
       retries: 5

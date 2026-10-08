@@ -2,8 +2,10 @@
 
 Two LAN sites joined by a point-to-point link, routed between them with static
 routes and no NAT, and an upstream network that only site A's router reaches
-and masquerades onto. site B's router lets one connection in from site A, app-a
-to db-b's postgres, and drops and counts everything else. Also a test fixture:
+and masquerades onto. site B's router filters statefully: it lets one
+connection in from site A, app-a to db-b's postgres, passes its replies, and
+drops and counts everything else, including any connection site B starts
+towards site A. Also a test fixture:
 `test_two_sites.py` checks it end to end.
 
 ```
@@ -13,7 +15,7 @@ to db-b's postgres, and drops and counts everything else. Also a test fixture:
  app-a .10 ─── bridge ──── .1 eth0      (link: Unix socket, no bridge)           eth1 .1 ── bridge ─┬─ db-b .10 (postgres :5432)
           site-a 10.20.6.0/24                                               site-b 10.20.7.0/24     └─ svc-b .20 (httpd :80)
 
- router-a: MASQUERADE out eth2 only        router-b: in on eth0, ACCEPT 10.20.6.10 → 10.20.7.10:5432, DROP the rest
+ router-a: MASQUERADE out eth2 only        router-b: ACCEPT established; NEW 10.20.6.10 → 10.20.7.10:5432; DROP the rest, both ways
 ```
 
 | VM | Networks (eth0, eth1, ...) | Memory | Routes |
@@ -32,12 +34,13 @@ before their healthchecks can pass:
 
 - `router-a` turns on forwarding and masquerades whatever leaves `UP_IFACE`
   (eth2). Traffic to site B leaves on p2p and keeps its source.
-- `router-b` turns on forwarding, has no NAT, and filters what arrives on
-  `SITE_A_IFACE` (eth0): one ACCEPT per `SRC>DST:PORT` entry in `ALLOW_TCP`,
-  then a DROP whose counter `iptables -L FORWARD -v` shows. The shared kernel
-  has no conntrack match, so the rules are stateless and filter only what comes
-  in from site A; site B's replies pass, and site B cannot open connections to
-  site A, whose replies would meet the DROP.
+- `router-b` turns on forwarding, has no NAT, and filters statefully with
+  conntrack: packets of a connection it already let through pass, a new
+  connection in on `SITE_A_IFACE` (eth0) passes only if an `SRC>DST:PORT`
+  entry in `ALLOW_TCP` names it, and two DROPs, one for each direction, take
+  the rest. Site B cannot start a connection into site A: its first packet is
+  not a reply and meets the DROP out of eth0. Both counters show in
+  `iptables -L FORWARD -v`.
 
 The sites are `internal: true`: the host holds no address on either bridge. The
 host holds 10.20.5.254 on `up`. p2p is a link network, a Unix socket
@@ -61,6 +64,7 @@ pontoon up
 pontoon exec app-a "psql -tAc 'select inet_client_addr()'"     # 10.20.6.10: no NAT between the sites
 pontoon exec app-a "wget -T 2 -qO- http://10.20.7.20/"          # dropped at router-b
 pontoon exec router-b "iptables -L FORWARD -v -n"               # the DROP's counter rises
+pontoon exec db-b "wget -T 2 -qO- http://10.20.6.10/"           # site B starts nothing into site A
 pontoon exec app-a "wget -qO- http://10.20.5.10/"               # via router-a's NAT
 pontoon capture inet -n up tcp port 80       # sources are 10.20.5.1, never 10.20.6.10
 pontoon capture router-b -n p2p tcp port 5432   # sources are 10.20.6.10
@@ -81,7 +85,8 @@ asserts:
 - every VM's IPv4 routes are exactly the connected, default and `net.route`
   routes `pontoon.yml` declares, and inet has no route to either site;
 - both routers forward IPv4 and not IPv6; router-a's only NAT rule is the
-  MASQUERADE out eth2, router-b has no NAT and exactly its allow and drop rules;
+  MASQUERADE out eth2, router-b has no NAT and exactly its established, allow
+  and two drop rules;
 - app-a reads a row written into db-b that boot, postgres's
   `inet_client_addr()` names app-a's own address, router-b's allow counter
   rises and router-a's MASQUERADE counter does not, and the p2p and db-b
@@ -90,6 +95,9 @@ asserts:
 - app-a's request to svc-b:80 fails while db-b, on svc-b's own LAN, fetches
   it; router-b's DROP counter rises, its p2p capture holds the request and its
   site-b capture does not; a ping from app-a to db-b is dropped and counted too;
+- the replies to app-a's query pass router-b by its RELATED,ESTABLISHED rule
+  without meeting the DROP towards site A, while a connection db-b starts to
+  app-a is dropped and counted by it and never leaves on p2p;
 - app-a fetches a token from inet, router-a's MASQUERADE counter rises, the up
   captures hold the request from router-a's up address and MAC, and app-a's
   address appears in no IPv4 frame on up;

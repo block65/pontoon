@@ -79,7 +79,17 @@ def _allow_packets(r) -> int:
 
 
 def _drop_packets(r) -> int:
+    """Packets in from site A that no earlier rule let through."""
     return _iptables_packets(r, ROUTER_B, "filter", "FORWARD", rf"DROP\s.*\s{r.iface(ROUTER_B, P2P)}\s+\*\s")
+
+
+def _drop_out_packets(r) -> int:
+    """Packets from site B towards site A that were not replies."""
+    return _iptables_packets(r, ROUTER_B, "filter", "FORWARD", rf"DROP\s.*\s\*\s+{r.iface(ROUTER_B, P2P)}\s")
+
+
+def _established_packets(r) -> int:
+    return _iptables_packets(r, ROUTER_B, "filter", "FORWARD", r"ACCEPT\s.*\sctstate RELATED,ESTABLISHED\s*$")
 
 
 def _psql_db(sql: str) -> str:
@@ -184,8 +194,10 @@ def test_routers_forward_and_only_router_a_nats_and_only_upstream(pontoon_range)
     p2p, src, dst = r.iface(ROUTER_B, P2P), _ip(r, APP_A, SITE_A), _ip(r, DB_B, SITE_B)
     assert r.exec(ROUTER_B, "iptables -S FORWARD").splitlines() == [
         "-P FORWARD ACCEPT",
-        f"-A FORWARD -s {src}/32 -d {dst}/32 -i {p2p} -p tcp -m tcp --dport {PG_PORT} -j ACCEPT",
+        "-A FORWARD -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
+        f"-A FORWARD -s {src}/32 -d {dst}/32 -i {p2p} -p tcp -m tcp --dport {PG_PORT} -m conntrack --ctstate NEW -j ACCEPT",
         f"-A FORWARD -i {p2p} -j DROP",
+        f"-A FORWARD -o {p2p} -j DROP",
     ]
 
 
@@ -265,6 +277,31 @@ def test_app_a_to_svc_b_is_dropped_at_router_b_and_counted(pontoon_range):
     drop_before = _drop_packets(r)
     assert _rc(r, APP_A, f"ping -c 1 -W {PROBE_TIMEOUT_S} {_ip(r, DB_B, SITE_B)}", timeout=PROBE_TIMEOUT_S + 8)[0] != 0
     assert _drop_packets(r) > drop_before
+
+
+def test_site_b_cannot_open_a_connection_into_site_a_but_replies_to_app_a_pass(pontoon_range):
+    r = pontoon_range
+    app_ip, db_ip = _ip(r, APP_A, SITE_A), _ip(r, DB_B, SITE_B)
+    p2p_cap = _capture(r, ROUTER_B, P2P)
+    before = len(pcap_frames(p2p_cap))
+    established_before, out_before = _established_packets(r), _drop_out_packets(r)
+
+    # app-a's query: its replies leave site B only as part of a connection app-a opened.
+    assert r.exec(APP_A, "psql -tAc 'select 1'").strip() == "1"
+    assert _established_packets(r) > established_before, "no reply passed as part of an established connection"
+    assert _drop_out_packets(r) == out_before, "router-b dropped part of app-a's connection on its way back"
+    replies = [f for f in map(tcp_flow, pcap_frames(p2p_cap)[before:]) if f and f[2:4] == (db_ip, PG_PORT)]
+    assert {f[4] for f in replies} == {app_ip}, replies
+
+    # db-b starts a connection to app-a: its first packet is not a reply, so it never leaves on p2p.
+    before = len(pcap_frames(p2p_cap))
+    port = 5000 + secrets.randbelow(1000)
+    assert _fetch(r, DB_B, f"http://{app_ip}:{port}/")[0] != 0
+    assert _drop_out_packets(r) > out_before, "router-b's DROP towards site A did not count db-b's connection"
+    started = [
+        f for f in map(tcp_flow, pcap_frames(p2p_cap)[before:]) if f and f[2] == db_ip and f[4:] == (app_ip, port)
+    ]
+    assert not started, f"router-b let db-b's connection out towards site A: {started}"
 
 
 def test_app_a_reaches_inet_as_router_a_and_never_as_itself(pontoon_range):
