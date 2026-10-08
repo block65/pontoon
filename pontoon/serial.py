@@ -92,23 +92,11 @@ def wait_ready(
 
 def serial_check(vm_name: str, command: str, timeout_s: int = 5) -> bool:
     """Run a command in a VM and return True if exit code is 0."""
-    sentinel = f"__PONTOON_HC_{int(time.time())}__"
-
-    s = _mcp_connect(vm_name)
-    _drain(s)
-
-    full_cmd = f'HOME=/root {command}; echo "{sentinel}:$?"\n'
-
+    # serial_exec kills a timed-out command; without that, one hung check
+    # holds the console and every later check fails behind it.
     try:
-        s.sendall(full_cmd.encode())
-    except (BrokenPipeError, ConnectionResetError, OSError):
-        mcp_disconnect(vm_name)
-        return False
-
-    try:
-        return _await_sentinel(s, sentinel, time.time() + timeout_s, None) == 0
-    except OSError:
-        mcp_disconnect(vm_name)
+        return serial_exec(vm_name, command, timeout_s=timeout_s, user="root")[1] == 0
+    except (OSError, TimeoutError):
         return False
 
 
@@ -501,12 +489,15 @@ def serial_exec(vm_name: str, command: str, timeout_s: int = EXEC_TIMEOUT_S, use
     s = _mcp_connect(vm_name)
     _drain(s)
 
-    inner = f'{command}; echo "{sentinel}:$?"'
+    # The MCP channel is a tty, so tools such as psql would open a pager and
+    # wait for keys that never come. A subshell also keeps an `exit` in the
+    # command from killing the console's root shell.
+    home = f"/home/{user}" if user and user != "root" else "/root"
+    inner = f'(export HOME={home} PAGER=cat; {command}) </dev/null; echo "{sentinel}:$?"'
     if user and user != "root":
-        home = f"/home/{user}"
-        full_cmd = f"HOME={home} su {user} -s /bin/sh -c {shlex.quote(inner)}\n"
+        full_cmd = f"su {user} -s /bin/sh -c {shlex.quote(inner)}\n"
     else:
-        full_cmd = f"HOME=/root {inner}\n"
+        full_cmd = f"{inner}\n"
 
     try:
         s.sendall(full_cmd.encode())
