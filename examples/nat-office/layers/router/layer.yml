@@ -1,0 +1,3 @@
+# iptables for the masquerade rule pontoon's init installs; init does the rest.
+packages:
+  - iptables

@@ -1,0 +1,2 @@
+# Nothing beyond Alpine's busybox: wget, nc and ping are enough for a LAN host.
+packages: []

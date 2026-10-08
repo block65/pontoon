@@ -1,0 +1,78 @@
+version: "1"
+
+defaults:
+  kernel: ../single/vm/build/vmlinuz  # one kernel shared by the examples
+  alpine: "3.21"
+
+# Clear of a range on the default CIDs (3 up) and of the other examples.
+vsock:
+  cid_base: 120
+
+networks:
+  # The office LAN. internal: the host bridge carries no address, so the host
+  # neither routes to the LAN nor answers on it; client's way out is router.
+  lan:
+    subnet: 10.20.3.0/24
+    internal: true
+  # The outside. The host holds 10.20.4.254 on this bridge.
+  wan:
+    subnet: 10.20.4.0/24
+
+services:
+  client:
+    memory: 64m
+    cpus: 1
+    layers:
+      - client
+    networks:
+      lan:
+        ipv4_address: 10.20.3.10
+        gateway: 10.20.3.1
+    healthcheck:
+      test: ip route show default | grep -q 'via 10.20.3.1 '
+      interval: 1s
+      timeout: 3s
+      retries: 5
+      start_period: 1s
+
+  # Two interfaces, so pontoon turns on forwarding; masquerade NATs whatever
+  # leaves eth1 (wan) to router's WAN address.
+  router:
+    memory: 64m
+    cpus: 1
+    layers:
+      - router
+    networks:
+      lan:
+        ipv4_address: 10.20.3.1
+        capture: true
+      wan:
+        ipv4_address: 10.20.4.1
+        masquerade: true
+        capture: true
+    healthcheck:
+      test: test "$(cat /proc/sys/net/ipv4/ip_forward)" = 1 && iptables -t nat -C POSTROUTING -o eth1 -j MASQUERADE
+      interval: 1s
+      timeout: 3s
+      retries: 5
+      start_period: 1s
+
+  # No gateway and no route to the LAN: an answer reaches client only because
+  # router rewrote the request's source to an address on this subnet.
+  inet:
+    memory: 64m
+    cpus: 1
+    layers:
+      - inet
+    networks:
+      wan:
+        ipv4_address: 10.20.4.10
+        capture: true
+    kernel_args:
+      svc.start: inet
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/"]
+      interval: 1s
+      timeout: 3s
+      retries: 5
+      start_period: 1s
