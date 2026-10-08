@@ -21,6 +21,7 @@ from pontoon.serial import (
     _mcp_connect,
     mcp_disconnect,
     mcp_disconnect_all,
+    serial_exec,
     serial_read_duration,
     serial_send_recv,
 )
@@ -353,6 +354,45 @@ def pty_guest(monkeypatch):
 
 def test_exec_runs_command_on_pty_guest(pty_guest):
     assert serial_send_recv(pty_guest, "echo hello", timeout_s=5, user="root") == "hello"
+
+
+def test_exec_returns_guest_exit_status(pty_guest):
+    assert serial_exec(pty_guest, "echo out; (exit 3)", timeout_s=5, user="root") == ("out", 3)
+    assert serial_exec(pty_guest, "false", timeout_s=5, user="root") == ("", 1)
+    assert serial_exec(pty_guest, "echo ok", timeout_s=5, user="root") == ("ok", 0)
+
+
+def _exec_compose(tmp_path):
+    compose = tmp_path / "pontoon.yml"
+    compose.write_text(
+        "networks:\n  lan:\n    subnet: 10.0.0.0/24\n"
+        "services:\n  guest:\n    layers: [base]\n    networks:\n      lan:\n        ipv4_address: 10.0.0.2\n"
+    )
+    return compose
+
+
+def test_cli_exec_exits_with_guest_exit_status(pty_guest, monkeypatch, capsys, tmp_path):
+    argv = ["pontoon", "-f", str(_exec_compose(tmp_path)), "exec", pty_guest, "--user", "root"]
+    monkeypatch.setattr(sys, "argv", [*argv, "echo out; (exit 7)"])
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main()
+    assert excinfo.value.code == 7
+    assert capsys.readouterr().out == "out\n"
+
+    monkeypatch.setattr(sys, "argv", [*argv, "echo fine"])
+    cli.main()
+    assert capsys.readouterr().out == "fine\n"
+
+
+def test_mcp_vm_exec_reports_nonzero_exit_status(pty_guest):
+    cfg = {"services": {pty_guest: {}}}
+    failed = handle_tool_call("vm_exec", {"vm": pty_guest, "command": "echo out; (exit 4)", "user": "root"}, cfg)
+    assert failed["content"][0]["text"] == "out\n[exit status 4]"
+    assert not failed.get("isError")
+    silent = handle_tool_call("vm_exec", {"vm": pty_guest, "command": "false", "user": "root"}, cfg)
+    assert silent["content"][0]["text"] == "[exit status 1]"
+    ok = handle_tool_call("vm_exec", {"vm": pty_guest, "command": "echo out", "user": "root"}, cfg)
+    assert ok["content"][0]["text"] == "out"
 
 
 def test_exec_timeout_returns_while_guest_streams_through_interrupt(pty_guest):

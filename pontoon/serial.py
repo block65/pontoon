@@ -488,7 +488,12 @@ def mcp_disconnect_all() -> None:
 
 
 def serial_send_recv(vm_name: str, command: str, timeout_s: int = EXEC_TIMEOUT_S, user: str = "pontoon") -> str:
-    """Send a command to a VM via the MCP serial channel and return its output."""
+    """Send a command to a VM via the MCP serial channel and return its output, whatever its exit status."""
+    return serial_exec(vm_name, command, timeout_s=timeout_s, user=user)[0]
+
+
+def serial_exec(vm_name: str, command: str, timeout_s: int = EXEC_TIMEOUT_S, user: str = "pontoon") -> tuple[str, int]:
+    """Run a command in a VM via the MCP serial channel. Returns (output, exit status)."""
     _audit_log(vm_name, "REQ", command)
 
     sentinel = f"__PONTOON_END_{int(time.time())}__"
@@ -537,7 +542,7 @@ def serial_send_recv(vm_name: str, command: str, timeout_s: int = EXEC_TIMEOUT_S
         output = output.strip()
         log.debug("%s: sentinel after %.2fs, %d bytes, %d dropped", vm_name, time.time() - start, received, out.dropped)
         _audit_log(vm_name, "RES", output)
-        return output
+        return output, status
 
     log.debug("%s: no sentinel after %ds, %d bytes received", vm_name, timeout_s, received)
 

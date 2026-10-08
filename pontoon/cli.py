@@ -136,7 +136,7 @@ def main() -> None:
     from pontoon.compose import parse_compose
     from pontoon.mcp import serve_mcp
     from pontoon.project import apply_project, check_claim, needs_claim
-    from pontoon.serial import EXEC_TIMEOUT_S, serial_send_recv
+    from pontoon.serial import EXEC_TIMEOUT_S, serial_exec
 
     cfg = parse_compose(compose_path)
     apply_project(cfg, args.project_name)
@@ -179,10 +179,13 @@ def main() -> None:
     elif args.cmd == "exec":
         try:
             timeout_s = EXEC_TIMEOUT_S if args.timeout is None else args.timeout
-            print(serial_send_recv(args.vm, args.command, timeout_s=timeout_s, user=args.user))
+            output, status = serial_exec(args.vm, args.command, timeout_s=timeout_s, user=args.user)
         except Exception as e:
             print(f"error: {e}", file=sys.stderr)
             raise SystemExit(1) from e
+        print(output)
+        if status:
+            raise SystemExit(status)
     elif args.cmd == "watch":
         cmd_watch(cfg)
     elif args.cmd == "console":

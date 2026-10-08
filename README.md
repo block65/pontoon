@@ -223,7 +223,7 @@ Commands follow `docker compose` conventions where applicable. Global options: `
 
 | Command | Description |
 |---|---|
-| `pontoon exec VM COMMAND [-u USER] [--timeout N]` | Run a command inside a VM via serial (default timeout 30s). |
+| `pontoon exec VM COMMAND [-u USER] [--timeout N]` | Run a command inside a VM via serial (default timeout 30s). Exits with the command's exit status; 1 if pontoon itself fails. |
 | `pontoon console VM` | Interactive serial console (Ctrl-] to exit). |
 | `pontoon watch` | Open a tmux dashboard (session `pontoon-<project>`) with all VM consoles. |
 
@@ -249,7 +249,7 @@ MCP tools:
 |---|---|
 | `helo` | Server health check. Returns version and VM count. |
 | `vm_helo` | Test connectivity to a specific VM. |
-| `vm_exec` | Run a command inside a VM. |
+| `vm_exec` | Run a command inside a VM. A non-zero exit status is appended as `[exit status N]`. |
 | `vm_exec_bg` | Run a background command. Checks binary exists first. |
 | `vm_tail` | Read a background command's log file. |
 | `vm_cp` | Copy a host file into a VM via 9p share. |

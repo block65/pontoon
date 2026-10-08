@@ -20,7 +20,7 @@ from pontoon.qemu import (
     share_dir,
     vm_log,
 )
-from pontoon.serial import EXEC_TIMEOUT_S, serial_fire_forget, serial_read_duration, serial_send_recv
+from pontoon.serial import EXEC_TIMEOUT_S, serial_exec, serial_fire_forget, serial_read_duration, serial_send_recv
 
 TOOLS: dict[str, dict[str, Any]] = {
     "helo": {
@@ -376,12 +376,15 @@ def handle_tool_call(name: str, args: dict[str, Any], cfg: dict[str, Any]) -> di
             user = args.get("user", "pontoon")
             if user == "root" and _svc_mcp(cfg, vm).get("deny_root", _defaults_mcp(cfg).get("deny_root", False)):
                 return _mcp_error(f"error: root exec denied on {vm}")
-            result = serial_send_recv(
+            result, status = serial_exec(
                 vm,
                 args["command"],
                 timeout_s=args.get("timeout_s", EXEC_TIMEOUT_S),
                 user=user,
             )
+            if status:
+                # A failing command is a result, not a tool error: its output is still the answer.
+                result = f"{result}\n[exit status {status}]" if result else f"[exit status {status}]"
             return _mcp_text(result)
 
         elif name == "vm_exec_bg":
