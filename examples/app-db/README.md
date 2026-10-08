@@ -26,12 +26,12 @@ pontoon build
 sudo pontoon network up    # create the bridge and both TAPs
 pontoon up                 # db first, web once db is healthy
 pontoon exec web "PGPASSWORD=supersecret psql -h 10.20.2.10 -U app -d production -tAc 'select 1'"
+pontoon capture db tcp port 5432   # db's traffic, from the pcap QEMU writes; no root
 ```
 
 ## Check
 
-From the repository root, with the network up as in Run and `sudo -v` run in
-the same terminal (the bridge capture runs `sudo -n tcpdump`):
+From the repository root, with the network up as in Run:
 
 ```sh
 just examples app-db
@@ -42,8 +42,8 @@ asserts both VMs are healthy; both TAPs are enslaved to the example's bridge;
 the guests' MACs are distinct and as pontoon assigns them; web reads back a
 row written on db; web started only after db was healthy, from pontoon's `up`
 output, web's QEMU start time against postgres's ready timestamp, and web's
-single boot-time login; a host tcpdump on the bridge sees web connect to
-db:5432; and each VM keeps at least 15 MB available with postgres serving.
+single boot-time login; the pcap QEMU writes for db's NIC (`capture: true`,
+read without root) holds web's frames to db:5432, MAC to MAC; and each VM keeps at least 15 MB available with postgres serving.
 
 ## Tear down
 
