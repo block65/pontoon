@@ -79,6 +79,12 @@ def main() -> None:
     p_net_tcpdump.add_argument("network")
     p_net_tcpdump.add_argument("filter", nargs=argparse.REMAINDER)
 
+    p_capture = sub.add_parser("capture", help="Read the traffic QEMU captured on a VM's network (no root)")
+    p_capture.add_argument("vm")
+    p_capture.add_argument("--network", "-n", default=None, help="Captured network (default: the only one)")
+    p_capture.add_argument("--path", action="store_true", help="Print the pcap's path instead of decoding it")
+    p_capture.add_argument("filter", nargs="*", help="tcpdump filter expression")
+
     p_logs = sub.add_parser("logs", help="Stream VM logs (all VMs if no name given)")
     p_logs.add_argument("vm", nargs="?", default=None)
     p_logs.add_argument("--lines", type=int, default=50)
@@ -119,6 +125,7 @@ def main() -> None:
     from pontoon.commands import (
         cmd_build,
         cmd_build_kernel,
+        cmd_capture,
         cmd_check,
         cmd_config,
         cmd_console,
@@ -178,6 +185,8 @@ def main() -> None:
         cmd_status(cfg)
     elif args.cmd == "top":
         cmd_top(cfg, args.vm or None)
+    elif args.cmd == "capture":
+        cmd_capture(cfg, args.vm, args.network, args.path, args.filter)
     elif args.cmd == "logs":
         cmd_logs(cfg, args.vm, args.lines)
     elif args.cmd == "exec":

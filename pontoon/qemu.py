@@ -62,6 +62,19 @@ def share_dir(vm_name: str) -> str:
     return f"{run_dir()}/share/{vm_name}"
 
 
+def capture_dir() -> str:
+    return f"{run_dir()}/capture"
+
+
+def capture_file(vm_name: str, net_name: str) -> str:
+    return f"{capture_dir()}/{vm_name}-{net_name}.pcap"
+
+
+def captured_networks(svc: dict[str, Any]) -> list[str]:
+    """The networks of a VM whose traffic QEMU writes to a pcap, in attachment order."""
+    return [net for net, net_cfg in (svc.get("networks") or {}).items() if (net_cfg or {}).get("capture")]
+
+
 def state_file() -> str:
     return f"{run_dir()}/state.json"
 
@@ -278,6 +291,13 @@ def build_qemu_cmd(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any]) -> li
                 "-device",
                 f"virtio-net-device,netdev={netdev_id},mac={mac}",
             ]
+        capture = (networks[net_name] or {}).get("capture")
+        if capture:
+            # QEMU writes every frame this NIC sends or receives, as the user it runs as.
+            dump = f"filter-dump,id=capture{iface_idx},netdev={netdev_id},file={capture_file(vm_name, net_name)}"
+            if capture.get("snaplen"):
+                dump += f",maxlen={capture['snaplen']}"
+            netdev_args += ["-object", dump]
 
     sock = console_sock(vm_name)
     mcp = mcp_sock(vm_name)
@@ -339,6 +359,8 @@ def _drop_privs_preexec() -> None:
 
 def launch_vm(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any]) -> int:
     os.makedirs(share_dir(vm_name), exist_ok=True)
+    if captured_networks(svc):
+        os.makedirs(capture_dir(), exist_ok=True)
     cmd = build_qemu_cmd(vm_name, svc, cfg)
     qemu_log = vm_log(vm_name) + ".qemu"
     with open(qemu_log, "w") as qemu_log_f:

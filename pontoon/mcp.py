@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import collections
 import concurrent.futures
 import io
 import json
@@ -9,6 +10,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 from typing import Any
 
 from pontoon.compose import resolve_vm
@@ -21,6 +23,10 @@ from pontoon.qemu import (
     vm_log,
 )
 from pontoon.serial import EXEC_TIMEOUT_S, serial_exec, serial_fire_forget, serial_read_duration, serial_send_recv
+
+# Most packets vm_capture returns, so a long capture cannot flood the reply.
+CAPTURE_READ_LINES = 100
+CAPTURE_READ_TIMEOUT_S = 10
 
 TOOLS: dict[str, dict[str, Any]] = {
     "helo": {
@@ -160,6 +166,26 @@ TOOLS: dict[str, dict[str, Any]] = {
                 "filter": {"type": "string", "default": ""},
             },
             "required": ["network"],
+        },
+    },
+    "vm_capture": {
+        "description": (
+            "Read the traffic QEMU captured on one of a VM's network interfaces, decoded by tcpdump on the host. "
+            "Needs `capture: true` on that network in pontoon.yml; no root. Returns the last N matching packets."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "vm": {
+                    "type": "string",
+                    "description": "VM IP address or hostname",
+                    "oneOf": [{"format": "ipv4"}, {"format": "hostname"}],
+                },
+                "network": {"type": "string", "description": "Captured network (default: the VM's only one)"},
+                "filter": {"type": "string", "default": "", "description": "tcpdump filter expression"},
+                "lines": {"type": "integer", "default": CAPTURE_READ_LINES},
+            },
+            "required": ["vm"],
         },
     },
     "vm_cp": {
@@ -308,6 +334,27 @@ def _capture_output(fn: Any) -> str:
     finally:
         sys.stdout = old_stdout
     return buf.getvalue()
+
+
+def _read_capture(path: str, filt: str, lines: int) -> str:
+    """The last `lines` packets of a pcap matching `filt`, as tcpdump prints them.
+
+    Holds only those lines, however long the capture: the host may be as small as its VMs.
+    """
+    cmd = ["tcpdump", "-r", path, "-n", "-e", *filt.split()]
+    kept: collections.deque[str] = collections.deque(maxlen=max(lines, 0))
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+        timer = threading.Timer(CAPTURE_READ_TIMEOUT_S, proc.kill)
+        timer.start()
+        try:
+            for line in proc.stdout:
+                kept.append(line.rstrip("\n"))
+            errs = proc.stderr.read()
+        finally:
+            timer.cancel()
+    if proc.returncode and not kept:
+        return errs.strip() or f"tcpdump exited {proc.returncode}"
+    return "\n".join(kept) if kept else "(no packets matched)"
 
 
 def handle_tool_call(name: str, args: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
@@ -479,6 +526,23 @@ def handle_tool_call(name: str, args: dict[str, Any], cfg: dict[str, Any]) -> di
             except subprocess.TimeoutExpired as e:
                 output = (e.stdout or b"").decode(errors="replace")
                 return _mcp_text(output or "(no packets captured)")
+
+        elif name == "vm_capture":
+            from pontoon.commands import resolve_capture
+
+            vm, err = _resolve_vm_arg(cfg, args["vm"])
+            if err:
+                return err
+            err = _check_allow_tools(cfg, vm, name)
+            if err:
+                return err
+            try:
+                path = resolve_capture(cfg, vm, args.get("network"))
+            except ValueError as e:
+                return _mcp_error(f"error: {e}")
+            if shutil.which("tcpdump") is None:
+                return _mcp_error(f"error: tcpdump not in PATH on the host; the capture is at {path}")
+            return _mcp_text(_read_capture(path, args.get("filter", ""), int(args.get("lines", CAPTURE_READ_LINES))))
 
         elif name == "vm_cp":
             vm, err = _resolve_vm_arg(cfg, args["vm"])

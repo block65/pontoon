@@ -127,7 +127,7 @@ Each service is a QEMU microVM. Fields:
 | `memory` | RAM allocation (`64m`, `128m`, `256m`, `1g`) |
 | `cpus` | vCPU count |
 | `layers` | List of layer names composing the VM rootfs |
-| `networks` | Network attachments with IP, gateway, masquerade |
+| `networks` | Network attachments with IP, gateway, masquerade, capture |
 | `kernel_args` | Extra kernel command line parameters |
 
 ### Networks
@@ -141,6 +141,21 @@ networks:
   wire:
     link: true
 ```
+
+### Packet capture
+
+Set `capture` on a VM's network attachment and QEMU writes every frame that NIC sends or receives to a pcap, on bridged and link networks alike. QEMU writes it as the user it runs as, so neither capturing nor reading needs root.
+
+```yaml
+services:
+  db:
+    networks:
+      app-db:
+        ipv4_address: 10.20.2.10
+        capture: true            # or {snaplen: 128} to keep only each frame's first 128 bytes
+```
+
+Capture is off by default. The pcap grows for as long as the VM runs, in the project's run directory under `/tmp`, which is often RAM; `snaplen` bounds the cost per frame. The file is `capture/<vm>-<network>.pcap` in the run directory, restarted empty when the VM restarts and removed by `pontoon down`, so copy it out first to keep it. `pontoon capture` reads it.
 
 ### Layers
 
@@ -234,7 +249,8 @@ Commands follow `docker compose` conventions where applicable. Global options: `
 |---|---|
 | `sudo pontoon network up` | Create host bridges and TAPs. |
 | `sudo pontoon network down` | Remove host bridges and TAPs. |
-| `pontoon network tcpdump NETWORK [FILTER...]` | Capture traffic on a network's bridge, by network name. |
+| `pontoon network tcpdump NETWORK [FILTER...]` | Capture traffic on a network's bridge, by network name (runs `sudo tcpdump`). |
+| `pontoon capture VM [-n NETWORK] [--path] [FILTER...]` | Decode the pcap QEMU writes for a VM's [captured](#packet-capture) network with `tcpdump -r`, or print its path for another reader. No root. `-n` is needed only when the VM captures more than one network. |
 
 ### MCP Server
 
@@ -261,6 +277,7 @@ MCP tools:
 | `vm_console_stream` | Read raw serial output for N seconds. |
 | `vm_restart` | Restart a single VM. |
 | `network_tcpdump` | Capture traffic on a host bridge. |
+| `vm_capture` | Read the last packets of a VM's [captured](#packet-capture) network, with an optional tcpdump filter. No root. |
 | `topology_get` | Return the full parsed topology as JSON. |
 | `range_up` / `range_down` / `range_status` | Lifecycle control. |
 

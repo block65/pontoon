@@ -35,6 +35,7 @@ def parse_compose(path: str) -> dict[str, Any]:
     }
 
     cfg["_links"] = _resolve_links(cfg)
+    _validate_captures(cfg)
     _validate_healthchecks(cfg)
     _validate_depends_on(cfg)
     cfg["_launch_order"] = _resolve_launch_order(cfg)
@@ -60,6 +61,29 @@ def _resolve_links(cfg: dict[str, Any]) -> dict[str, dict[str, str]]:
             raise SystemExit(1)
         links[net_name] = {"listener": users[0], "connector": users[1]}
     return links
+
+
+def _validate_captures(cfg: dict[str, Any]) -> None:
+    """Normalize each network attachment's `capture` to {"snaplen": int | None}, or drop it when off."""
+    for vm_name, svc in cfg["services"].items():
+        for net_name, net_cfg in (svc.get("networks") or {}).items():
+            if not net_cfg or "capture" not in net_cfg:
+                continue
+            capture = net_cfg["capture"]
+            where = f"{vm_name}: networks.{net_name}.capture"
+            if capture is False or capture is None:
+                del net_cfg["capture"]
+                continue
+            if capture is True:
+                capture = {}
+            if not isinstance(capture, dict) or set(capture) - {"snaplen"}:
+                print(f"error: {where} must be true, false or {{snaplen: BYTES}}", file=sys.stderr)
+                raise SystemExit(1)
+            snaplen = capture.get("snaplen")
+            if snaplen is not None and (isinstance(snaplen, bool) or not isinstance(snaplen, int) or snaplen < 1):
+                print(f"error: {where}.snaplen must be a positive number of bytes, got {snaplen!r}", file=sys.stderr)
+                raise SystemExit(1)
+            net_cfg["capture"] = {"snaplen": snaplen}
 
 
 def resolve_vm(cfg: dict[str, Any], name_or_ip: str) -> str | None:
