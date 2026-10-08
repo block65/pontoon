@@ -1,8 +1,24 @@
 packages:
   - postgresql16
-# PGDATA is on the guest's tmpfs root, so every byte of it is RAM: 1 MB WAL
-# segments instead of 16 MB, and a buffer pool that only duplicates those
-# files capped at 16 MB rather than growing to the 128 MB default.
+# The guest root is RAM, so every file in the image costs memory for as long as
+# the VM runs. These are backup, replication, upgrade and benchmark tools a
+# single test database never runs (~1.7 MB); psql, pg_dump, pg_restore, the
+# create*/drop* wrappers and the recovery tools stay.
+run:
+  - >-
+    cd /usr/libexec/postgresql16 &&
+    rm -f pgbench pg_upgrade pg_rewind pg_basebackup pg_receivewal pg_recvlogical
+    pg_verifybackup pg_waldump pg_amcheck pg_checksums pg_test_fsync pg_test_timing
+    pg_archivecleanup &&
+    find /usr/bin -type l ! -exec test -e {} \; -delete
+# PGDATA is on the guest's RAM root too, and postgres's shared memory is RAM
+# the guest cannot reclaim. The defaults (100 connections, a 16 MB buffer pool
+# that only duplicates files already in RAM) take 24 MB of shared memory, and
+# WAL may build up to max_wal_size, 64 MB, between checkpoints; these settings
+# take 8 MB and hold WAL to 4 MB of 1 MB segments.
+# Measured in a 128 MB VM with postgres idle after boot: 50 MB on top of the
+# image's files (30 MB of databases, 4 MB WAL, shared memory, the backends).
+runtime_memory: 50m
 start: |
   PGDATA=/var/lib/postgresql/16/data
   mkdir -p "$PGDATA" /run/postgresql
@@ -11,8 +27,15 @@ start: |
     su -s /bin/sh postgres -c "initdb --wal-segsize=1 -D $PGDATA"
     # initdb admits TCP from loopback only; other VMs log in with a password.
     echo "host all all 0.0.0.0/0 scram-sha-256" >> "$PGDATA/pg_hba.conf"
+    cat >> "$PGDATA/postgresql.conf" <<'EOF'
+  listen_addresses = '*'
+  max_connections = 20
+  shared_buffers = 4MB
+  min_wal_size = 2MB
+  max_wal_size = 4MB
+  EOF
   fi
-  su -s /bin/sh postgres -c "pg_ctl -D $PGDATA -o \"-c listen_addresses='*' -c shared_buffers=16MB\" -l /tmp/postgres.log start"
+  su -s /bin/sh postgres -c "pg_ctl -D $PGDATA -l /tmp/postgres.log start"
   sleep 2
   su -s /bin/sh postgres -c "psql -c \"CREATE USER app WITH PASSWORD 'supersecret';\" 2>/dev/null || true"
   su -s /bin/sh postgres -c "psql -c \"CREATE DATABASE production OWNER app;\" 2>/dev/null || true"
