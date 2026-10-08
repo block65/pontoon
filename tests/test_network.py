@@ -21,17 +21,6 @@ def _project() -> str:
 # these exact names, so they must not drift.
 
 
-def test_legacy_tap_names_are_unchanged():
-    assert tap_name(None, "attacker", 0) == "tap-attac52-e0"
-    assert tap_name(None, "gateway-perimeter", 1) == "tap-gatewba-e1"
-    assert tap_name(None, "gateway-office", 0) == "tap-gatew0f-e0"
-
-
-def test_legacy_bridge_names_are_unchanged():
-    assert bridge_name(None, "lan") == "br-lan"
-    assert bridge_name(None, "perimeter") == "br-perimeter"
-
-
 def test_mac_is_not_project_scoped_and_unchanged():
     # Projects never share a bridge, so MACs stay as they were for running ranges.
     assert mac_for_vm("attacker", 0) == "52:54:00:52:e5:01"
@@ -60,14 +49,6 @@ def test_scoped_names_differ_between_projects():
     for vm in VM_NAMES:
         assert tap_name(a, vm, 0) != tap_name(b, vm, 0)
     assert bridge_name(a, "lan") != bridge_name(b, "lan")
-
-
-def test_scoped_names_never_take_a_legacy_name():
-    project = _project()
-    for vm in VM_NAMES:
-        assert not tap_name(project, vm, 0).startswith("tap-")
-    for net in ["lan", "perimeter"]:
-        assert not bridge_name(project, net).startswith("br-")
 
 
 def test_scoped_names_deterministic():

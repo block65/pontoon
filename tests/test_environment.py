@@ -242,7 +242,8 @@ def test_config_shows_the_resolved_environment(tmp_path, host_env, capsys):
 def active_project(tmp_path, monkeypatch):
     run = str(tmp_path / "run")
     monkeypatch.setitem(qemu._active, "run_dir", run)
-    monkeypatch.setitem(qemu._active, "owner", str(tmp_path / "pontoon.yml"))
+    monkeypatch.setitem(qemu._active, "state_dir", run)
+    monkeypatch.setitem(qemu._active, "project", "test")
     os.makedirs(qemu.share_dir("vm"))
     return run
 
@@ -294,7 +295,7 @@ def test_guest_planted_directory_is_replaced(active_project):
 
 def test_values_stay_off_the_qemu_command_line(active_project):
     svc = {"environment": {"SECRET": "hunter2-on-argv"}, "networks": {}}
-    cfg = {"defaults": {"kernel": "/k"}, "networks": {}, "services": {"vm": svc}, "_base": "/tmp"}
+    cfg = {"defaults": {"kernel": "/k"}, "networks": {}, "services": {"vm": svc}, "_base": "/tmp", "_project": "test"}
     argv = build_qemu_cmd("vm", svc, cfg)
     assert not any("hunter2" in a for a in argv), argv
     # The share the init reads it from is the one QEMU exports to the guest.
@@ -306,4 +307,4 @@ def test_env_digest_changes_with_any_value_and_hides_it(active_project):
     assert a == env_digest({"environment": {"P": "one"}})
     assert a != env_digest({"environment": {"P": "two"}})
     assert env_digest({}) is None
-    assert stat.S_IMODE(os.stat(os.path.join(active_project, "env.key")).st_mode) == 0o600
+    assert "one" not in a

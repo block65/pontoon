@@ -19,23 +19,33 @@ from typing import Any
 from pontoon.color import bold, err, good, hi, warn
 from pontoon.compose import parse_memory, resolve_vm
 from pontoon.layers import build_layers, runtime_memory_mb
-from pontoon.network import cfg_bridge, cfg_tap, check_network, iface_exists, setup_network, teardown_network
-from pontoon.project import check_cids, other_projects
+from pontoon.network import cfg_bridge, check_network, iface_exists, setup_network, teardown_network
+from pontoon.paths import ensure_dir
+from pontoon.project import (
+    check_cids,
+    claim_project,
+    orphaned_vms,
+    other_projects,
+)
 from pontoon.qemu import (
-    LEGACY_DIR,
+    EXITED,
+    NOT_CREATED,
+    alloc_link_ports,
+    audit_log,
+    booted_stale,
     capture_file,
     captured_networks,
     console_sock,
-    env_digest,
-    launch_vm,
+    env_changed,
     launch_vms,
-    load_state,
     log_contains,
-    pid_alive,
+    qemu_log,
     read_log_tail,
     run_dir,
-    save_state,
+    running_vms,
+    state_dir,
     vm_log,
+    vm_status,
 )
 from pontoon.serial import BOOT_TOKEN, mcp_disconnect, mcp_disconnect_all, wait_healthy, wait_ready
 
@@ -302,97 +312,95 @@ def _resolve_vm_names(cfg: dict[str, Any], names: list[str] | None) -> list[str]
     return names
 
 
-def _initrd_mtime(cfg: dict[str, Any], vm: str) -> float | None:
-    initrd = Path(cfg["_base"]) / "vm" / "build" / f"initrd-{vm}.gz"
-    return initrd.stat().st_mtime if initrd.exists() else None
+def _check_links(cfg: dict[str, Any], vms: list[str]) -> dict[str, int]:
+    """Refuse to launch one end of a link network while its other end keeps running; returns the VMs left running.
 
-
-def _with_launches(
-    state: dict[str, Any], cfg: dict[str, Any], pids: dict[str, int], launched: list[str]
-) -> dict[str, Any]:
-    """The state after launching `launched`: the new pids, the initrd and environment each booted, every other key kept.
-
-    `up` compares a running VM's initrd against the one recorded here to find
-    VMs to recreate, so a launch that drops the record makes `up` recreate VMs
-    whose initrd never changed.
+    Each launch allocates fresh link ports, which the running end would never learn.
     """
-    mtimes = dict(state.get("build_mtimes", {}))
-    digests = dict(state.get("env_digests", {}))
-    for vm in launched:
-        for record, value in ((mtimes, _initrd_mtime(cfg, vm)), (digests, env_digest(cfg["services"][vm]))):
-            if value is None:
-                record.pop(vm, None)
-            else:
-                record[vm] = value
-    return {**state, "pids": pids, "build_mtimes": mtimes, "env_digests": digests}
+    running = running_vms([vm for vm in cfg["services"] if vm not in vms])
+    for net_name, link in cfg.get("_links", {}).items():
+        ends = {link["listener"], link["connector"]}
+        if ends & set(vms) and ends & running.keys():
+            both = " ".join(sorted(ends))
+            print(
+                f"error: link network {net_name!r} would be split — "
+                f"{', '.join(sorted(ends & running.keys()))} running, {', '.join(sorted(ends & set(vms)))} starting — "
+                f"run `pontoon restart {both}` to start both ends together",
+                file=sys.stderr,
+            )
+            raise SystemExit(1)
+    return running
+
+
+def _launch(cfg: dict[str, Any], vms: list[str], verb: str) -> None:
+    """Launch `vms` in depends_on tiers, each booted and healthy before the next starts.
+
+    Link networks get their ports once for the whole launch, so ends in
+    different tiers still meet.
+    """
+    if not vms:
+        return
+    running = _check_links(cfg, vms)
+    orphans = {vm: pid for vm, pid in orphaned_vms(cfg).items() if vm in vms}
+    if orphans:
+        for vm, pid in sorted(orphans.items()):
+            print(f"error: a QEMU for {vm} (pid={pid}) runs without its pidfile in {run_dir()}", file=sys.stderr)
+        print("  its runtime directory was removed under it; `pontoon down` stops it", file=sys.stderr)
+        raise SystemExit(1)
+    check_cids(cfg, vms, set(running.values()))
+
+    claim_project(cfg)
+    cfg["_link_ports"] = alloc_link_ports(cfg)
+    tiers = cfg.get("_launch_order", [list(cfg["services"].keys())])
+    for tier in tiers:
+        tier_vms = [vm for vm in tier if vm in vms]
+        if not tier_vms:
+            continue
+        print(bold(f"{verb}: launching tier ({', '.join(tier_vms)})..."), flush=True)
+        try:
+            launch_vms(cfg, tier_vms)
+            print(bold(f"{verb}: waiting for {len(tier_vms)} VMs to boot..."), flush=True)
+            wait_ready(tier_vms, timeout=120)
+            wait_healthy(cfg, tier_vms)
+        except RuntimeError as e:
+            print(f"error: {e}", file=sys.stderr)
+            raise SystemExit(1) from e
+
+
+def _stop(running: dict[str, int], verb: str) -> None:
+    for vm in running:
+        mcp_disconnect(vm)
+    if running:
+        print(f"{verb}: stopping {len(running)} VMs...", flush=True)
+        _kill_parallel(running)
 
 
 def cmd_restart(cfg: dict[str, Any], vm_names: list[str] | None = None) -> None:
     targets = _resolve_vm_names(cfg, vm_names)
-
-    state = load_state()
-    pids = state.get("pids", {})
-
-    # Stop
-    to_kill: dict[str, int] = {}
-    for vm in targets:
-        mcp_disconnect(vm)
-        pid = pids.get(vm)
-        if pid and pid_alive(pid):
-            to_kill[vm] = pid
-
-    if to_kill:
-        print(f"restart: stopping {len(to_kill)} VMs...", flush=True)
-        _kill_parallel(to_kill)
-
-    for vm in targets:
-        log = vm_log(vm)
-        if os.path.exists(log):
-            open(log, "w").close()
-
-    check_cids(cfg, targets, set(pids.values()))
-
-    # Launch
-    new_pids: dict[str, int] = {}
-    for vm in targets:
-        pid = launch_vm(vm, cfg["services"][vm], cfg)
-        new_pids[vm] = pid
-        pids[vm] = pid
-        print(f"  [{vm}] launched (pid={pid})", flush=True)
-    save_state(_with_launches(state, cfg, pids, list(new_pids)))
-
-    print(bold(f"restart: waiting for {len(new_pids)} VMs to boot..."), flush=True)
+    running = running_vms(targets)
+    _stop(running, "restart")
+    others = running_vms([vm for vm in cfg["services"] if vm not in targets])
+    check_cids(cfg, targets, set(others.values()))
+    claim_project(cfg)
+    cfg["_link_ports"] = alloc_link_ports(cfg)
     try:
-        wait_ready(list(new_pids.keys()), timeout=120, pids=new_pids)
+        launch_vms(cfg, targets)
+        print(bold(f"restart: waiting for {len(targets)} VMs to boot..."), flush=True)
+        wait_ready(targets, timeout=120)
     except RuntimeError as e:
         print(f"error: {e}", file=sys.stderr)
         raise SystemExit(1) from e
-
-    print(good(f"restart: {len(new_pids)} VMs ready"), flush=True)
+    print(good(f"restart: {len(targets)} VMs ready"), flush=True)
 
 
 def cmd_stop(cfg: dict[str, Any], vm_names: list[str] | None = None) -> None:
     targets = _resolve_vm_names(cfg, vm_names)
-
-    state = load_state()
-    pids = state.get("pids", {})
-
-    to_kill: dict[str, int] = {}
-    for vm in targets:
-        mcp_disconnect(vm)
-        pid = pids.get(vm)
-        if pid and pid_alive(pid):
-            to_kill[vm] = pid
-        pids.pop(vm, None)
-
-    if to_kill:
-        print(f"stop: stopping {len(to_kill)} VMs...", flush=True)
-        _kill_parallel(to_kill)
-    else:
+    running = running_vms(targets)
+    if not running:
         print("stop: no VMs to stop", flush=True)
-
-    save_state({**state, "pids": pids})
-    print(f"stop: {len(to_kill)} VMs stopped", flush=True)
+        return
+    _stop(running, "stop")
+    print(f"stop: {len(running)} VMs stopped", flush=True)
 
 
 def cmd_start(cfg: dict[str, Any], vm_names: list[str] | None = None) -> None:
@@ -400,40 +408,16 @@ def cmd_start(cfg: dict[str, Any], vm_names: list[str] | None = None) -> None:
 
     check_network(cfg)
 
-    state = load_state()
-    pids = state.get("pids", {})
-
-    to_start = [vm for vm in targets if not (pids.get(vm) and pid_alive(pids[vm]))]
-    already = len(targets) - len(to_start)
-
+    running = running_vms(targets)
+    to_start = [vm for vm in targets if vm not in running]
     if not to_start:
         print("start: all specified VMs already running", flush=True)
         return
+    if running:
+        print(f"start: {len(running)} already running, starting {len(to_start)}...", flush=True)
 
-    if already:
-        print(f"start: {already} already running, starting {len(to_start)}...", flush=True)
-
-    check_cids(cfg, to_start, set(pids.values()))
-
-    new_pids: dict[str, int] = {}
-    for vm in to_start:
-        log = vm_log(vm)
-        if os.path.exists(log):
-            open(log, "w").close()
-        pid = launch_vm(vm, cfg["services"][vm], cfg)
-        new_pids[vm] = pid
-        pids[vm] = pid
-        print(f"  [{vm}] launched (pid={pid})", flush=True)
-    save_state(_with_launches(state, cfg, pids, list(new_pids)))
-
-    print(bold(f"start: waiting for {len(new_pids)} VMs to boot..."), flush=True)
-    try:
-        wait_ready(list(new_pids.keys()), timeout=120, pids=new_pids)
-    except RuntimeError as e:
-        print(f"error: {e}", file=sys.stderr)
-        raise SystemExit(1) from e
-
-    print(good(f"start: {len(new_pids)} VMs ready"), flush=True)
+    _launch(cfg, to_start, "start")
+    print(good(f"start: {len(to_start)} VMs ready"), flush=True)
 
 
 def cmd_kill(cfg: dict[str, Any], vm_names: list[str] | None = None, sig: str = "KILL") -> None:
@@ -444,34 +428,23 @@ def cmd_kill(cfg: dict[str, Any], vm_names: list[str] | None = None, sig: str = 
         print(f"error: unknown signal {sig!r}", file=sys.stderr)
         raise SystemExit(1)
 
-    state = load_state()
-    pids = state.get("pids", {})
-
-    for vm in targets:
+    for vm, pid in running_vms(targets).items():
         mcp_disconnect(vm)
-        pid = pids.get(vm)
-        if pid and pid_alive(pid):
-            print(f"kill: {vm} (pid={pid}) SIG{sig.upper()}", flush=True)
-            try:
-                os.kill(pid, sig_num)
-            except (ProcessLookupError, OSError):
-                pass
-        pids.pop(vm, None)
-
-    save_state({**state, "pids": pids})
+        print(f"kill: {vm} (pid={pid}) SIG{sig.upper()}", flush=True)
+        try:
+            os.kill(pid, sig_num)
+        except (ProcessLookupError, OSError):
+            pass
 
 
 def cmd_top(cfg: dict[str, Any], vm_names: list[str] | None = None) -> None:
     from pontoon.serial import serial_send_recv
 
     targets = _resolve_vm_names(cfg, vm_names)
-
-    state = load_state()
-    pids = state.get("pids", {})
+    running = running_vms(targets)
 
     for vm in targets:
-        pid = pids.get(vm)
-        if not (pid and pid_alive(pid)):
+        if vm not in running:
             print(f"{bold(vm)}: not running\n", flush=True)
             continue
         print(bold(vm), flush=True)
@@ -487,13 +460,11 @@ def cmd_check(cfg: dict[str, Any], vm_names: list[str] | None = None) -> None:
     from pontoon.serial import serial_send_recv
 
     targets = _resolve_vm_names(cfg, vm_names)
-    state = load_state()
-    pids = state.get("pids", {})
+    running = running_vms(targets)
     ok_count = 0
 
     for vm in targets:
-        pid = pids.get(vm)
-        if not (pid and pid_alive(pid)):
+        if vm not in running:
             print(f"  {err(f'[{vm}]')} not running", flush=True)
             continue
         try:
@@ -529,17 +500,6 @@ def cmd_setup_net(cfg: dict[str, Any]) -> None:
 def cmd_teardown_net(cfg: dict[str, Any]) -> None:
     """Tear down host bridges and TAPs (requires root)."""
     teardown_network(cfg)
-    if cfg.get("_legacy"):
-        live = [vm for vm, pid in load_state().get("pids", {}).items() if pid_alive(pid)]
-        if live:
-            print(f"teardown-net: {len(live)} VMs still running in {LEGACY_DIR}; it is kept", flush=True)
-        else:
-            shutil.rmtree(LEGACY_DIR, ignore_errors=True)
-            print(
-                f"teardown-net: removed pre-scoping state {LEGACY_DIR}; "
-                "the next `network up` creates project-scoped names",
-                flush=True,
-            )
     print("teardown-net: done", flush=True)
 
 
@@ -567,61 +527,29 @@ def cmd_up(cfg: dict[str, Any]) -> None:
 
     check_network(cfg)
 
-    state = load_state()
-    alive = {vm: pid for vm, pid in state.get("pids", {}).items() if pid_alive(pid)}
+    running = running_vms(list(cfg["services"]))
 
-    # Distinguish truly running (booted) from zombie (QEMU alive, guest dead)
-    running: dict[str, int] = {}
-    zombie: dict[str, int] = {}
-    for vm, pid in alive.items():
-        if log_contains(vm_log(vm), BOOT_TOKEN.encode()):
-            running[vm] = pid
-        else:
-            zombie[vm] = pid
-
-    if zombie:
-        names = ", ".join(sorted(zombie))
-        print(f"up: killing {len(zombie)} zombie VMs (QEMU alive, guest dead): {names}", flush=True)
-        _kill_parallel(zombie)
-        for vm in zombie:
-            log_path = vm_log(vm)
-            if os.path.exists(log_path):
-                open(log_path, "w").close()
-
-    # Detect stale VMs whose initrd changed since launch
-    build_mtimes = state.get("build_mtimes", {})
-    stale: dict[str, int] = {}
-    for vm, pid in running.items():
-        initrd = base_dir / "vm" / "build" / f"initrd-{vm}.gz"
-        if not initrd.exists():
-            continue
-        current_mtime = initrd.stat().st_mtime
-        if build_mtimes.get(vm) != current_mtime:
-            stale[vm] = pid
-
+    stale = {vm: pid for vm, pid in running.items() if booted_stale(vm, cfg)}
     if stale:
         names = ", ".join(sorted(stale))
         print(f"up: recreating {len(stale)} VMs (initrd changed): {names}", flush=True)
         for vm in stale:
-            mcp_disconnect(vm)
             running.pop(vm)
-        _kill_parallel(stale)
-        for vm in stale:
-            log_path = vm_log(vm)
-            if os.path.exists(log_path):
-                open(log_path, "w").close()
+        _stop(stale, "up")
 
     # Unlike a rebuilt initrd, a changed environment does not recreate a
     # running VM: it may hold state nobody asked to lose. Say how to apply it.
-    env_digests = state.get("env_digests", {})
-    env_changed = sorted(
-        vm for vm in running if vm in cfg["services"] and env_digests.get(vm) != env_digest(cfg["services"][vm])
-    )
-    if env_changed:
-        names = " ".join(env_changed)
+    changed = sorted(vm for vm in running if env_changed(vm, cfg))
+    if changed:
+        names = " ".join(changed)
         print(
             warn(f"up: environment changed since launch for {names}; `pontoon restart {names}` applies it"), flush=True
         )
+
+    unbooted = sorted(vm for vm in running if not log_contains(vm_log(vm), BOOT_TOKEN.encode()))
+    if unbooted:
+        names = " ".join(unbooted)
+        print(warn(f"up: {names} running but never finished booting; `pontoon restart {names}` retries"), flush=True)
 
     to_start = [vm for vm in cfg["services"] if vm not in running]
 
@@ -629,162 +557,103 @@ def cmd_up(cfg: dict[str, Any]) -> None:
         print("up: all VMs up to date", flush=True)
         return
 
-    check_cids(cfg, to_start, set(alive.values()))
-
     if running:
-        # A link network with one end running and one end not cannot be fixed
-        # by starting the new VM — the port allocation is already gone.
-        for net_name, link in cfg.get("_links", {}).items():
-            listener, connector = link["listener"], link["connector"]
-            half_running = {listener, connector} & running.keys()
-            half_new = {listener, connector} & set(to_start)
-            if half_running and half_new:
-                print(
-                    f"error: link network {net_name!r} is split — "
-                    f"{', '.join(sorted(half_running))} running, "
-                    f"{', '.join(sorted(half_new))} not — "
-                    f"run pontoon down && pontoon up to restart both",
-                    file=sys.stderr,
-                )
-                raise SystemExit(1)
         print(f"up: {len(running)} already running, starting {len(to_start)} new...", flush=True)
     else:
+        # Nothing runs, so whatever the runtime directory holds is left over.
         _cleanup_stale_processes(cfg)
         shutil.rmtree(run_dir(), ignore_errors=True)
 
-    os.makedirs(run_dir(), exist_ok=True)
-
-    # Launch in tiers based on depends_on
-    tiers = cfg.get("_launch_order", [list(cfg["services"].keys())])
-    all_pids: dict[str, int] = {}
-    # What the VMs left running were launched with; a fresh start has none.
-    prior = state if running else {}
-    launched: list[str] = []
-
-    for tier in tiers:
-        tier_vms = [vm for vm in tier if vm in to_start]
-        if not tier_vms:
-            continue
-
-        print(bold(f"up: launching tier ({', '.join(tier_vms)})..."), flush=True)
-        tier_pids = launch_vms(cfg, only=set(tier_vms))
-        all_pids.update(tier_pids)
-
-        # Save state incrementally so partial progress is recoverable
-        running.update(tier_pids)
-        launched += tier_vms
-        save_state(_with_launches(prior, cfg, dict(running), launched))
-
-        print(bold(f"up: waiting for {len(tier_pids)} VMs to boot..."), flush=True)
-        try:
-            wait_ready(list(tier_pids.keys()), timeout=120, pids=tier_pids)
-        except RuntimeError as e:
-            print(f"error: {e}", file=sys.stderr)
-            raise SystemExit(1) from e
-
-        # Run healthchecks for VMs in this tier that have them
-        try:
-            wait_healthy(cfg, tier_vms)
-        except RuntimeError as e:
-            print(f"error: {e}", file=sys.stderr)
-            raise SystemExit(1) from e
-
+    _launch(cfg, to_start, "up")
     print(good("up: all VMs ready"), flush=True)
 
 
+def _process_running(pid: int) -> bool:
+    """Whether `pid` is a process that has not exited; a zombie awaiting its parent has."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as f:
+            stat = f.read()
+    except OSError:
+        return False
+    state = stat[stat.rfind(b")") + 2 : stat.rfind(b")") + 3]
+    return state not in (b"Z", b"X", b"")
+
+
 def _kill_parallel(pids: dict[str, int], timeout: float = 3.0) -> None:
-    """SIGTERM all PIDs, wait for them to die, SIGKILL stragglers."""
-    # Send SIGTERM to all at once
+    """SIGTERM all PIDs, wait for them to exit, SIGKILL stragglers."""
     for pid in pids.values():
         try:
             os.kill(pid, signal.SIGTERM)
         except (ProcessLookupError, OSError):
             pass
 
-    # Wait for all to exit
-    deadline = time.time() + timeout
+    deadline = time.monotonic() + timeout
     alive = dict(pids)
-    while alive and time.time() < deadline:
-        for vm, pid in list(alive.items()):
-            try:
-                os.kill(pid, 0)
-            except (ProcessLookupError, OSError):
-                del alive[vm]
+    while alive and time.monotonic() < deadline:
+        alive = {vm: pid for vm, pid in alive.items() if _process_running(pid)}
         if alive:
             time.sleep(0.1)
 
-    # SIGKILL any that didn't exit
     for pid in alive.values():
         try:
             os.kill(pid, signal.SIGKILL)
         except (ProcessLookupError, OSError):
             pass
+    deadline = time.monotonic() + timeout
+    while alive and time.monotonic() < deadline:
+        alive = {vm: pid for vm, pid in alive.items() if _process_running(pid)}
+        if alive:
+            time.sleep(0.05)
 
 
-def cmd_down(cfg: dict[str, Any]) -> None:
+def cmd_down(cfg: dict[str, Any], purge: bool = False) -> None:
     mcp_disconnect_all()
 
-    state = load_state()
-    pids = {vm: pid for vm, pid in state.get("pids", {}).items()}
-
-    if pids:
-        print(f"down: stopping {len(pids)} VMs...", flush=True)
-        _kill_parallel(pids)
-
-    # Safety net: kill stray QEMU processes that use our TAP names.  The
-    # trailing comma anchors the match so tap ...e1 does not also hit ...e10.
-    link_nets = cfg.get("_links", {})
-    for vm_name, svc in cfg["services"].items():
-        for i, net_name in enumerate(svc.get("networks") or {}):
-            if net_name not in link_nets:
-                subprocess.run(["pkill", "-f", f"ifname={cfg_tap(cfg, vm_name, i)},"], capture_output=True)
+    to_kill = {
+        **{f"orphan {vm}": pid for vm, pid in orphaned_vms(cfg).items()},
+        **running_vms(list(cfg["services"])),
+    }
+    if to_kill:
+        print(f"down: stopping {len(to_kill)} VMs...", flush=True)
+        _kill_parallel(to_kill)
 
     shutil.rmtree(run_dir(), ignore_errors=True)
-    if cfg.get("_legacy"):
-        # Keep the ownership stamp: the bridges and TAPs still carry
-        # pre-scoping names, so this project stays on that layout until
-        # `network down` removes them.
-        save_state({"pids": {}})
 
     print("down: all VMs stopped", flush=True)
+    if purge:
+        shutil.rmtree(state_dir(), ignore_errors=True)
+        print(f"down: removed logs and captures in {state_dir()}", flush=True)
+    elif os.path.isdir(state_dir()):
+        print(f"down: logs and captures kept in {state_dir()} (`pontoon down --purge` removes them)", flush=True)
 
 
-def _find_orphaned_qemu(cfg: dict[str, Any], known_pids: set[int]) -> dict[str, int]:
-    """Find QEMU processes for our VMs that aren't in the state file."""
-    orphans: dict[str, int] = {}
-    try:
-        out = subprocess.check_output(["pgrep", "-a", "-x", "qemu-system-x86_64"], text=True, stderr=subprocess.DEVNULL)
-    except subprocess.CalledProcessError:
-        return orphans
-    for line in out.splitlines():
-        parts = line.split(None, 1)
-        if len(parts) < 2:
+def _exit_reason(vm: str, lines: int = 3) -> list[str]:
+    """The last lines QEMU, or failing that the guest console, wrote before the VM exited."""
+    for path in (qemu_log(vm), vm_log(vm)):
+        try:
+            tail = read_log_tail(path, lines).strip()
+        except OSError:
             continue
-        pid, cmdline = int(parts[0]), parts[1]
-        if pid in known_pids:
-            continue
-        for vm_name in cfg["services"]:
-            if f"path={console_sock(vm_name)}," in cmdline:
-                orphans[vm_name] = pid
-                break
-    return orphans
+        if tail:
+            return [f"{os.path.basename(path)}: {line}" for line in tail.splitlines()]
+    return []
 
 
 def cmd_status(cfg: dict[str, Any]) -> None:
-    state = load_state()
-    pids = state.get("pids", {})
+    vms = list(cfg["services"])
+    statuses = {vm: vm_status(vm) for vm in vms}
+    running = running_vms(vms)
+    orphans = orphaned_vms(cfg)
 
     link_nets = set(cfg.get("_links", {}).keys())
-    layout = "pre-scoping layout" if cfg.get("_legacy") else run_dir()
     others = other_projects(cfg)
-    if not pids and not any(iface_exists(cfg_bridge(cfg, n)) for n in cfg["networks"] if n not in link_nets):
+    created = any(status != NOT_CREATED for status in statuses.values()) or orphans
+    if not created and not any(iface_exists(cfg_bridge(cfg, n)) for n in cfg["networks"] if n not in link_nets):
         print(f"status: project {cfg['_project']} is down", flush=True)
         _print_other_projects(others)
         return
 
-    orphans = _find_orphaned_qemu(cfg, set(pids.values()))
-
-    print(f"status: project {cfg['_project']} ({layout})\n", flush=True)
+    print(f"status: project {cfg['_project']} ({run_dir()})\n", flush=True)
     print("  networks:", flush=True)
     for net_name in cfg["networks"]:
         if net_name in link_nets:
@@ -798,27 +667,27 @@ def cmd_status(cfg: dict[str, Any]) -> None:
         )
 
     print("\n  vms:", flush=True)
-    for vm_name in cfg["services"]:
-        pid = pids.get(vm_name)
-        if pid and pid_alive(pid):
-            if log_contains(vm_log(vm_name), BOOT_TOKEN.encode()):
-                sock = console_sock(vm_name)
-                sock_ok = os.path.exists(sock)
-                print(
-                    f"    {good(f'[{vm_name}]')} running pid={pid} console={'ok' if sock_ok else 'missing'}", flush=True
-                )
-            else:
-                print(f"    {warn(f'[{vm_name}]')} zombie pid={pid} (QEMU alive, guest dead)", flush=True)
+    for vm_name in vms:
+        label = f"[{vm_name}]"
+        if vm_name in running:
+            pid = running[vm_name]
+            sock_ok = os.path.exists(console_sock(vm_name))
+            line = f"    {good(label)} running pid={pid} console={'ok' if sock_ok else 'missing'}"
+            if not log_contains(vm_log(vm_name), BOOT_TOKEN.encode()):
+                line += " (not booted: no boot token on its console yet)"
+            print(line, flush=True)
         elif vm_name in orphans:
-            opid = orphans[vm_name]
             print(
-                f"    {warn(f'[{vm_name}]')} orphaned pid={opid} (not in state — run pontoon restart {vm_name})",
+                f"    {warn(label)} orphaned pid={orphans[vm_name]} "
+                f"(no pidfile in {run_dir()}; `pontoon down` stops it)",
                 flush=True,
             )
-        elif pid:
-            print(f"    {err(f'[{vm_name}]')} dead pid={pid} gone", flush=True)
+        elif statuses[vm_name] == EXITED:
+            print(f"    {err(label)} exited", flush=True)
+            for line in _exit_reason(vm_name):
+                print(f"        {line}", flush=True)
         else:
-            print(f"    {err(f'[{vm_name}]')} not running", flush=True)
+            print(f"    {err(label)} not created", flush=True)
 
     _print_other_projects(others)
 
@@ -840,7 +709,7 @@ def cmd_logs(cfg: dict[str, Any], vm_name: str | None = None, lines: int = 50) -
         print(read_log_tail(log_path, lines), end="")
     else:
         targets = {vm: vm_log(vm) for vm in cfg["services"]}
-        audit = os.path.join(run_dir(), "mcp-audit.log")
+        audit = audit_log()
         if os.path.exists(audit):
             targets["mcp"] = audit
 
@@ -1011,10 +880,10 @@ def cmd_watch(cfg: dict[str, Any]) -> None:
             ]
         )
 
-    audit_log = os.path.join(run_dir(), "mcp-audit.log")
-    os.makedirs(run_dir(), exist_ok=True)
-    if not os.path.exists(audit_log):
-        with open(audit_log, "w") as f:
+    audit = audit_log()
+    ensure_dir(state_dir())
+    if not os.path.exists(audit):
+        with open(audit, "w") as f:
             f.write("--- MCP Audit Log ---\n")
     subprocess.run(
         [
@@ -1025,7 +894,7 @@ def cmd_watch(cfg: dict[str, Any]) -> None:
             "-v",
             "tail",
             "-f",
-            audit_log,
+            audit,
         ]
     )
 

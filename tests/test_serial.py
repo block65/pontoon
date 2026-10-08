@@ -217,6 +217,7 @@ def _busy_console(tmp_path, monkeypatch, vm_name):
     monkeypatch.setattr(serial, "MCP_CONNECT_TIMEOUT_S", 0.5)
     # The MCP audit log is written into the active project's runtime dir.
     monkeypatch.setitem(qemu._active, "run_dir", str(tmp_path))
+    monkeypatch.setitem(qemu._active, "state_dir", str(tmp_path))
     monkeypatch.setattr(serial, "_mcp_sockets", {})
     monkeypatch.setattr(serial, "_mcp_locks", {})
     return server, squatter
@@ -342,6 +343,7 @@ def pty_guest(monkeypatch):
         sock_path = os.path.join(tmp, "guest-mcp.sock")
         monkeypatch.setattr(serial, "mcp_sock", lambda name: sock_path)
         monkeypatch.setitem(qemu._active, "run_dir", tmp)
+        monkeypatch.setitem(qemu._active, "state_dir", tmp)
         monkeypatch.setattr(serial, "_mcp_sockets", {})
         monkeypatch.setattr(serial, "_mcp_locks", {})
         guest = _PtyGuest(sock_path, tmp)
@@ -606,6 +608,7 @@ _EXEC_CAP = serial.EXEC_OUTPUT_HEAD_BYTES + serial.EXEC_OUTPUT_TAIL_BYTES
 
 def test_exec_memory_stays_bounded_while_guest_streams_until_timeout(monkeypatch):
     monkeypatch.setitem(qemu._active, "run_dir", tempfile.gettempdir())
+    monkeypatch.setitem(qemu._active, "state_dir", tempfile.gettempdir())
     monkeypatch.setattr(serial, "CONSOLE_PROBE_TIMEOUT_S", 0.3)
     payload = _random_text(64 * 1024)
     sent = [0]
@@ -635,6 +638,7 @@ def test_exec_memory_stays_bounded_while_guest_streams_until_timeout(monkeypatch
 
 def test_exec_finds_split_sentinel_after_output_past_the_cap(monkeypatch):
     monkeypatch.setitem(qemu._active, "run_dir", tempfile.gettempdir())
+    monkeypatch.setitem(qemu._active, "state_dir", tempfile.gettempdir())
     total = 20 * _EXEC_CAP + int.from_bytes(os.urandom(2), "big")
     body = b"<" + _random_text(total - 2) + b">"
     cut = 1 + int.from_bytes(os.urandom(1), "big") % 20
@@ -665,6 +669,7 @@ def test_exec_finds_split_sentinel_after_output_past_the_cap(monkeypatch):
 
 def test_exec_output_under_the_cap_is_returned_whole(monkeypatch):
     monkeypatch.setitem(qemu._active, "run_dir", tempfile.gettempdir())
+    monkeypatch.setitem(qemu._active, "state_dir", tempfile.gettempdir())
     body = b"<" + _random_text(_EXEC_CAP - 2) + b">"
     console: _ScriptedConsole
 
@@ -689,6 +694,7 @@ def test_sentinel_status_split_across_reads():
 def _wait_ready_on(monkeypatch, log, between_polls=None) -> None:
     """Run wait_ready for one VM whose log is `log`, calling `between_polls` instead of sleeping."""
     monkeypatch.setattr(serial, "vm_log", lambda name: str(log))
+    monkeypatch.setattr(serial, "vm_pid", lambda name: 4242)
     polls = iter(between_polls or [])
 
     def sleep(_seconds):

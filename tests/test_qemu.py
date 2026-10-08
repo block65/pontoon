@@ -13,7 +13,8 @@ from pontoon.qemu import build_kernel_cmdline, build_qemu_cmd, cid_for_vm, read_
 def active_project(tmp_path, monkeypatch):
     run = str(tmp_path / "run")
     monkeypatch.setitem(qemu._active, "run_dir", run)
-    monkeypatch.setitem(qemu._active, "owner", str(tmp_path / "pontoon.yml"))
+    monkeypatch.setitem(qemu._active, "state_dir", run)
+    monkeypatch.setitem(qemu._active, "project", "test")
     return run
 
 
@@ -23,6 +24,7 @@ def _make_cfg(services: dict, networks: dict | None = None) -> dict:
         "networks": networks or {"net": {"subnet": "10.0.0.0/24"}},
         "services": services,
         "_base": "/tmp",
+        "_project": "test",
     }
 
 
@@ -47,19 +49,17 @@ def test_run_dir_required():
 
 def test_qemu_cmd_paths_and_taps_are_project_scoped(active_project):
     cfg = _make_cfg({"vm": {"networks": {"net": {"ipv4_address": "10.0.0.10"}}}})
-    cfg["_scope"] = "alpha"
-    cmd = " ".join(build_qemu_cmd("vm", cfg["services"]["vm"], cfg))
-    assert f"path={active_project}/vm-console.sock," in cmd
-    assert f"path={active_project}/vm-mcp.sock," in cmd
-    assert f"path={active_project}/share/vm," in cmd
+    cfg["_project"] = "alpha"
+    argv = build_qemu_cmd("vm", cfg["services"]["vm"], cfg)
+    cmd = " ".join(argv)
+    assert f"path={active_project}/vm/console.sock," in cmd
+    assert f"path={active_project}/vm/mcp.sock," in cmd
+    assert f"path={active_project}/vm/share," in cmd
+    assert f"logfile={active_project}/vm/console.log" in cmd
+    assert argv[argv.index("-pidfile") + 1] == f"{active_project}/vm/pid"
+    assert qemu.qemu_name_of(argv) == "pontoon.test.vm"
     assert f"ifname={tap_name('alpha', 'vm', 0)}," in cmd
-    assert "/tmp/pontoon/" not in cmd
-
-
-def test_qemu_cmd_without_scope_uses_legacy_tap():
-    cfg = _make_cfg({"vm": {"networks": {"net": {"ipv4_address": "10.0.0.10"}}}})
-    cmd = " ".join(build_qemu_cmd("vm", cfg["services"]["vm"], cfg))
-    assert f"ifname={tap_name(None, 'vm', 0)}," in cmd
+    assert "/tmp/pontoon" not in cmd
 
 
 def test_cid_deterministic():

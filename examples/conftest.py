@@ -35,7 +35,7 @@ from pontoon.cli import EXEC_FAILED_STATUS
 from pontoon.compose import parse_compose
 from pontoon.network import cfg_bridge, cfg_tap, foreign_ifaces, iface_exists
 from pontoon.project import ENV_CID_BASE, ENV_PROJECT_NAME, apply_project, normalize_name, resolve_cid_base
-from pontoon.qemu import load_state, pid_alive
+from pontoon.qemu import pid_file, qemu_log, vm_log, vm_pid
 
 EXAMPLES_DIR = Path(__file__).parent
 
@@ -112,9 +112,16 @@ class Range:
         return re.findall(r"\binet (\S+)", out)
 
     def pid(self, vm: str) -> int:
-        pid = load_state().get("pids", {}).get(vm)
-        assert pid and pid_alive(pid), f"{vm} has no live QEMU pid in {self.cfg['_run_dir']}/state.json"
+        pid = vm_pid(vm)
+        assert pid, f"{vm} has no QEMU holding the lock on {pid_file(vm)}"
         return pid
+
+    def vm_ps_status(self, vm: str) -> str:
+        """The first word `pontoon ps` reports for `vm`."""
+        out = self.pontoon("ps").stdout
+        match = re.search(rf"\[{re.escape(vm)}\]\S* (\w+)", out)
+        assert match, f"`pontoon ps` does not list {vm}:\n{out}"
+        return match.group(1)
 
     def wait_healthy(self, vm: str) -> float:
         """Run the VM's configured healthcheck until it passes, within the budget the config implies.
@@ -196,10 +203,9 @@ class Range:
         shutil.rmtree(dest, ignore_errors=True)
         dest.mkdir(parents=True)
         for vm in self.cfg["services"]:
-            for suffix in (".log", ".log.qemu"):
-                src = Path(self.cfg["_run_dir"]) / f"{vm}{suffix}"
+            for src in (Path(vm_log(vm)), Path(qemu_log(vm))):
                 if src.exists():
-                    shutil.copy2(src, dest / src.name)
+                    shutil.copy2(src, dest / f"{vm}-{src.name}")
         return dest
 
 

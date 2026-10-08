@@ -13,9 +13,6 @@ vm/build/
 profiles/*/vm/build/
 examples/*/vm/build/
 
-# Runtime state
-/tmp/pontoon/
-
 # Local-only notes / scratch
 .local/
 

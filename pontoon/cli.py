@@ -51,12 +51,17 @@ def main() -> None:
     p_bk = sub.add_parser("build-kernel", help="Build Linux kernel image (one-time, cached)")
     p_bk.add_argument("--no-cache", action="store_true", help="Rebuild even if cached")
     sub.add_parser("up", help="Start all VMs (recreates VMs with changed initrds)")
-    sub.add_parser("down", help="Stop all VMs and clean up state")
+    p_down = sub.add_parser("down", help="Stop all VMs and remove their runtime files (logs and captures are kept)")
+    p_down.add_argument(
+        "--purge",
+        action="store_true",
+        help="Also remove the project's console logs, QEMU logs, captures and MCP audit log",
+    )
 
     p_restart = sub.add_parser("restart", help="Restart VMs (all if none specified)")
     p_restart.add_argument("vm", nargs="*", default=None, help="VMs to restart (default: all)")
 
-    p_stop = sub.add_parser("stop", help="Stop VMs without removing state")
+    p_stop = sub.add_parser("stop", help="Stop VMs, keeping their runtime directories (ps shows them exited)")
     p_stop.add_argument("vm", nargs="*", default=None, help="VMs to stop (default: all)")
 
     p_start = sub.add_parser("start", help="Start previously stopped VMs")
@@ -122,6 +127,22 @@ def main() -> None:
     compose_path = args.compose if args.compose else _find_compose()
 
     # Lazy imports to keep startup fast
+    from pontoon.compose import parse_compose
+    from pontoon.paths import PathError
+    from pontoon.project import apply_project, check_claim, needs_claim
+
+    cfg = parse_compose(compose_path)
+    apply_project(cfg, args.project_name)
+    try:
+        if needs_claim(args.cmd):
+            check_claim(cfg)
+        _dispatch(args, cfg, compose_path)
+    except PathError as e:
+        print(f"error: {e}", file=sys.stderr)
+        raise SystemExit(1) from e
+
+
+def _dispatch(args: argparse.Namespace, cfg: dict, compose_path: str) -> None:
     from pontoon.commands import (
         cmd_build,
         cmd_build_kernel,
@@ -144,15 +165,8 @@ def main() -> None:
         cmd_up,
         cmd_watch,
     )
-    from pontoon.compose import parse_compose
     from pontoon.mcp import serve_mcp
-    from pontoon.project import apply_project, check_claim, needs_claim
     from pontoon.serial import EXEC_TIMEOUT_S, serial_exec
-
-    cfg = parse_compose(compose_path)
-    apply_project(cfg, args.project_name)
-    if needs_claim(args.cmd):
-        check_claim(cfg)
 
     if args.cmd == "doctor":
         cmd_doctor(cfg)
@@ -170,7 +184,7 @@ def main() -> None:
     elif args.cmd == "up":
         cmd_up(cfg)
     elif args.cmd == "down":
-        cmd_down(cfg)
+        cmd_down(cfg, purge=args.purge)
     elif args.cmd == "restart":
         cmd_restart(cfg, args.vm or None)
     elif args.cmd == "stop":

@@ -1,4 +1,4 @@
-"""Project scoping: project names, per-project runtime state, and the pre-scoping layout.
+"""Project scoping: project names, per-project runtime directories, and vsock CIDs.
 
 Mirrors docker compose: every host resource a project creates is namespaced
 by its project name, so projects run side by side and `down` in one never
@@ -14,20 +14,25 @@ from pathlib import Path
 from typing import Any
 
 from pontoon.network import cfg_bridge, cfg_tap
+from pontoon.paths import PathError, ensure_dir, give_to_owner, owner_uid, runtime_root, state_root
 from pontoon.qemu import (
-    LEGACY_DIR,
-    RUN_ROOT,
     VSOCK_CID_BASE,
     cid_for_vm,
     console_sock,
     guest_cid,
+    lock_holder,
     mcp_sock,
-    pid_alive,
+    named_qemus,
     proc_cmdline,
+    qemu_name,
+    qemu_name_of,
     qemu_processes,
-    read_state,
+    running_vms,
     set_active_project,
 )
+
+# Names the compose file that owns a project's runtime directory.
+OWNER_LINK = "compose"
 
 ENV_PROJECT_NAME = "PONTOON_PROJECT_NAME"
 ENV_CID_BASE = "PONTOON_CID_BASE"
@@ -82,55 +87,6 @@ def resolve_cid_base(env_value: str | None, vsock_cfg: Any) -> int:
     return base
 
 
-def _initrd_candidates(cfg: dict[str, Any], vm_name: str) -> set[Path]:
-    """Every initrd path build_qemu_cmd could have passed this VM."""
-    svc = cfg["services"][vm_name]
-    candidates = {Path(cfg["_path"]).parent / "vm" / "build" / f"initrd-{vm_name}.gz"}
-    fallback = svc.get("initrd") or cfg.get("defaults", {}).get("initrd")
-    if fallback:
-        candidates.add(Path(fallback))
-    return {p.resolve() for p in candidates}
-
-
-def _qemu_initrd(pid: int) -> Path | None:
-    argv = proc_cmdline(pid)
-    if "-initrd" not in argv or argv.index("-initrd") + 1 >= len(argv):
-        return None
-    path = Path(argv[argv.index("-initrd") + 1])
-    if not path.is_absolute():
-        try:
-            path = Path(os.readlink(f"/proc/{pid}/cwd")) / path
-        except OSError:
-            return None
-    return path.resolve()
-
-
-def legacy_owns(cfg: dict[str, Any], state: dict[str, Any]) -> bool:
-    """Whether the pre-scoping state in LEGACY_DIR belongs to this compose file.
-
-    A legacy state stamped by this pontoon names its owner.  One written by an
-    older pontoon has only pids, so ownership is proven from the processes
-    themselves: every live VM must be a service here and its QEMU must have
-    booted the initrd this topology resolves for it.  Anything short of that
-    is treated as another project's and left alone.
-    """
-    if not state:
-        return False
-    owner = state.get("owner")
-    if owner:
-        return owner == cfg["_path"]
-    live = {vm: pid for vm, pid in state.get("pids", {}).items() if pid_alive(pid)}
-    if not live:
-        return False
-    for vm, pid in live.items():
-        if vm not in cfg["services"]:
-            return False
-        initrd = _qemu_initrd(pid)
-        if initrd is None or initrd not in _initrd_candidates(cfg, vm):
-            return False
-    return True
-
-
 def _check_names(cfg: dict[str, Any]) -> None:
     """Hashed interface names can collide within a project; so can over-long socket paths."""
     seen: dict[str, str] = {}
@@ -144,9 +100,12 @@ def _check_names(cfg: dict[str, Any]) -> None:
             if tap in seen:
                 problems.append(f"TAP name {tap} is shared by {seen[tap]} and {label}")
             seen[tap] = label
-        for sock in (console_sock(vm_name), mcp_sock(vm_name)):
-            if len(sock.encode()) > _UNIX_PATH_MAX:
-                problems.append(f"socket path {sock} exceeds {_UNIX_PATH_MAX} bytes — use a shorter project name")
+        if cfg["_run_dir"] is not None:
+            for sock in (console_sock(vm_name), mcp_sock(vm_name)):
+                if len(sock.encode()) > _UNIX_PATH_MAX:
+                    problems.append(
+                        f"socket path {sock} exceeds {_UNIX_PATH_MAX} bytes — use a shorter project or VM name"
+                    )
     for net_name in cfg["networks"]:
         if net_name in cfg.get("_links", {}):
             continue
@@ -161,16 +120,23 @@ def _check_names(cfg: dict[str, Any]) -> None:
 
 
 def apply_project(cfg: dict[str, Any], cli_name: str | None = None) -> None:
-    """Resolve the project for cfg, record it in cfg, and make it this process's active project."""
+    """Resolve the project for cfg, record it in cfg, and make it this process's active project.
+
+    When no runtime or state directory can be found, commands that need none
+    (config, build) still run; the rest fail on first use with the reason.
+    """
     name = resolve_project_name(cli_name, os.environ.get(ENV_PROJECT_NAME), cfg.get("_name_key"), cfg["_path"])
-    legacy = legacy_owns(cfg, read_state(f"{LEGACY_DIR}/state.json"))
     cfg["name"] = name
     cfg["_project"] = name
-    cfg["_legacy"] = legacy
-    cfg["_scope"] = None if legacy else name
-    cfg["_run_dir"] = LEGACY_DIR if legacy else f"{RUN_ROOT}/{name}"
     cfg["_cid_base"] = resolve_cid_base(os.environ.get(ENV_CID_BASE), cfg.get("vsock"))
-    set_active_project(cfg["_run_dir"], cfg["_path"])
+    error: PathError | None = None
+    try:
+        cfg["_run_dir"] = f"{runtime_root()}/{name}"
+        cfg["_state_dir"] = f"{state_root()}/{name}"
+    except PathError as e:
+        cfg["_run_dir"] = cfg["_state_dir"] = None
+        error = e
+    set_active_project(name, cfg["_run_dir"], cfg["_state_dir"], error)
     _check_names(cfg)
 
 
@@ -178,42 +144,90 @@ def needs_claim(command: str) -> bool:
     return command not in _UNCLAIMED_COMMANDS
 
 
+def project_owner(run_dir: str) -> str | None:
+    """The compose file a project runtime directory belongs to."""
+    try:
+        return os.readlink(f"{run_dir}/{OWNER_LINK}")
+    except OSError:
+        return None
+
+
+def project_running(project: str, run_dir: str) -> dict[str, int]:
+    """vm → pid for each VM directory under `run_dir` whose QEMU runs as `project`'s VM of that name."""
+    try:
+        entries = sorted(os.listdir(run_dir))
+    except OSError:
+        return {}
+    found: dict[str, int] = {}
+    for vm in entries:
+        pid = lock_holder(f"{run_dir}/{vm}/pid")
+        if pid is not None and qemu_name_of(proc_cmdline(pid)) == qemu_name(project, vm):
+            found[vm] = pid
+    return found
+
+
+def claim_project(cfg: dict[str, Any]) -> None:
+    """Create the project's runtime directory and name this compose file as its owner."""
+    ensure_dir(cfg["_run_dir"])
+    link = f"{cfg['_run_dir']}/{OWNER_LINK}"
+    if project_owner(cfg["_run_dir"]) == cfg["_path"]:
+        return
+    tmp = f"{link}.{os.getpid()}"
+    os.symlink(cfg["_path"], tmp)
+    give_to_owner(tmp)
+    os.replace(tmp, link)
+
+
 def check_claim(cfg: dict[str, Any]) -> None:
-    """Refuse to act on runtime state that another compose file's live VMs hold under the same project name.
+    """Refuse to act on a project whose running VMs another compose file owns under the same name.
 
     Compose treats equal names as one project; for VMs that would let `down`
     in one directory stop another directory's range.
     """
-    state = read_state(f"{cfg['_run_dir']}/state.json")
-    owner = state.get("owner")
+    run_dir = cfg["_run_dir"]
+    if run_dir is None:
+        return
+    owner = project_owner(run_dir)
     if not owner or owner == cfg["_path"]:
         return
-    live = [vm for vm, pid in state.get("pids", {}).items() if pid_alive(pid)]
+    live = len(project_running(cfg["_project"], run_dir))
     if live:
         print(
-            f"error: project {cfg['_project']!r} is in use by {owner} ({len(live)} VMs running) — "
-            f"pass -p with another name",
+            f"error: project {cfg['_project']!r} is in use by {owner} ({live} VMs running) — pass -p with another name",
             file=sys.stderr,
         )
         raise SystemExit(1)
 
 
+def orphaned_vms(cfg: dict[str, Any]) -> dict[str, int]:
+    """vm → pid for this project's QEMUs that hold no pidfile lock in its runtime directory.
+
+    These outlived their runtime directory: a session ending removes
+    /run/user/<uid> while its QEMUs keep running.
+    """
+    own = set(running_vms(list(cfg["services"])).values()) if cfg["_run_dir"] else set()
+    return {
+        vm: pid
+        for pid, vm in named_qemus(cfg["_project"], owner_uid()).items()
+        if pid not in own and vm in cfg["services"]
+    }
+
+
 def other_projects(cfg: dict[str, Any]) -> list[tuple[str, str, int]]:
-    """(project, owner, live VM count) for every other project with live VMs on this host."""
+    """(project, owner, running VM count) for every other project of this user with running VMs, from the runtime root."""
     found: list[tuple[str, str, int]] = []
-    candidates: list[tuple[str, str]] = []
     try:
-        candidates = [(entry, f"{RUN_ROOT}/{entry}") for entry in sorted(os.listdir(RUN_ROOT))]
-    except OSError:
-        pass
-    candidates.append(("(pre-scoping layout)", LEGACY_DIR))
-    for label, directory in candidates:
+        root = runtime_root()
+        entries = sorted(os.listdir(root))
+    except (PathError, OSError):
+        root, entries = "", []
+    for entry in entries:
+        directory = f"{root}/{entry}"
         if directory == cfg["_run_dir"]:
             continue
-        state = read_state(f"{directory}/state.json")
-        live = sum(1 for pid in state.get("pids", {}).values() if pid_alive(pid))
+        live = len(project_running(entry, directory))
         if live:
-            found.append((label, state.get("owner") or directory, live))
+            found.append((entry, project_owner(directory) or directory, live))
     return found
 
 

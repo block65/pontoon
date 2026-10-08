@@ -1,7 +1,8 @@
-"""Tests for how `pontoon up` and `pontoon status` decide a running VM has booted."""
+"""Tests for how lifecycle commands act on what they find running."""
 
 import os
 import tracemalloc
+from pathlib import Path
 
 import pytest
 
@@ -23,19 +24,19 @@ def _write_log(path, before: int, after: int, token: bool = True) -> None:
 
 
 class _Stop(Exception):
-    """Raised where `up` would act on its verdict: kill, clean up or launch."""
+    """Raised where a command would act on its verdict: stop or launch VMs."""
 
 
 @pytest.fixture
 def one_live_vm(tmp_path, monkeypatch):
-    """One VM whose QEMU process is alive; returns the config, its log path and the VMs `up` tried to kill."""
+    """One VM whose QEMU is running; returns the config, its console log path and the VMs a command tried to stop."""
     log = tmp_path / "vm.log"
     kernel = tmp_path / "vmlinuz"
     kernel.write_bytes(b"")
-    killed: list[str] = []
+    stopped: list[str] = []
 
-    def kill(vms):
-        killed.extend(vms)
+    def stop(running, verb):
+        stopped.extend(running)
         raise _Stop
 
     def refuse(*args, **kwargs):
@@ -43,22 +44,17 @@ def one_live_vm(tmp_path, monkeypatch):
 
     monkeypatch.setattr(commands, "vm_log", lambda name: str(log))
     monkeypatch.setattr(commands, "console_sock", lambda name: str(tmp_path / "console.sock"))
-    monkeypatch.setattr(commands, "load_state", lambda: {"pids": {"vm": 4242}})
-    monkeypatch.setattr(commands, "pid_alive", lambda pid: True)
+    monkeypatch.setattr(commands, "running_vms", lambda vms: {vm: 4242 for vm in vms if vm == "vm"})
+    monkeypatch.setattr(commands, "vm_status", lambda vm: "running")
+    monkeypatch.setattr(commands, "orphaned_vms", lambda cfg: {})
     monkeypatch.setattr(commands, "iface_exists", lambda name: True)
     monkeypatch.setattr(commands, "check_network", lambda cfg: None)
-    monkeypatch.setattr(commands, "_find_orphaned_qemu", lambda cfg, known: {})
     monkeypatch.setattr(commands, "other_projects", lambda cfg: [])
-    # Past its verdict `up` kills processes, removes the project runtime directory
-    # and launches VMs; none of that may reach the host running the tests.
-    monkeypatch.setattr(commands, "_kill_parallel", kill)
-    monkeypatch.setattr(commands, "_cleanup_stale_processes", refuse)
+    # Past its verdict a command stops QEMUs and launches VMs; none of that may reach the host running the tests.
+    monkeypatch.setattr(commands, "_stop", stop)
+    monkeypatch.setattr(commands, "_launch", refuse)
     run = str(tmp_path / "run")
-    monkeypatch.setitem(qemu._active, "run_dir", run)
-    monkeypatch.setitem(qemu._active, "owner", str(tmp_path / "pontoon.yml"))
-    monkeypatch.setattr(commands.shutil, "rmtree", refuse)
-    monkeypatch.setattr(commands, "launch_vms", refuse)
-    monkeypatch.setattr(commands, "launch_vm", refuse)
+    monkeypatch.setattr(qemu, "_active", {"project": "test", "run_dir": run, "state_dir": run, "error": None})
     cfg = {
         "defaults": {"kernel": str(kernel)},
         "networks": {},
@@ -66,27 +62,24 @@ def one_live_vm(tmp_path, monkeypatch):
         "_base": str(tmp_path),
         "_path": str(tmp_path / "pontoon.yml"),
         "_project": "test",
-        "_legacy": False,
-        "_scope": "test",
         "_run_dir": run,
     }
-    return cfg, log, killed
+    os.makedirs(qemu.vm_dir("vm"))
+    qemu.write_booted("vm", cfg)
+    return cfg, log, stopped
 
 
-def _run(which, cfg, killed, capsys) -> bool:
-    """Run `pontoon up` or `pontoon status` and return whether it judged the VM booted."""
+def _run(which, cfg, capsys) -> bool:
+    """Run `pontoon up` or `pontoon ps` and return whether it judged the VM booted."""
     if which == "status":
         commands.cmd_status(cfg)
         out = capsys.readouterr().out
-        assert ("running pid=4242" in out) != ("zombie pid=4242" in out), out
-        return "running pid=4242" in out
-    try:
-        commands.cmd_up(cfg)
-    except _Stop:
-        assert killed == ["vm"], "up stopped somewhere other than killing the zombie"
-        return False
-    assert "all VMs up to date" in capsys.readouterr().out
-    return True
+        assert "running pid=4242" in out, out
+        return "not booted" not in out
+    commands.cmd_up(cfg)
+    out = capsys.readouterr().out
+    assert "all VMs up to date" in out
+    return "never finished booting" not in out
 
 
 @pytest.fixture(params=["up", "status"])
@@ -95,13 +88,13 @@ def which(request):
 
 
 def test_boot_check_memory_does_not_grow_with_the_log(which, one_live_vm, capsys):
-    cfg, log, killed = one_live_vm
+    cfg, log, _ = one_live_vm
     _write_log(log, before=10, after=200_000)
     assert log.stat().st_size > 100 * qemu.LOG_SCAN_CHUNK_BYTES
 
     tracemalloc.start()
     try:
-        booted = _run(which, cfg, killed, capsys)
+        booted = _run(which, cfg, capsys)
         _, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
@@ -111,16 +104,16 @@ def test_boot_check_memory_does_not_grow_with_the_log(which, one_live_vm, capsys
 
 
 def test_boot_token_long_before_the_end_of_the_log_still_counts(which, one_live_vm, capsys):
-    cfg, log, killed = one_live_vm
+    cfg, log, _ = one_live_vm
     _write_log(log, before=0, after=10 * qemu.LOG_SCAN_CHUNK_BYTES // len(_NOISE_LINE))
-    assert _run(which, cfg, killed, capsys)
-    assert killed == []
+    assert _run(which, cfg, capsys)
 
 
-def test_log_without_boot_token_is_a_zombie(which, one_live_vm, capsys):
-    cfg, log, killed = one_live_vm
+def test_running_vm_without_boot_token_is_reported_and_left_running(which, one_live_vm, capsys):
+    cfg, log, stopped = one_live_vm
     _write_log(log, before=0, after=5 * qemu.LOG_SCAN_CHUNK_BYTES // len(_NOISE_LINE), token=False)
-    assert not _run(which, cfg, killed, capsys)
+    assert not _run(which, cfg, capsys)
+    assert stopped == []
 
 
 @pytest.mark.parametrize("offset", range(-len(BOOT_TOKEN), 2))
@@ -134,52 +127,32 @@ def test_log_contains_missing_file_is_false(tmp_path):
     assert not qemu.log_contains(str(tmp_path / "absent.log"), BOOT_TOKEN.encode())
 
 
-@pytest.fixture
-def two_vms_launched(tmp_path, monkeypatch):
-    """Two running VMs `up` launched, each recorded with the initrd it booted; returns the config and saved states."""
-    build = tmp_path / "vm" / "build"
+def test_up_recreates_a_vm_whose_initrd_was_rebuilt(one_live_vm, capsys):
+    cfg, log, stopped = one_live_vm
+    _write_log(log, 1, 1)
+    build = Path(cfg["_base"]) / "vm" / "build"
     build.mkdir(parents=True)
-    for vm in ("a", "b"):
-        (build / f"initrd-{vm}.gz").write_bytes(b"")
-    state = {
-        "pids": {"a": 1, "b": 2},
-        "build_mtimes": {vm: (build / f"initrd-{vm}.gz").stat().st_mtime for vm in ("a", "b")},
-    }
-    saved: list[dict] = []
-    monkeypatch.setattr(commands, "load_state", lambda: state)
-    monkeypatch.setattr(commands, "save_state", saved.append)
-    monkeypatch.setattr(commands, "pid_alive", lambda pid: True)
-    monkeypatch.setattr(commands, "_kill_parallel", lambda pids: None)
-    monkeypatch.setattr(commands, "mcp_disconnect", lambda vm: None)
-    monkeypatch.setattr(commands, "check_cids", lambda cfg, vms, own: None)
-    monkeypatch.setattr(commands, "check_network", lambda cfg: None)
-    monkeypatch.setattr(commands, "launch_vm", lambda vm, svc, cfg: 99)
-    monkeypatch.setattr(commands, "wait_ready", lambda vms, timeout, pids: None)
-    monkeypatch.setattr(commands, "vm_log", lambda vm: str(tmp_path / f"{vm}.log"))
-    cfg = {"services": {"a": {}, "b": {}}, "_base": str(tmp_path)}
-    return cfg, state, saved
+    (build / "initrd-vm.gz").write_bytes(b"rebuilt")
+    with pytest.raises(_Stop):
+        commands.cmd_up(cfg)
+    assert stopped == ["vm"]
+    assert "recreating 1 VMs (initrd changed): vm" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("command", ["restart", "stop", "kill"])
-def test_lifecycle_commands_keep_the_initrd_record_up_compares(two_vms_launched, command):
-    cfg, before, saved = two_vms_launched
-    {"restart": commands.cmd_restart, "stop": commands.cmd_stop, "kill": commands.cmd_kill}[command](cfg, ["a"])
-    # Without b's record, the next `up` would recreate b although its initrd never changed.
-    assert saved[-1]["build_mtimes"]["b"] == before["build_mtimes"]["b"]
-
-
-def test_restart_records_the_initrd_the_vm_booted(two_vms_launched, tmp_path):
-    cfg, before, saved = two_vms_launched
-    rebuilt = tmp_path / "vm" / "build" / "initrd-a.gz"
-    mtime = before["build_mtimes"]["a"] + 10
-    os.utime(rebuilt, (mtime, mtime))
-    commands.cmd_restart(cfg, ["a"])
-    assert saved[-1]["build_mtimes"]["a"] == mtime
-    assert saved[-1]["pids"] == {"a": 99, "b": 2}
+def test_up_leaves_a_vm_booted_from_the_current_initrd(one_live_vm, capsys):
+    cfg, log, stopped = one_live_vm
+    _write_log(log, 1, 1)
+    build = Path(cfg["_base"]) / "vm" / "build"
+    build.mkdir(parents=True)
+    (build / "initrd-vm.gz").write_bytes(b"built")
+    qemu.write_booted("vm", cfg)
+    commands.cmd_up(cfg)
+    assert "all VMs up to date" in capsys.readouterr().out
+    assert stopped == []
 
 
 def test_up_reports_a_changed_environment_without_recreating_the_vm(one_live_vm, capsys):
-    cfg, log, killed = one_live_vm
+    cfg, log, stopped = one_live_vm
     _write_log(log, 1, 1)
     cfg["services"]["vm"]["environment"] = {"PASSWORD": "changed"}
     # Recorded at launch with other values (here: none), so the digest differs.
@@ -187,14 +160,62 @@ def test_up_reports_a_changed_environment_without_recreating_the_vm(one_live_vm,
     out = capsys.readouterr().out
     assert "environment changed since launch for vm" in out and "pontoon restart vm" in out, out
     assert "all VMs up to date" in out
-    assert killed == []
+    assert stopped == []
 
 
-def test_up_is_quiet_about_an_environment_launched_as_is(one_live_vm, monkeypatch, capsys):
-    cfg, log, killed = one_live_vm
+def test_up_is_quiet_about_an_environment_launched_as_is(one_live_vm, capsys):
+    cfg, log, _ = one_live_vm
     _write_log(log, 1, 1)
     cfg["services"]["vm"]["environment"] = {"PASSWORD": "same"}
-    digest = qemu.env_digest(cfg["services"]["vm"])
-    monkeypatch.setattr(commands, "load_state", lambda: {"pids": {"vm": 4242}, "env_digests": {"vm": digest}})
+    qemu.write_booted("vm", cfg)
     commands.cmd_up(cfg)
     assert "environment changed" not in capsys.readouterr().out
+
+
+# Launch order.
+
+
+@pytest.fixture
+def tiered(monkeypatch, tmp_path):
+    """db ← app (service_healthy) ← web; returns the config and the order of launch, boot and health waits."""
+    events: list[tuple[str, tuple[str, ...]]] = []
+    running: dict[str, int] = {}
+
+    def launch(cfg, vms):
+        events.append(("launch", tuple(vms)))
+        running.update({vm: 1 for vm in vms})
+        return {vm: 1 for vm in vms}
+
+    monkeypatch.setattr(commands, "launch_vms", launch)
+    monkeypatch.setattr(commands, "wait_ready", lambda vms, timeout: events.append(("ready", tuple(vms))))
+    monkeypatch.setattr(commands, "wait_healthy", lambda cfg, vms: events.append(("healthy", tuple(vms))))
+    monkeypatch.setattr(commands, "running_vms", lambda vms: {vm: running[vm] for vm in vms if vm in running})
+    monkeypatch.setattr(commands, "orphaned_vms", lambda cfg: {})
+    monkeypatch.setattr(commands, "check_cids", lambda cfg, vms, own: None)
+    monkeypatch.setattr(commands, "claim_project", lambda cfg: None)
+    monkeypatch.setattr(commands, "mcp_disconnect", lambda vm: None)
+    monkeypatch.setattr(commands, "_kill_parallel", lambda pids: [running.pop(vm) for vm in list(pids)])
+    services = {
+        "db": {"healthcheck": {}},
+        "app": {"depends_on": {"db": {"condition": "service_healthy"}}},
+        "web": {"depends_on": {"app": {"condition": "service_started"}}},
+    }
+    cfg = {"services": services, "_launch_order": [["db"], ["app"], ["web"]]}
+    running.update({vm: 1 for vm in services})
+    return cfg, events
+
+
+def test_start_launches_in_dependency_tiers_with_link_ports_shared(tiered, monkeypatch):
+    cfg, events = tiered
+    cfg["_links"] = {"wire": {"listener": "db", "connector": "web"}}
+    commands._kill_parallel({vm: 1 for vm in cfg["services"]})
+    ports = []
+    launch = commands.launch_vms
+    monkeypatch.setattr(
+        commands, "launch_vms", lambda cfg, vms: ports.append(dict(cfg["_link_ports"])) or launch(cfg, vms)
+    )
+    monkeypatch.setattr(commands, "check_network", lambda cfg: None)
+    commands.cmd_start(cfg)
+    assert [e for e in events if e[0] == "launch"] == [("launch", ("db",)), ("launch", ("app",)), ("launch", ("web",))]
+    assert events.index(("healthy", ("db",))) < events.index(("launch", ("app",)))
+    assert len(ports) == 3 and ports[0] == ports[2]

@@ -16,7 +16,8 @@ from pontoon.qemu import build_qemu_cmd, capture_file
 def active_project(tmp_path, monkeypatch):
     run = str(tmp_path / "run")
     monkeypatch.setitem(qemu._active, "run_dir", run)
-    monkeypatch.setitem(qemu._active, "owner", str(tmp_path / "pontoon.yml"))
+    monkeypatch.setitem(qemu._active, "state_dir", run)
+    monkeypatch.setitem(qemu._active, "project", "test")
     return run
 
 
@@ -28,7 +29,9 @@ def _compose(tmp_path, services: dict, networks: dict | None = None) -> dict:
         "services": services,
     }
     path.write_text(yaml.dump(content, sort_keys=False))
-    return parse_compose(str(path))
+    cfg = parse_compose(str(path))
+    cfg["_project"] = "test"
+    return cfg
 
 
 def _dumps(cmd: list[str]) -> list[str]:
@@ -54,7 +57,7 @@ def test_capture_dumps_only_the_marked_nic(tmp_path, active_project):
     )
     cmd = build_qemu_cmd("vm", cfg["services"]["vm"], cfg)
     # dmz is the second attachment, so its NIC is netdev net1.
-    assert _dumps(cmd) == [f"filter-dump,id=capture1,netdev=net1,file={active_project}/capture/vm-dmz.pcap"]
+    assert _dumps(cmd) == [f"filter-dump,id=capture1,netdev=net1,file={active_project}/vm/dmz.pcap"]
 
 
 def test_capture_snaplen_becomes_maxlen(tmp_path):

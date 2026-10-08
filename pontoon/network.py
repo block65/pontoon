@@ -31,50 +31,36 @@ def mac_for_vm(vm_name: str, iface_idx: int) -> str:
     return f"52:54:00:{h[0]:02x}:{h[1]:02x}:{iface_idx + 1:02x}"
 
 
-def _legacy_tap_name(vm_name: str, iface_idx: int) -> str:
-    # "tap-" (4) + slug[:5] (5) + h2 (2) + "-e" (2) + digit (1) = 14 chars max.
-    h2 = _hex(vm_name, 2)
-    slug = vm_name.replace("-", "")[:5]
-    return f"tap-{slug}{h2}-e{iface_idx}"
+def tap_name(scope: str, vm_name: str, iface_idx: int) -> str:
+    """TAP device for a VM interface, scoped by project name.
 
-
-def tap_name(scope: str | None, vm_name: str, iface_idx: int) -> str:
-    """TAP device for a VM interface.
-
-    scope is the project name, or None for the pre-scoping layout that a
-    range started by an older pontoon still uses.  Scoped format:
-    "t" + project hash (4) + vm slug (3) + vm hash (3) + "e" + index, 13-14
-    chars, so the "tap-" prefix of the old layout can never be produced.
+    Format: "t" + project hash (4) + vm slug (3) + vm hash (3) + "e" + index, 13-14 chars.
     """
-    if scope is None:
-        return _legacy_tap_name(vm_name, iface_idx)
     slug = "".join(c for c in vm_name.lower() if c.isalnum())[:3]
     return f"t{_hex(scope, 4)}{slug}{_hex(vm_name, 3)}e{iface_idx}"
 
 
-def bridge_name(scope: str | None, net_name: str) -> str:
-    """Host bridge for a network; scope as for tap_name.
+def bridge_name(scope: str, net_name: str) -> str:
+    """Host bridge for a network, scoped by project name.
 
-    Scoped format: "pb" + project hash (4) + "-" + network, where a network
-    name longer than 8 chars becomes its first 5 chars plus a 3-char hash.
+    Format: "pb" + project hash (4) + "-" + network, where a network name
+    longer than 8 chars becomes its first 5 chars plus a 3-char hash.
     """
-    if scope is None:
-        return f"br-{net_name}"
     net = net_name if len(net_name) <= 8 else f"{net_name[:5]}{_hex(net_name, 3)}"
     return f"pb{_hex(scope, 4)}-{net}"
 
 
 def iface_alias(cfg: dict[str, Any]) -> str:
-    """ifalias written on every scoped bridge and TAP, identifying its owner."""
+    """ifalias written on every bridge and TAP, identifying its owner."""
     return f"{ALIAS_PREFIX} {cfg['_project']} {cfg['_path']}"[:255]
 
 
 def cfg_tap(cfg: dict[str, Any], vm_name: str, iface_idx: int) -> str:
-    return tap_name(cfg.get("_scope"), vm_name, iface_idx)
+    return tap_name(cfg["_project"], vm_name, iface_idx)
 
 
 def cfg_bridge(cfg: dict[str, Any], net_name: str) -> str:
-    return bridge_name(cfg.get("_scope"), net_name)
+    return bridge_name(cfg["_project"], net_name)
 
 
 def read_alias(name: str) -> str:
@@ -138,11 +124,8 @@ def foreign_ifaces(cfg: dict[str, Any]) -> list[tuple[str, str]]:
     """Existing interfaces with this project's names but another owner's alias.
 
     Scoped names carry only a 4-hex project hash, so two projects can map to
-    the same names; the alias is what tells them apart.  The pre-scoping
-    layout wrote no aliases, so there is nothing to check for it.
+    the same names; the alias is what tells them apart.
     """
-    if cfg.get("_scope") is None:
-        return []
     ours = iface_alias(cfg)
     names = [cfg_bridge(cfg, n) for n in _bridged_networks(cfg)] + [tap for _, _, tap in _taps(cfg)]
     return [(name, read_alias(name)) for name in names if iface_exists(name) and read_alias(name) != ours]
@@ -209,8 +192,7 @@ def setup_network(cfg: dict[str, Any]) -> None:
     # When running under sudo, create TAPs owned by the original user
     # so QEMU (which drops back to that user) can open them.
     user = os.environ.get("SUDO_USER") or getpass.getuser()
-    scoped = cfg.get("_scope") is not None
-    alias = iface_alias(cfg) if scoped else ""
+    alias = iface_alias(cfg)
 
     foreign = foreign_ifaces(cfg)
     if foreign:
@@ -245,8 +227,7 @@ def setup_network(cfg: dict[str, Any]) -> None:
         br = cfg_bridge(cfg, net_name)
         if not iface_exists(br):
             _ip("link", "add", br, "type", "bridge")
-            if scoped:
-                _ip("link", "set", "dev", br, "alias", alias)
+            _ip("link", "set", "dev", br, "alias", alias)
             if _internal(cfg, net_name):
                 _disable_ipv6(br)
             _ip("link", "set", br, "up")
@@ -256,8 +237,7 @@ def setup_network(cfg: dict[str, Any]) -> None:
     for _vm_name, net_name, tap in _taps(cfg):
         if not iface_exists(tap):
             _ip("tuntap", "add", "dev", tap, "mode", "tap", "user", user)
-            if scoped:
-                _ip("link", "set", "dev", tap, "alias", alias)
+            _ip("link", "set", "dev", tap, "alias", alias)
             if _internal(cfg, net_name):
                 _disable_ipv6(tap)
             _ip("link", "set", tap, "master", cfg_bridge(cfg, net_name))
@@ -267,13 +247,12 @@ def setup_network(cfg: dict[str, Any]) -> None:
 def teardown_network(cfg: dict[str, Any]) -> None:
     """Remove this project's TAP devices and Linux bridges. Requires root.
 
-    A scoped interface whose alias names another owner is left alone.
+    An interface whose alias names another owner is left alone.
     """
-    scoped = cfg.get("_scope") is not None
-    ours = iface_alias(cfg) if scoped else ""
+    ours = iface_alias(cfg)
 
     def owned(name: str) -> bool:
-        return iface_exists(name) and (not scoped or read_alias(name) == ours)
+        return iface_exists(name) and read_alias(name) == ours
 
     for _vm_name, _net_name, tap in _taps(cfg):
         if owned(tap):

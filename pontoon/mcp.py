@@ -15,13 +15,7 @@ from typing import Any
 
 from pontoon.compose import resolve_vm
 from pontoon.network import cfg_bridge
-from pontoon.qemu import (
-    load_state,
-    pid_alive,
-    read_log_tail,
-    share_dir,
-    vm_log,
-)
+from pontoon.qemu import read_log_tail, running_vms, share_dir, vm_log
 from pontoon.serial import EXEC_TIMEOUT_S, serial_exec, serial_fire_forget, serial_read_duration, serial_send_recv
 
 # Most packets vm_capture returns, so a long capture cannot flood the reply.
@@ -369,8 +363,7 @@ def handle_tool_call(name: str, args: dict[str, Any], cfg: dict[str, Any]) -> di
         if name == "helo":
             from pontoon import __version__
 
-            state = load_state()
-            alive = sum(1 for pid in state.get("pids", {}).values() if pid_alive(pid))
+            alive = len(running_vms(list(cfg.get("services", {}))))
             total = len(cfg.get("services", {}))
             return _mcp_text(
                 json.dumps(

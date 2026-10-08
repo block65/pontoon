@@ -12,7 +12,7 @@ import time
 from typing import Any
 
 from pontoon.color import err, good, hi, warn
-from pontoon.qemu import console_sock, mcp_sock, pid_alive, read_log_tail, run_dir, scan_log, vm_log
+from pontoon.qemu import audit_log, console_sock, mcp_sock, qemu_log, read_log_tail, scan_log, vm_log, vm_pid
 
 BOOT_TOKEN = "BOOT_COMPLETE_V2"
 
@@ -23,19 +23,15 @@ log = logging.getLogger(__name__)
 
 
 def _read_qemu_log_tail(vm: str, lines: int = 5) -> str:
-    path = vm_log(vm) + ".qemu"
+    path = qemu_log(vm)
     try:
         return read_log_tail(path, lines).strip()
     except OSError:
         return "(no qemu log)"
 
 
-def wait_ready(
-    vm_names: list[str],
-    timeout: int = 90,
-    pids: dict[str, int] | None = None,
-) -> None:
-    """Poll VM log files until all VMs emit BOOT_COMPLETE_V2."""
+def wait_ready(vm_names: list[str], timeout: int = 90) -> None:
+    """Poll VM log files until all VMs emit BOOT_COMPLETE_V2, failing as soon as one's QEMU exits."""
     ready: set[str] = set()
     deadline = time.time() + timeout
     fds: dict[str, Any] = {}
@@ -46,13 +42,13 @@ def wait_ready(
         while time.time() < deadline and ready != set(vm_names):
             for vm in set(vm_names) - ready:
                 # Detect QEMU crash before wasting the remaining timeout
-                if pids and not pid_alive(pids.get(vm, -1)):
+                if vm_pid(vm) is None:
                     tail = _read_qemu_log_tail(vm)
                     print(
                         f"  {err(f'[{vm}]')} QEMU exited unexpectedly:\n    {tail.replace(chr(10), chr(10) + '    ')}",
                         flush=True,
                     )
-                    raise RuntimeError(f"VM {vm!r} QEMU process exited unexpectedly — check {vm_log(vm)}.qemu")
+                    raise RuntimeError(f"VM {vm!r} QEMU process exited unexpectedly — check {qemu_log(vm)}")
 
                 if vm not in fds:
                     log_path = vm_log(vm)
@@ -161,12 +157,11 @@ def wait_healthy(
 
 
 def _audit_log(vm_name: str, direction: str, content: str) -> None:
-    log_path = os.path.join(run_dir(), "mcp-audit.log")
     timestamp = time.strftime("%H:%M:%S")
     try:
-        with open(log_path, "a") as f:
+        with open(audit_log(), "a") as f:
             f.write(f"[{timestamp}] [{vm_name}] {direction} {content.strip()}\n")
-    except OSError:
+    except (OSError, RuntimeError):
         pass
 
 

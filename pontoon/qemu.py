@@ -1,13 +1,12 @@
-"""QEMU command builder, process lifecycle, and state management."""
+"""QEMU command builder, process lifecycle, and VM state read from the filesystem and /proc."""
 
 from __future__ import annotations
 
-import hmac
-import json
+import fcntl
+import hashlib
 import os
-import secrets
 import shutil
-import signal
+import struct
 import subprocess
 import time
 from pathlib import Path
@@ -16,54 +15,92 @@ from typing import Any, BinaryIO
 from pontoon.compose import parse_memory
 from pontoon.environment import render_guest_env
 from pontoon.network import cfg_tap, mac_for_vm
+from pontoon.paths import ensure_dir, give_to_owner, sudo_ids
 
-# Each project keeps its runtime state in RUN_ROOT/<project>.  LEGACY_DIR is
-# where pontoon kept the state of its single global project before scoping;
-# a range started that way keeps using it until its network is torn down.
-# RUN_ROOT is deliberately not under LEGACY_DIR: an older pontoon removes
-# LEGACY_DIR wholesale on up and down.
-RUN_ROOT = "/tmp/pontoon-projects"
-LEGACY_DIR = "/tmp/pontoon"
 QEMU = "qemu-system-x86_64"
 
 # CIDs 0=hypervisor, 1=local, 2=host — guests start at 3.
 VSOCK_CID_BASE = 3
 
-# The runtime directory and owner of the project this process operates on.
-# One pontoon process serves one project; cli and mcp set it via
-# pontoon.project.apply_project before any command runs.
-_active: dict[str, str | None] = {"run_dir": None, "owner": None}
+# The project this process operates on and where its files live. One pontoon
+# process serves one project; cli and mcp set it via
+# pontoon.project.apply_project before any command runs. `error` holds why
+# no runtime or state directory could be found, raised only when a command
+# needs one.
+_active: dict[str, Any] = {"project": None, "run_dir": None, "state_dir": None, "error": None}
 
 
-def set_active_project(run_dir: str, owner: str) -> None:
-    _active["run_dir"] = run_dir
-    _active["owner"] = owner
+def set_active_project(
+    project: str, run_dir: str | None, state_dir: str | None, error: Exception | None = None
+) -> None:
+    _active.update(project=project, run_dir=run_dir, state_dir=state_dir, error=error)
+
+
+def _active_dir(key: str) -> str:
+    path = _active[key]
+    if path is None:
+        if _active.get("error") is not None:
+            raise _active["error"]
+        raise RuntimeError("no pontoon project is active")
+    return path
 
 
 def run_dir() -> str:
-    path = _active["run_dir"]
-    if path is None:
-        raise RuntimeError("no pontoon project is active")
-    return path
+    """The active project's runtime directory: one subdirectory per VM, removed by `down`."""
+    return _active_dir("run_dir")
+
+
+def state_dir() -> str:
+    """The active project's state directory: logs and captures, kept after `down`."""
+    return _active_dir("state_dir")
 
 
 # ── path helpers ───────────────────────────────────────────────────────────────
 
 
+def vm_dir(vm_name: str) -> str:
+    """Runtime directory of one VM. It exists from the VM's first launch until `down`."""
+    return f"{run_dir()}/{vm_name}"
+
+
+def vm_state_dir(vm_name: str) -> str:
+    return f"{state_dir()}/{vm_name}"
+
+
+def pid_file(vm_name: str) -> str:
+    """QEMU's -pidfile. QEMU holds a POSIX write lock on it for as long as it runs."""
+    return f"{vm_dir(vm_name)}/pid"
+
+
+def booted_file(vm_name: str) -> str:
+    """What the VM's current QEMU booted: its initrd's mtime and its environment's digest."""
+    return f"{vm_dir(vm_name)}/booted"
+
+
 def console_sock(vm_name: str) -> str:
-    return f"{run_dir()}/{vm_name}-console.sock"
+    return f"{vm_dir(vm_name)}/console.sock"
 
 
 def mcp_sock(vm_name: str) -> str:
-    return f"{run_dir()}/{vm_name}-mcp.sock"
+    return f"{vm_dir(vm_name)}/mcp.sock"
 
 
 def vm_log(vm_name: str) -> str:
-    return f"{run_dir()}/{vm_name}.log"
+    """The VM's serial console output since its last launch."""
+    return f"{vm_state_dir(vm_name)}/console.log"
+
+
+def qemu_log(vm_name: str) -> str:
+    """QEMU's own stdout and stderr since the VM's last launch."""
+    return f"{vm_state_dir(vm_name)}/qemu.log"
+
+
+def audit_log() -> str:
+    return f"{state_dir()}/mcp-audit.log"
 
 
 def share_dir(vm_name: str) -> str:
-    return f"{run_dir()}/share/{vm_name}"
+    return f"{vm_dir(vm_name)}/share"
 
 
 # The guest init sources this file from the VM's share and deletes it. It
@@ -76,12 +113,8 @@ def guest_env_file(vm_name: str) -> str:
     return f"{share_dir(vm_name)}/{GUEST_ENV_NAME}"
 
 
-def capture_dir() -> str:
-    return f"{run_dir()}/capture"
-
-
 def capture_file(vm_name: str, net_name: str) -> str:
-    return f"{capture_dir()}/{vm_name}-{net_name}.pcap"
+    return f"{vm_state_dir(vm_name)}/{net_name}.pcap"
 
 
 def captured_networks(svc: dict[str, Any]) -> list[str]:
@@ -89,8 +122,9 @@ def captured_networks(svc: dict[str, Any]) -> list[str]:
     return [net for net, net_cfg in (svc.get("networks") or {}).items() if (net_cfg or {}).get("capture")]
 
 
-def state_file() -> str:
-    return f"{run_dir()}/state.json"
+def qemu_name(project: str, vm_name: str) -> str:
+    """The -name a VM's QEMU runs with, which identifies it in /proc."""
+    return f"pontoon.{project}.{vm_name}"
 
 
 # Most a log tail request reads. A VM's log holds its console output for as
@@ -156,55 +190,127 @@ def log_contains(path: str, token: bytes) -> bool:
         return False
 
 
-# ── state management ───────────────────────────────────────────────────────────
+# ── VM state, read from the filesystem and /proc ─────────────────────────────
+#
+# Nothing is recorded about a VM beyond what its own directory holds:
+#   running      QEMU holds the lock on <vmdir>/pid and its /proc cmdline
+#                carries this VM's -name
+#   exited       <vmdir> exists but nothing holds that lock
+#   not created  no <vmdir>
+# The kernel drops the lock when QEMU dies however it dies, so a reused pid
+# or a pidfile left behind by SIGKILL can never pass for a running VM.
+
+RUNNING = "running"
+EXITED = "exited"
+NOT_CREATED = "not created"
+
+# struct flock: l_type, l_whence, l_start, l_len, l_pid, in native layout.
+# Python builds with 64-bit off_t, where F_GETLK is the 64-bit call. The
+# padding covers trailing alignment the native format leaves out.
+_FLOCK = "hhqqi"
+_FLOCK_PAD = bytes(16)
 
 
-def read_state(path: str) -> dict[str, Any]:
+def lock_holder(path: str) -> int | None:
+    """Pid of the process holding a POSIX write lock on `path`, or None.
+
+    QEMU takes its pidfile lock with lockf(F_TLOCK), a POSIX record lock on
+    the whole file (see /proc/locks). F_GETLK asks the kernel who holds it
+    without taking it, so a QEMU starting at that moment never finds its
+    pidfile locked by pontoon.
+    """
     try:
-        with open(path) as f:
-            return json.load(f)
-    except (OSError, ValueError):
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        query = struct.pack(_FLOCK, fcntl.F_WRLCK, os.SEEK_SET, 0, 0, 0) + _FLOCK_PAD
+        l_type, _whence, _start, _len, l_pid = struct.unpack_from(_FLOCK, fcntl.fcntl(fd, fcntl.F_GETLK, query))
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    return l_pid if l_type != fcntl.F_UNLCK and l_pid > 0 else None
+
+
+def qemu_name_of(argv: list[str]) -> str | None:
+    """The guest name a QEMU argv was given with -name, or None."""
+    for i, arg in enumerate(argv[:-1]):
+        if arg == "-name":
+            value = argv[i + 1]
+            for opt in value.split(","):
+                if opt.startswith("guest="):
+                    return opt[len("guest=") :]
+            return value.split(",", 1)[0]
+    return None
+
+
+def vm_pid(vm_name: str) -> int | None:
+    """Pid of the VM's running QEMU: the holder of its pidfile lock, confirmed by -name in /proc."""
+    pid = lock_holder(pid_file(vm_name))
+    if pid is None:
+        return None
+    argv = proc_cmdline(pid)
+    if not argv or qemu_name_of(argv) != qemu_name(_active["project"], vm_name):
+        return None
+    return pid
+
+
+def vm_status(vm_name: str) -> str:
+    if vm_pid(vm_name) is not None:
+        return RUNNING
+    return EXITED if os.path.isdir(vm_dir(vm_name)) else NOT_CREATED
+
+
+def running_vms(vm_names: list[str]) -> dict[str, int]:
+    """vm → pid for each of `vm_names` whose QEMU is running."""
+    return {vm: pid for vm in vm_names if (pid := vm_pid(vm)) is not None}
+
+
+def initrd_mtime_ns(cfg: dict[str, Any], vm_name: str) -> int | None:
+    """Modification time of the VM's built initrd, or None when it boots a shared one."""
+    try:
+        return (Path(cfg["_base"]) / "vm" / "build" / f"initrd-{vm_name}.gz").stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def write_booted(vm_name: str, cfg: dict[str, Any]) -> None:
+    """Record what this launch boots, so `up` can later tell a rebuilt initrd or changed environment."""
+    mtime = initrd_mtime_ns(cfg, vm_name)
+    digest = env_digest(cfg["services"][vm_name])
+    path = booted_file(vm_name)
+    _remove_share_entry(path)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(f"initrd_mtime_ns {'-' if mtime is None else mtime}\nenv {digest or '-'}\n")
+    give_to_owner(path)
+
+
+def read_booted(vm_name: str) -> dict[str, str | None]:
+    """What the VM's current QEMU booted, as write_booted recorded it; empty when there is no record."""
+    try:
+        with open(booted_file(vm_name)) as f:
+            lines = f.read().splitlines()
+    except OSError:
         return {}
+    record: dict[str, str | None] = {}
+    for line in lines:
+        key, _, value = line.partition(" ")
+        record[key] = None if value == "-" else value
+    return record
 
 
-def load_state() -> dict[str, Any]:
-    return read_state(state_file())
-
-
-def save_state(state: dict[str, Any]) -> None:
-    """Write the active project's state, stamped with its compose file as owner."""
-    os.makedirs(run_dir(), exist_ok=True)
-    with open(state_file(), "w") as f:
-        json.dump({**state, "owner": _active["owner"]}, f, indent=2)
-
-
-# ── process management ─────────────────────────────────────────────────────────
-
-
-def kill_gracefully(pid: int, timeout: float = 3.0) -> None:
-    try:
-        os.kill(pid, signal.SIGTERM)
-    except (ProcessLookupError, OSError):
-        return
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            os.kill(pid, 0)
-        except (ProcessLookupError, OSError):
-            return
-        time.sleep(0.1)
-    try:
-        os.kill(pid, signal.SIGKILL)
-    except (ProcessLookupError, OSError):
-        pass
-
-
-def pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-        return True
-    except (ProcessLookupError, OSError):
+def booted_stale(vm_name: str, cfg: dict[str, Any]) -> bool:
+    """Whether the VM's built initrd changed since its QEMU booted it."""
+    mtime = initrd_mtime_ns(cfg, vm_name)
+    if mtime is None:
         return False
+    return read_booted(vm_name).get("initrd_mtime_ns") != str(mtime)
+
+
+def env_changed(vm_name: str, cfg: dict[str, Any]) -> bool:
+    return read_booted(vm_name).get("env") != env_digest(cfg["services"][vm_name])
 
 
 # ── QEMU command builder ───────────────────────────────────────────────────────
@@ -319,6 +425,10 @@ def build_qemu_cmd(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any]) -> li
 
     return [
         QEMU,
+        "-name",
+        f"guest={qemu_name(_active['project'], vm_name)}",
+        "-pidfile",
+        pid_file(vm_name),
         "-M",
         "microvm,acpi=off,pit=off,pic=off,rtc=off",
         "-enable-kvm",
@@ -373,14 +483,6 @@ def _remove_share_entry(path: str) -> None:
         pass
 
 
-def _sudo_ids() -> tuple[int, int] | None:
-    """The invoking user's uid and gid when running as root via sudo, as QEMU then runs (see _drop_privs_preexec)."""
-    sudo_uid = os.environ.get("SUDO_UID")
-    if os.getuid() != 0 or not sudo_uid:
-        return None
-    return int(sudo_uid), int(os.environ.get("SUDO_GID") or sudo_uid)
-
-
 def write_guest_env(vm_name: str, svc: dict[str, Any]) -> None:
     """Put the service's environment where its init reads it at boot, readable only by the user QEMU runs as.
 
@@ -395,37 +497,21 @@ def write_guest_env(vm_name: str, svc: dict[str, Any]) -> None:
         return
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w") as f:
-        ids = _sudo_ids()
+        ids = sudo_ids()
         if ids:
             os.fchown(f.fileno(), *ids)
         f.write(render_guest_env(env))
 
 
-def _env_key() -> bytes:
-    """The project's key for env_digest, made on first use and readable only by its user."""
-    path = f"{run_dir()}/env.key"
-    os.makedirs(run_dir(), exist_ok=True)
-    try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    except FileExistsError:
-        with open(path, "rb") as f:
-            return f.read()
-    key = secrets.token_bytes(32)
-    with os.fdopen(fd, "wb") as f:
-        f.write(key)
-    return key
-
-
 def env_digest(svc: dict[str, Any]) -> str | None:
-    """A keyed digest of the service's environment, for telling whether it changed since launch.
+    """A digest of the service's environment, for telling whether it changed since launch.
 
-    Keyed so the digest kept in the project state, which other host users can
-    read, cannot be used to guess the values.
+    Not keyed: it is kept in the VM's runtime directory, which only its user can read.
     """
     env = svc.get("environment") or {}
     if not env:
         return None
-    return hmac.new(_env_key(), render_guest_env(env).encode(), "sha256").hexdigest()
+    return hashlib.sha256(render_guest_env(env).encode()).hexdigest()
 
 
 # ── VM launch ─────────────────────────────────────────────────────────────────
@@ -433,33 +519,78 @@ def env_digest(svc: dict[str, Any]) -> str | None:
 
 def _drop_privs_preexec() -> None:
     """If running as root via sudo, drop back to the original user for QEMU."""
-    sudo_uid = os.environ.get("SUDO_UID")
-    sudo_gid = os.environ.get("SUDO_GID")
-    if os.getuid() == 0 and sudo_uid:
-        os.setgid(int(sudo_gid or sudo_uid))
-        os.setuid(int(sudo_uid))
+    ids = sudo_ids()
+    if ids:
+        os.setgid(ids[1])
+        os.setuid(ids[0])
+
+
+# How long QEMU may take to parse its arguments and lock its pidfile, which
+# it does before creating devices.
+QEMU_START_TIMEOUT_S = 10.0
+
+# Earlier logs a launch keeps, as <log>.1, for a post-mortem of the run before.
+_ROTATED_SUFFIX = ".1"
+
+
+class LaunchError(RuntimeError):
+    """QEMU exited, or never took its pidfile lock, while starting."""
+
+
+def _rotate(path: str) -> None:
+    try:
+        os.replace(path, path + _ROTATED_SUFFIX)
+    except FileNotFoundError:
+        pass
+
+
+def prepare_vm_dirs(vm_name: str) -> None:
+    for directory in (vm_dir(vm_name), share_dir(vm_name), vm_state_dir(vm_name)):
+        ensure_dir(directory)
 
 
 def launch_vm(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any]) -> int:
-    os.makedirs(share_dir(vm_name), exist_ok=True)
+    """Start the VM's QEMU detached and return its pid once it holds its pidfile lock.
+
+    The previous run's console and QEMU logs are kept beside the new ones as
+    *.log.1. A pcap is started afresh.
+    """
+    running = vm_pid(vm_name)
+    if running is not None:
+        raise LaunchError(f"VM {vm_name!r} is already running (pid={running})")
+    prepare_vm_dirs(vm_name)
     write_guest_env(vm_name, svc)
-    if captured_networks(svc):
-        os.makedirs(capture_dir(), exist_ok=True)
+    write_booted(vm_name, cfg)
     cmd = build_qemu_cmd(vm_name, svc, cfg)
-    qemu_log = vm_log(vm_name) + ".qemu"
-    with open(qemu_log, "w") as qemu_log_f:
+    for path in (vm_log(vm_name), qemu_log(vm_name)):
+        _rotate(path)
+    log_path = qemu_log(vm_name)
+    fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as log_f:
+        give_to_owner(log_path)
         proc = subprocess.Popen(
             cmd,
             stdin=subprocess.DEVNULL,
-            stdout=qemu_log_f,
+            stdout=log_f,
             stderr=subprocess.STDOUT,
             start_new_session=True,
             preexec_fn=_drop_privs_preexec,
         )
-    return proc.pid
+    deadline = time.monotonic() + QEMU_START_TIMEOUT_S
+    while time.monotonic() < deadline:
+        if lock_holder(pid_file(vm_name)) == proc.pid:
+            return proc.pid
+        status = proc.poll()
+        if status is not None:
+            tail = read_log_tail(log_path, 5).strip() or "(no output)"
+            raise LaunchError(f"QEMU for {vm_name!r} exited with status {status} while starting: {tail}")
+        time.sleep(0.02)
+    proc.kill()
+    proc.wait()
+    raise LaunchError(f"QEMU for {vm_name!r} did not lock {pid_file(vm_name)} within {QEMU_START_TIMEOUT_S:g}s")
 
 
-def _alloc_link_ports(cfg: dict[str, Any]) -> dict[str, int]:
+def alloc_link_ports(cfg: dict[str, Any]) -> dict[str, int]:
     """Allocate an ephemeral host port for each link network."""
     import socket as _socket
 
@@ -471,23 +602,18 @@ def _alloc_link_ports(cfg: dict[str, Any]) -> dict[str, int]:
     return ports
 
 
-def launch_vms(cfg: dict[str, Any], only: set[str] | None = None) -> dict[str, int]:
-    cfg["_link_ports"] = _alloc_link_ports(cfg)
+def launch_vms(cfg: dict[str, Any], only: list[str]) -> dict[str, int]:
+    """Launch `only`, link-network listeners first; cfg["_link_ports"] must already be allocated.
 
-    # Start link-network listener VMs before their connectors so the socket
-    # is bound before the connector side attempts to connect.
+    Both ends of a link network must be launched with the same allocation,
+    even when depends_on puts them in different tiers.
+    """
     listener_vms = {info["listener"] for info in cfg.get("_links", {}).values()}
-    ordered = sorted(
-        cfg["services"].keys(),
-        key=lambda vm: 0 if vm in listener_vms else 1,
-    )
+    ordered = sorted(only, key=lambda vm: 0 if vm in listener_vms else 1)
 
     pids: dict[str, int] = {}
     for vm_name in ordered:
-        if only is not None and vm_name not in only:
-            continue
-        svc = cfg["services"][vm_name]
-        pid = launch_vm(vm_name, svc, cfg)
+        pid = launch_vm(vm_name, cfg["services"][vm_name], cfg)
         pids[vm_name] = pid
         print(f"  [{vm_name}] launched (pid={pid})", flush=True)
     return pids
@@ -531,3 +657,25 @@ def guest_cid(argv: list[str]) -> int | None:
                     except ValueError:
                         return None
     return None
+
+
+def proc_uid(pid: int) -> int | None:
+    try:
+        return os.stat(f"/proc/{pid}").st_uid
+    except OSError:
+        return None
+
+
+def named_qemus(project: str, uid: int) -> dict[int, str]:
+    """pid → VM for every QEMU of `uid` on the host whose -name places it in `project`.
+
+    Found from /proc alone, so it includes a QEMU whose runtime directory was
+    removed under it (a session ending removes /run/user/<uid>).
+    """
+    prefix = qemu_name(project, "")
+    found: dict[int, str] = {}
+    for pid, argv in qemu_processes().items():
+        name = qemu_name_of(argv)
+        if name and name.startswith(prefix) and proc_uid(pid) == uid:
+            found[pid] = name[len(prefix) :]
+    return found

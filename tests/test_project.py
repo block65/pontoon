@@ -1,17 +1,19 @@
-"""Tests for project scoping: names, runtime state isolation, the pre-scoping layout, and vsock CIDs."""
+"""Tests for project scoping: names, runtime directory isolation, ownership, and vsock CIDs."""
 
 import json
 import os
 import random
 import secrets
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
 import yaml
 
-from pontoon import commands, project, qemu
+from pontoon import commands, paths, project, qemu
 from pontoon.compose import parse_compose
 from pontoon.network import cfg_bridge, cfg_tap, tap_name
 from pontoon.project import (
@@ -19,33 +21,33 @@ from pontoon.project import (
     check_cids,
     check_claim,
     cid_conflicts,
+    claim_project,
     free_cid_base,
-    legacy_owns,
     normalize_name,
     other_projects,
+    project_owner,
     resolve_cid_base,
     resolve_project_name,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# Random so a legacy-layout name like br-<net> can never be a real bridge on the test host.
+# Random so the project's bridge names can never be real bridges on the test host.
 NET = f"n{secrets.token_hex(3)}"
 
 
 @pytest.fixture(autouse=True)
-def isolated_roots(tmp_path, monkeypatch):
-    """Point the runtime roots at tmp so no test reads or writes the host's /tmp/pontoon*."""
-    run_root = tmp_path / "run-root"
-    legacy = tmp_path / "legacy"
-    monkeypatch.setattr(project, "RUN_ROOT", str(run_root))
-    monkeypatch.setattr(project, "LEGACY_DIR", str(legacy))
-    monkeypatch.setattr(commands, "LEGACY_DIR", str(legacy))
+def isolated_roots(tmp_path, monkeypatch, request):
+    """Point the user's runtime and state directories at tmp; returns the pontoon roots under them."""
+    # Short: socket paths under it must fit AF_UNIX's 108 bytes.
+    xdg_run = Path(tempfile.mkdtemp(prefix="pt-"))
+    request.addfinalizer(lambda: shutil.rmtree(xdg_run, ignore_errors=True))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(xdg_run))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
     monkeypatch.delenv(project.ENV_PROJECT_NAME, raising=False)
     monkeypatch.delenv(project.ENV_CID_BASE, raising=False)
-    monkeypatch.setitem(qemu._active, "run_dir", None)
-    monkeypatch.setitem(qemu._active, "owner", None)
-    return run_root, legacy
+    monkeypatch.setattr(qemu, "_active", dict(qemu._active))
+    return xdg_run / "pontoon", tmp_path / "xdg-state" / "pontoon"
 
 
 def _rand(prefix: str) -> str:
@@ -71,8 +73,10 @@ def _cfg(directory: Path, vms: list[str], extra: dict | None = None, cli_name: s
     return cfg
 
 
-def _sleeper(*args: str) -> subprocess.Popen:
-    return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", *args])
+def _run_vm(holder, run_dir: Path, project_name: str, vm: str) -> subprocess.Popen:
+    """A process standing in for a running VM's QEMU: it holds the VM's pidfile lock under its -name."""
+    (run_dir / vm).mkdir(parents=True, exist_ok=True)
+    return holder(str(run_dir / vm / "pid"), qemu.qemu_name(project_name, vm))
 
 
 # Name resolution.
@@ -171,68 +175,82 @@ def test_two_projects_with_identical_topologies_share_nothing(tmp_path):
     b = _cfg(tmp_path / "beta", vms)
     assert a["_project"] == "alpha" and b["_project"] == "beta"
     assert a["_run_dir"] != b["_run_dir"]
+    assert a["_state_dir"] != b["_state_dir"]
     assert cfg_bridge(a, NET) != cfg_bridge(b, NET)
     for vm in vms:
         assert cfg_tap(a, vm, 0) != cfg_tap(b, vm, 0)
-    assert not a["_legacy"] and not b["_legacy"]
 
 
-def test_down_leaves_other_projects_and_legacy_state_alone(tmp_path, isolated_roots):
-    run_root, legacy = isolated_roots
+def test_project_dirs_live_under_the_users_runtime_and_state_dirs(tmp_path, isolated_roots):
+    run_root, state_root = isolated_roots
+    cfg = _cfg(tmp_path / "mine", [_rand("vm")])
+    assert cfg["_run_dir"] == f"{run_root}/mine"
+    assert cfg["_state_dir"] == f"{state_root}/mine"
+
+
+def test_without_a_runtime_dir_only_commands_needing_one_fail(tmp_path, monkeypatch):
+    monkeypatch.delenv("XDG_RUNTIME_DIR")
+    monkeypatch.setattr(paths, "USER_RUNTIME_BASE", str(tmp_path / "nowhere"))
+    cfg = _cfg(tmp_path / "mine", [_rand("vm")])
+    assert cfg["_run_dir"] is None
+    with pytest.raises(paths.PathError):
+        qemu.run_dir()
+
+
+def test_down_removes_runtime_files_and_keeps_logs(tmp_path, isolated_roots, capsys):
+    run_root, _state_root = isolated_roots
     other = run_root / "other"
     other.mkdir(parents=True)
-    (other / "state.json").write_text(json.dumps({"owner": "/elsewhere/pontoon.yml", "pids": {}}))
-    legacy.mkdir()
-    (legacy / "state.json").write_text(json.dumps({"pids": {}}))
+    (other / "keep").write_text("")
 
-    cfg = _cfg(tmp_path / "mine", [_rand("vm")])
-    qemu.save_state({"pids": {}})
-    assert Path(cfg["_run_dir"], "state.json").exists()
+    vm = _rand("vm")
+    cfg = _cfg(tmp_path / "mine", [vm])
+    qemu.prepare_vm_dirs(vm)
+    Path(qemu.vm_log(vm)).write_text("console\n")
 
     commands.cmd_down(cfg)
 
     assert not Path(cfg["_run_dir"]).exists()
-    assert (other / "state.json").exists()
-    assert (legacy / "state.json").exists()
+    assert Path(qemu.vm_log(vm)).exists()
+    assert (other / "keep").exists()
+    assert f"logs and captures kept in {cfg['_state_dir']}" in capsys.readouterr().out
+
+    commands.cmd_down(cfg, purge=True)
+    assert not Path(cfg["_state_dir"]).exists()
 
 
-def test_state_is_stamped_with_owner(tmp_path):
+def test_claim_names_the_compose_file(tmp_path):
     cfg = _cfg(tmp_path / "mine", [_rand("vm")])
-    qemu.save_state({"pids": {"x": 1}})
-    assert qemu.load_state()["owner"] == cfg["_path"]
+    claim_project(cfg)
+    assert project_owner(cfg["_run_dir"]) == cfg["_path"]
+    assert os.stat(cfg["_run_dir"]).st_mode & 0o777 == 0o700
 
 
-def test_same_name_different_file_with_live_vms_is_refused(tmp_path):
+def test_same_name_different_file_with_running_vms_is_refused(tmp_path, pidfile_holder):
     cfg = _cfg(tmp_path / "one" / "range", [_rand("vm")])
-    proc = _sleeper()
-    try:
-        Path(cfg["_run_dir"]).mkdir(parents=True)
-        Path(cfg["_run_dir"], "state.json").write_text(
-            json.dumps({"owner": str(tmp_path / "two" / "range" / "pontoon.yml"), "pids": {"vm": proc.pid}})
-        )
-        with pytest.raises(SystemExit):
-            check_claim(cfg)
-    finally:
-        proc.kill()
-        proc.wait()
-    # Once the other file's VMs are gone its stale state no longer blocks this one.
+    run_dir = Path(cfg["_run_dir"])
+    run_dir.mkdir(parents=True)
+    os.symlink(str(tmp_path / "two" / "range" / "pontoon.yml"), run_dir / project.OWNER_LINK)
+    proc = _run_vm(pidfile_holder, run_dir, "range", "vm")
+    with pytest.raises(SystemExit):
+        check_claim(cfg)
+    proc.kill()
+    proc.wait()
+    # Once the other file's VMs are gone its leftover directory no longer blocks this one.
     check_claim(cfg)
 
 
-def test_other_projects_lists_live_ones_only(tmp_path, isolated_roots):
-    run_root, _legacy = isolated_roots
-    proc = _sleeper()
-    try:
-        for name, pid in (("live", proc.pid), ("dead", 2**22 + 7)):
-            (run_root / name).mkdir(parents=True)
-            (run_root / name / "state.json").write_text(
-                json.dumps({"owner": f"/{name}/pontoon.yml", "pids": {"v": pid}})
-            )
-        cfg = _cfg(tmp_path / "mine", [_rand("vm")])
-        assert other_projects(cfg) == [("live", "/live/pontoon.yml", 1)]
-    finally:
-        proc.kill()
-        proc.wait()
+def test_other_projects_lists_running_ones_only(tmp_path, isolated_roots, pidfile_holder):
+    run_root, _ = isolated_roots
+    _run_vm(pidfile_holder, run_root / "live", "live", "v")
+    os.symlink("/live/pontoon.yml", run_root / "live" / project.OWNER_LINK)
+    dead = _run_vm(pidfile_holder, run_root / "dead", "dead", "v")
+    dead.kill()
+    dead.wait()
+    # Holds a lock, but its QEMU is named for another project.
+    _run_vm(pidfile_holder, run_root / "impostor", "elsewhere", "v")
+    cfg = _cfg(tmp_path / "mine", [_rand("vm")])
+    assert other_projects(cfg) == [("live", "/live/pontoon.yml", 1)]
 
 
 def test_colliding_tap_names_within_a_project_are_rejected(tmp_path):
@@ -254,102 +272,6 @@ def test_colliding_tap_names_within_a_project_are_rejected(tmp_path):
 def test_overlong_socket_path_is_rejected(tmp_path):
     with pytest.raises(SystemExit):
         _cfg(tmp_path / "p", [_rand("vm")], cli_name="n" * 100)
-
-
-# Pre-scoping (legacy) layout.
-
-
-def _legacy_state(legacy: Path, state: dict) -> None:
-    legacy.mkdir(parents=True, exist_ok=True)
-    (legacy / "state.json").write_text(json.dumps(state))
-
-
-def test_legacy_range_proven_by_its_qemu_initrd_is_adopted(tmp_path, isolated_roots):
-    _run_root, legacy = isolated_roots
-    vm = _rand("vm")
-    path = _compose(tmp_path / "range", [vm])
-    initrd = tmp_path / "range" / "vm" / "build" / f"initrd-{vm}.gz"
-    proc = _sleeper("-initrd", str(initrd))
-    try:
-        _legacy_state(legacy, {"pids": {vm: proc.pid}})
-        cfg = parse_compose(path)
-        apply_project(cfg)
-        assert cfg["_legacy"]
-        assert cfg["_run_dir"] == str(legacy)
-        assert cfg_bridge(cfg, NET) == f"br-{NET}"
-        assert cfg_tap(cfg, vm, 0) == tap_name(None, vm, 0)
-        assert cfg["_cid_base"] == 3
-    finally:
-        proc.kill()
-        proc.wait()
-
-
-def test_legacy_range_of_another_topology_is_not_adopted(tmp_path, isolated_roots):
-    _run_root, legacy = isolated_roots
-    vm = _rand("vm")
-    # Same VM name, but its QEMU booted another directory's initrd.
-    foreign_initrd = tmp_path / "elsewhere" / "vm" / "build" / f"initrd-{vm}.gz"
-    proc = _sleeper("-initrd", str(foreign_initrd))
-    try:
-        _legacy_state(legacy, {"pids": {vm: proc.pid}})
-        cfg = _cfg(tmp_path / "example", [vm])
-        assert not cfg["_legacy"]
-        assert cfg["_run_dir"] != str(legacy)
-        assert other_projects(cfg) == [("(pre-scoping layout)", str(legacy), 1)]
-    finally:
-        proc.kill()
-        proc.wait()
-
-
-def test_legacy_vm_unknown_to_this_topology_blocks_adoption(tmp_path, isolated_roots):
-    _run_root, legacy = isolated_roots
-    vm = _rand("vm")
-    path = _compose(tmp_path / "range", [vm])
-    initrd = tmp_path / "range" / "vm" / "build" / f"initrd-{vm}.gz"
-    proc = _sleeper("-initrd", str(initrd))
-    try:
-        _legacy_state(legacy, {"pids": {vm: proc.pid, _rand("other"): proc.pid}})
-        cfg = parse_compose(path)
-        assert not legacy_owns(cfg, json.loads((legacy / "state.json").read_text()))
-    finally:
-        proc.kill()
-        proc.wait()
-
-
-def test_legacy_without_live_vms_or_owner_is_not_adopted(tmp_path, isolated_roots):
-    _run_root, legacy = isolated_roots
-    _legacy_state(legacy, {"pids": {"vm": 2**22 + 7}})
-    assert not _cfg(tmp_path / "range", ["vm"])["_legacy"]
-
-
-def test_legacy_down_keeps_layout_until_network_down(tmp_path, isolated_roots):
-    _run_root, legacy = isolated_roots
-    vm = _rand("vm")
-    path = _compose(tmp_path / "range", [vm])
-    _legacy_state(legacy, {"owner": str(Path(path).resolve()), "pids": {}})
-    (legacy / f"{vm}.log").write_text("boot\n")
-
-    cfg = parse_compose(path)
-    apply_project(cfg)
-    assert cfg["_legacy"]
-
-    commands.cmd_down(cfg)
-    assert not (legacy / f"{vm}.log").exists()
-    assert json.loads((legacy / "state.json").read_text())["owner"] == cfg["_path"]
-
-    # Still the legacy layout on the next invocation.
-    again = parse_compose(path)
-    apply_project(again)
-    assert again["_legacy"]
-
-    # The random VM name has no TAP on this host, so teardown needs no root.
-    commands.cmd_teardown_net(again)
-    assert not legacy.exists()
-
-    after = parse_compose(path)
-    apply_project(after)
-    assert not after["_legacy"]
-    assert cfg_bridge(after, NET) != f"br-{NET}"
 
 
 # CLI.
@@ -383,19 +305,22 @@ def test_cli_rejects_invalid_project_name(tmp_path):
     assert "invalid project name" in out.stderr
 
 
-def test_ps_reports_this_project_and_names_the_others(tmp_path, isolated_roots, capsys):
-    run_root, legacy = isolated_roots
-    proc = _sleeper()
-    try:
-        vm = _rand("vm")
-        cfg = _cfg(tmp_path / "mine", [vm])
-        qemu.save_state({"pids": {vm: proc.pid}})
-        _legacy_state(legacy, {"pids": {_rand("old"): proc.pid}})
-        commands.cmd_status(cfg)
-    finally:
-        proc.kill()
-        proc.wait()
+def test_ps_reports_running_exited_and_not_created(tmp_path, isolated_roots, pidfile_holder, capsys):
+    run_root, _ = isolated_roots
+    running, exited, absent = _rand("run"), _rand("ex"), _rand("no")
+    cfg = _cfg(tmp_path / "mine", [running, exited, absent])
+    proc = _run_vm(pidfile_holder, Path(cfg["_run_dir"]), "mine", running)
+    gone = _run_vm(pidfile_holder, Path(cfg["_run_dir"]), "mine", exited)
+    gone.kill()
+    gone.wait()
+    qemu.prepare_vm_dirs(exited)
+    Path(qemu.qemu_log(exited)).write_text("qemu-system-x86_64: terminating on signal 9\n")
+    _run_vm(pidfile_holder, run_root / "other", "other", "v")
+
+    commands.cmd_status(cfg)
     out = capsys.readouterr().out
     assert f"project mine ({cfg['_run_dir']})" in out
-    assert f"[{vm}]" in out and f"pid={proc.pid}" in out
-    assert "(pre-scoping layout)" in out
+    assert f"[{running}] running pid={proc.pid}" in out
+    assert f"[{exited}] exited" in out and "terminating on signal 9" in out
+    assert f"[{absent}] not created" in out
+    assert "[other] 1 VMs running" in out
