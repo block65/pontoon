@@ -1,0 +1,52 @@
+version: "1"
+
+defaults:
+  kernel: ../single/vm/build/vmlinuz  # one kernel shared by the examples
+  alpine: "3.21"
+
+# Clear of a range on the default CIDs (3 up) and of the other examples.
+vsock:
+  cid_base: 110
+
+networks:
+  app-db:
+    subnet: 10.20.2.0/24
+
+services:
+  db:
+    memory: 128m
+    cpus: 1
+    layers:
+      - postgres
+    networks:
+      app-db:
+        ipv4_address: 10.20.2.10
+    kernel_args:
+      svc.start: postgres
+    # Over the network as the app user, so it passes only once web could log in.
+    healthcheck:
+      test: PGPASSWORD=supersecret psql -h 10.20.2.10 -U app -d production -tAc 'select 1'
+      interval: 1s
+      timeout: 3s
+      retries: 20
+      start_period: 2s
+
+  web:
+    memory: 64m
+    cpus: 1
+    depends_on:
+      db:
+        condition: service_healthy
+    layers:
+      - web
+    networks:
+      app-db:
+        ipv4_address: 10.20.2.20
+    kernel_args:
+      svc.start: web
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/"]
+      interval: 1s
+      timeout: 3s
+      retries: 5
+      start_period: 1s
