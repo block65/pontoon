@@ -26,6 +26,7 @@ from pontoon.qemu import (
     capture_file,
     captured_networks,
     console_sock,
+    env_digest,
     launch_vm,
     launch_vms,
     load_state,
@@ -309,20 +310,21 @@ def _initrd_mtime(cfg: dict[str, Any], vm: str) -> float | None:
 def _with_launches(
     state: dict[str, Any], cfg: dict[str, Any], pids: dict[str, int], launched: list[str]
 ) -> dict[str, Any]:
-    """The state after launching `launched`: the new pids and the initrd each booted, every other key kept.
+    """The state after launching `launched`: the new pids, the initrd and environment each booted, every other key kept.
 
     `up` compares a running VM's initrd against the one recorded here to find
     VMs to recreate, so a launch that drops the record makes `up` recreate VMs
     whose initrd never changed.
     """
     mtimes = dict(state.get("build_mtimes", {}))
+    digests = dict(state.get("env_digests", {}))
     for vm in launched:
-        mtime = _initrd_mtime(cfg, vm)
-        if mtime is None:
-            mtimes.pop(vm, None)
-        else:
-            mtimes[vm] = mtime
-    return {**state, "pids": pids, "build_mtimes": mtimes}
+        for record, value in ((mtimes, _initrd_mtime(cfg, vm)), (digests, env_digest(cfg["services"][vm]))):
+            if value is None:
+                record.pop(vm, None)
+            else:
+                record[vm] = value
+    return {**state, "pids": pids, "build_mtimes": mtimes, "env_digests": digests}
 
 
 def cmd_restart(cfg: dict[str, Any], vm_names: list[str] | None = None) -> None:
@@ -609,6 +611,18 @@ def cmd_up(cfg: dict[str, Any]) -> None:
             if os.path.exists(log_path):
                 open(log_path, "w").close()
 
+    # Unlike a rebuilt initrd, a changed environment does not recreate a
+    # running VM: it may hold state nobody asked to lose. Say how to apply it.
+    env_digests = state.get("env_digests", {})
+    env_changed = sorted(
+        vm for vm in running if vm in cfg["services"] and env_digests.get(vm) != env_digest(cfg["services"][vm])
+    )
+    if env_changed:
+        names = " ".join(env_changed)
+        print(
+            warn(f"up: environment changed since launch for {names}; `pontoon restart {names}` applies it"), flush=True
+        )
+
     to_start = [vm for vm in cfg["services"] if vm not in running]
 
     if not to_start:
@@ -643,6 +657,9 @@ def cmd_up(cfg: dict[str, Any]) -> None:
     # Launch in tiers based on depends_on
     tiers = cfg.get("_launch_order", [list(cfg["services"].keys())])
     all_pids: dict[str, int] = {}
+    # What the VMs left running were launched with; a fresh start has none.
+    prior = state if running else {}
+    launched: list[str] = []
 
     for tier in tiers:
         tier_vms = [vm for vm in tier if vm in to_start]
@@ -655,14 +672,8 @@ def cmd_up(cfg: dict[str, Any]) -> None:
 
         # Save state incrementally so partial progress is recoverable
         running.update(tier_pids)
-        new_mtimes: dict[str, float] = {}
-        for vm in running:
-            initrd = base_dir / "vm" / "build" / f"initrd-{vm}.gz"
-            if initrd.exists():
-                new_mtimes[vm] = initrd.stat().st_mtime
-            elif vm in build_mtimes:
-                new_mtimes[vm] = build_mtimes[vm]
-        save_state({"pids": dict(running), "build_mtimes": new_mtimes})
+        launched += tier_vms
+        save_state(_with_launches(prior, cfg, dict(running), launched))
 
         print(bold(f"up: waiting for {len(tier_pids)} VMs to boot..."), flush=True)
         try:

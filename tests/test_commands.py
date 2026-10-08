@@ -176,3 +176,25 @@ def test_restart_records_the_initrd_the_vm_booted(two_vms_launched, tmp_path):
     commands.cmd_restart(cfg, ["a"])
     assert saved[-1]["build_mtimes"]["a"] == mtime
     assert saved[-1]["pids"] == {"a": 99, "b": 2}
+
+
+def test_up_reports_a_changed_environment_without_recreating_the_vm(one_live_vm, capsys):
+    cfg, log, killed = one_live_vm
+    _write_log(log, 1, 1)
+    cfg["services"]["vm"]["environment"] = {"PASSWORD": "changed"}
+    # Recorded at launch with other values (here: none), so the digest differs.
+    commands.cmd_up(cfg)
+    out = capsys.readouterr().out
+    assert "environment changed since launch for vm" in out and "pontoon restart vm" in out, out
+    assert "all VMs up to date" in out
+    assert killed == []
+
+
+def test_up_is_quiet_about_an_environment_launched_as_is(one_live_vm, monkeypatch, capsys):
+    cfg, log, killed = one_live_vm
+    _write_log(log, 1, 1)
+    cfg["services"]["vm"]["environment"] = {"PASSWORD": "same"}
+    digest = qemu.env_digest(cfg["services"]["vm"])
+    monkeypatch.setattr(commands, "load_state", lambda: {"pids": {"vm": 4242}, "env_digests": {"vm": digest}})
+    commands.cmd_up(cfg)
+    assert "environment changed" not in capsys.readouterr().out

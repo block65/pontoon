@@ -8,6 +8,15 @@ from typing import Any
 
 import yaml
 
+from pontoon.environment import (
+    InterpolationError,
+    Lookup,
+    interpolate_tree,
+    project_lookup,
+    service_environment,
+    warn_unset,
+)
+
 
 def parse_compose(path: str) -> dict[str, Any]:
     """Load and validate a pontoon.yml, resolving paths relative to its location."""
@@ -15,6 +24,12 @@ def parse_compose(path: str) -> dict[str, Any]:
         raw = yaml.safe_load(f)
 
     base = Path(path).parent
+    try:
+        lookup = project_lookup(base)
+        raw = _interpolate(raw, lookup)
+    except InterpolationError as e:
+        print(f"error: {e}", file=sys.stderr)
+        raise SystemExit(1) from None
     defaults = raw.get("defaults", {})
 
     # Resolve kernel/initrd paths relative to pontoon.yml location
@@ -34,12 +49,35 @@ def parse_compose(path: str) -> dict[str, Any]:
         "_path": str(Path(path).resolve()),
     }
 
+    _resolve_environments(cfg, base, lookup)
     cfg["_links"] = _resolve_links(cfg)
     _validate_captures(cfg)
     _validate_healthchecks(cfg)
     _validate_depends_on(cfg)
     cfg["_launch_order"] = _resolve_launch_order(cfg)
     return cfg
+
+
+def _interpolate(raw: Any, lookup: Lookup) -> Any:
+    """Expand `${VAR}` in every value of pontoon.yml, warning once per variable left blank, as compose does."""
+    unset: set[str] = set()
+    raw = interpolate_tree(raw, lookup, unset)
+    warn_unset(unset)
+    return raw
+
+
+def _resolve_environments(cfg: dict[str, Any], base: Path, lookup: Lookup) -> None:
+    """Replace each service's `environment` and `env_file` with the one environment its VM gets."""
+    for vm_name, svc in cfg["services"].items():
+        try:
+            env = service_environment(svc, base, lookup, vm_name)
+        except InterpolationError as e:
+            print(f"error: {e}", file=sys.stderr)
+            raise SystemExit(1) from None
+        svc.pop("env_file", None)
+        svc.pop("environment", None)
+        if env:
+            svc["environment"] = env
 
 
 def _resolve_links(cfg: dict[str, Any]) -> dict[str, dict[str, str]]:

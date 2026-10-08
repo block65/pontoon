@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import os
+import secrets
+import shutil
 import signal
 import subprocess
 import time
@@ -11,6 +14,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from pontoon.compose import parse_memory
+from pontoon.environment import render_guest_env
 from pontoon.network import cfg_tap, mac_for_vm
 
 # Each project keeps its runtime state in RUN_ROOT/<project>.  LEGACY_DIR is
@@ -60,6 +64,16 @@ def vm_log(vm_name: str) -> str:
 
 def share_dir(vm_name: str) -> str:
     return f"{run_dir()}/share/{vm_name}"
+
+
+# The guest init sources this file from the VM's share and deletes it. It
+# travels over 9p, not the kernel cmdline, because every host user can read a
+# process's cmdline and values may be secrets.
+GUEST_ENV_NAME = ".pontoon-env"
+
+
+def guest_env_file(vm_name: str) -> str:
+    return f"{share_dir(vm_name)}/{GUEST_ENV_NAME}"
 
 
 def capture_dir() -> str:
@@ -345,6 +359,75 @@ def build_qemu_cmd(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any]) -> li
     ]
 
 
+# ── guest environment ─────────────────────────────────────────────────────────
+
+
+def _remove_share_entry(path: str) -> None:
+    """Remove whatever the guest may have left at `path`, never following a link it planted."""
+    try:
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path)
+        else:
+            os.unlink(path)
+    except FileNotFoundError:
+        pass
+
+
+def _sudo_ids() -> tuple[int, int] | None:
+    """The invoking user's uid and gid when running as root via sudo, as QEMU then runs (see _drop_privs_preexec)."""
+    sudo_uid = os.environ.get("SUDO_UID")
+    if os.getuid() != 0 or not sudo_uid:
+        return None
+    return int(sudo_uid), int(os.environ.get("SUDO_GID") or sudo_uid)
+
+
+def write_guest_env(vm_name: str, svc: dict[str, Any]) -> None:
+    """Put the service's environment where its init reads it at boot, readable only by the user QEMU runs as.
+
+    Written fresh on every launch, so a value changed in pontoon.yml or a
+    dotenv file reaches the VM on its next start without a rebuild, and
+    anything the guest wrote to the share in its place is discarded.
+    """
+    path = guest_env_file(vm_name)
+    _remove_share_entry(path)
+    env = svc.get("environment") or {}
+    if not env:
+        return
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        ids = _sudo_ids()
+        if ids:
+            os.fchown(f.fileno(), *ids)
+        f.write(render_guest_env(env))
+
+
+def _env_key() -> bytes:
+    """The project's key for env_digest, made on first use and readable only by its user."""
+    path = f"{run_dir()}/env.key"
+    os.makedirs(run_dir(), exist_ok=True)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except FileExistsError:
+        with open(path, "rb") as f:
+            return f.read()
+    key = secrets.token_bytes(32)
+    with os.fdopen(fd, "wb") as f:
+        f.write(key)
+    return key
+
+
+def env_digest(svc: dict[str, Any]) -> str | None:
+    """A keyed digest of the service's environment, for telling whether it changed since launch.
+
+    Keyed so the digest kept in the project state, which other host users can
+    read, cannot be used to guess the values.
+    """
+    env = svc.get("environment") or {}
+    if not env:
+        return None
+    return hmac.new(_env_key(), render_guest_env(env).encode(), "sha256").hexdigest()
+
+
 # ── VM launch ─────────────────────────────────────────────────────────────────
 
 
@@ -359,6 +442,7 @@ def _drop_privs_preexec() -> None:
 
 def launch_vm(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any]) -> int:
     os.makedirs(share_dir(vm_name), exist_ok=True)
+    write_guest_env(vm_name, svc)
     if captured_networks(svc):
         os.makedirs(capture_dir(), exist_ok=True)
     cmd = build_qemu_cmd(vm_name, svc, cfg)

@@ -9,6 +9,7 @@
 #   net.masquerade=ethN                    NAT traffic leaving ethN
 #   svc.pre=a,b                            /svc/<name>/start.sh, run to completion
 #   svc.start=a,b                          /svc/<name>/start.sh, backgrounded
+# and the service environment from /mnt/share/.pontoon-env (see below).
 set -e
 
 mount -t proc none /proc
@@ -95,6 +96,16 @@ mkdir -p /mnt/share
 mount -t 9p -o trans=virtio,version=9p2000.L hostshare /mnt/share 2>/dev/null || true
 
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# The service's environment (pontoon.yml environment: and env_file:), written
+# to the share for this boot as `export NAME='value'` lines. It comes this way
+# rather than on the kernel cmdline, which every host user can read. Exported
+# here, it reaches every service below and both console shells, so pontoon
+# exec sees it too; the file is deleted once read.
+if [ -f /mnt/share/.pontoon-env ]; then
+    . /mnt/share/.pontoon-env
+    rm -f /mnt/share/.pontoon-env
+fi
 
 # Pre-start scripts run to completion before any daemon, so a policy such as an
 # egress filter is in force before anything can use the network. A
