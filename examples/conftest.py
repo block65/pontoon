@@ -69,9 +69,14 @@ class Range:
         with mock.patch.dict(os.environ, self.env, clear=True):
             apply_project(self.cfg, self.project)
 
-    def pontoon(self, *args: str, timeout: float = 60, check: bool = True) -> subprocess.CompletedProcess[str]:
+    def pontoon(
+        self, *args: str, timeout: float = 60, check: bool = True, env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        """Run pontoon on this example; `env` adds to its shell environment, as `VAR=value pontoon ...` would."""
         cmd = [sys.executable, "-m", "pontoon", "-p", self.project, *args]
-        proc = subprocess.run(cmd, cwd=self.dir, env=self.env, capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run(
+            cmd, cwd=self.dir, env={**self.env, **(env or {})}, capture_output=True, text=True, timeout=timeout
+        )
         if check and proc.returncode != 0:
             pytest.fail(
                 f"`pontoon {shlex.join(args)}` exited {proc.returncode}\n"
