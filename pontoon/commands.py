@@ -25,7 +25,9 @@ from pontoon.qemu import (
     launch_vm,
     launch_vms,
     load_state,
+    log_contains,
     pid_alive,
+    read_log_tail,
     run_dir,
     save_state,
     vm_log,
@@ -495,13 +497,7 @@ def cmd_up(cfg: dict[str, Any]) -> None:
     running: dict[str, int] = {}
     zombie: dict[str, int] = {}
     for vm, pid in alive.items():
-        log_path = vm_log(vm)
-        try:
-            with open(log_path, errors="replace") as f:
-                booted = BOOT_TOKEN in f.read()
-        except OSError:
-            booted = False
-        if booted:
+        if log_contains(vm_log(vm), BOOT_TOKEN.encode()):
             running[vm] = pid
         else:
             zombie[vm] = pid
@@ -719,13 +715,7 @@ def cmd_status(cfg: dict[str, Any]) -> None:
     for vm_name in cfg["services"]:
         pid = pids.get(vm_name)
         if pid and pid_alive(pid):
-            log_path = vm_log(vm_name)
-            try:
-                with open(log_path, errors="replace") as f:
-                    booted = BOOT_TOKEN in f.read()
-            except OSError:
-                booted = False
-            if booted:
+            if log_contains(vm_log(vm_name), BOOT_TOKEN.encode()):
                 sock = console_sock(vm_name)
                 sock_ok = os.path.exists(sock)
                 print(
@@ -761,10 +751,7 @@ def cmd_logs(cfg: dict[str, Any], vm_name: str | None = None, lines: int = 50) -
         if not os.path.exists(log_path):
             print(f"no log found for {vm_name} at {log_path}", file=sys.stderr)
             return
-        with open(log_path) as f:
-            all_lines = f.readlines()
-        for line in all_lines[-lines:]:
-            print(line, end="")
+        print(read_log_tail(log_path, lines), end="")
     else:
         targets = {vm: vm_log(vm) for vm in cfg["services"]}
         audit = os.path.join(run_dir(), "mcp-audit.log")
