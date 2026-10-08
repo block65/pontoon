@@ -6,6 +6,8 @@ start: |
   chown -R postgres:postgres /var/lib/postgresql /run/postgresql
   if [ ! -f "$PGDATA/PG_VERSION" ]; then
     su -s /bin/sh postgres -c "initdb -D $PGDATA"
+    # initdb admits TCP from loopback only; other VMs log in with a password.
+    echo "host all all 0.0.0.0/0 scram-sha-256" >> "$PGDATA/pg_hba.conf"
   fi
   su -s /bin/sh postgres -c "pg_ctl -D $PGDATA -o \"-c listen_addresses='*'\" -l /tmp/postgres.log start"
   sleep 2
