@@ -6,6 +6,7 @@ import fcntl
 import hashlib
 import os
 import shutil
+import socket
 import struct
 import subprocess
 import time
@@ -373,28 +374,22 @@ def build_qemu_cmd(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any]) -> li
     cmdline = build_kernel_cmdline(vm_name, svc, cfg)
 
     link_nets = cfg.get("_links", {})
-    link_ports = cfg.get("_link_ports", {})
+    link_socks = cfg.get("_link_socks", {})
 
     netdev_args: list[str] = []
     for iface_idx, net_name in enumerate(networks.keys()):
         mac = mac_for_vm(vm_name, iface_idx)
         netdev_id = f"net{iface_idx}"
         if net_name in link_nets:
-            port = link_ports[net_name]
+            listen = link_socks[net_name]
             if link_nets[net_name]["listener"] == vm_name:
-                netdev_args += [
-                    "-netdev",
-                    f"socket,id={netdev_id},listen=:{port}",
-                    "-device",
-                    f"virtio-net-device,netdev={netdev_id},mac={mac}",
-                ]
+                # QEMU takes pontoon's listening socket as is: it was bound to
+                # loopback and listening before either end launched.
+                netdev = f"stream,id={netdev_id},server=on,addr.type=fd,addr.str={listen.fileno()}"
             else:
-                netdev_args += [
-                    "-netdev",
-                    f"socket,id={netdev_id},connect=127.0.0.1:{port}",
-                    "-device",
-                    f"virtio-net-device,netdev={netdev_id},mac={mac}",
-                ]
+                host, port = listen.getsockname()
+                netdev = f"stream,id={netdev_id},server=off,addr.type=inet,addr.host={host},addr.port={port}"
+            netdev_args += ["-netdev", netdev, "-device", f"virtio-net-device,netdev={netdev_id},mac={mac}"]
         else:
             tap = cfg_tap(cfg, vm_name, iface_idx)
             netdev_args += [
@@ -562,6 +557,7 @@ def launch_vm(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any]) -> int:
         give_to_owner(log_path)
         proc = subprocess.Popen(
             cmd,
+            pass_fds=link_fds(vm_name, cfg),
             stdin=subprocess.DEVNULL,
             stdout=log_f,
             stderr=subprocess.STDOUT,
@@ -582,20 +578,40 @@ def launch_vm(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any]) -> int:
     raise LaunchError(f"QEMU for {vm_name!r} did not lock {pid_file(vm_name)} within {QEMU_START_TIMEOUT_S:g}s")
 
 
-def alloc_link_ports(cfg: dict[str, Any]) -> dict[str, int]:
-    """Allocate an ephemeral host port for each link network."""
-    import socket as _socket
+def open_link_sockets(cfg: dict[str, Any]) -> dict[str, socket.socket]:
+    """A listening socket on a free loopback port for each link network.
 
-    ports: dict[str, int] = {}
-    for net_name in cfg.get("_links", {}):
-        with _socket.socket() as s:
-            s.bind(("", 0))
-            ports[net_name] = s.getsockname()[1]
-    return ports
+    Bound and listening here, then handed to the listener's QEMU, so the port
+    is never free between choosing it and QEMU taking it, and a connector
+    launched first still connects. Loopback only: nothing off the host can
+    reach a link. The caller closes them once both ends have launched.
+    """
+    socks: dict[str, socket.socket] = {}
+    try:
+        for net_name in cfg.get("_links", {}):
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            socks[net_name] = s
+            s.bind(("127.0.0.1", 0))
+            s.listen(1)
+    except OSError:
+        close_link_sockets(socks)
+        raise
+    return socks
+
+
+def close_link_sockets(socks: dict[str, socket.socket]) -> None:
+    for s in socks.values():
+        s.close()
+
+
+def link_fds(vm_name: str, cfg: dict[str, Any]) -> tuple[int, ...]:
+    """The listening sockets the VM's QEMU inherits: one per link network it listens on."""
+    socks = cfg.get("_link_socks", {})
+    return tuple(socks[net].fileno() for net, ends in cfg.get("_links", {}).items() if ends["listener"] == vm_name)
 
 
 def launch_vms(cfg: dict[str, Any], only: list[str]) -> dict[str, int]:
-    """Launch `only`, link-network listeners first; cfg["_link_ports"] must already be allocated.
+    """Launch `only`, link-network listeners first; cfg["_link_socks"] must already be open.
 
     Both ends of a link network must be launched with the same allocation,
     even when depends_on puts them in different tiers.

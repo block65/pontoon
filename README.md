@@ -209,6 +209,8 @@ networks:
     link: true
 ```
 
+The socket is a TCP stream on a free loopback port. Pontoon binds it to 127.0.0.1 and has it listening before either end launches, then hands it to the QEMU of the first of the two VMs in `services`; the second connects to it. The port is never free for something else to take in between, and nothing off the host can reach it. Any local user can connect to a loopback port, so a link is no barrier against other users on the same host.
+
 ### Packet capture
 
 Set `capture` on a VM's network attachment and QEMU writes every frame that NIC sends or receives to a pcap, on bridged and link networks alike. QEMU writes it as the user it runs as, so neither capturing nor reading needs root.

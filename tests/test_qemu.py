@@ -1,5 +1,6 @@
 """Tests for QEMU command builder."""
 
+import socket
 import tracemalloc
 
 import pytest
@@ -165,8 +166,9 @@ def test_build_qemu_cmd_microvm():
     assert "microvm" in cmd[idx + 1]
 
 
-def _make_link_cfg() -> dict:
-    return {
+@pytest.fixture
+def link_cfg():
+    cfg = {
         "defaults": {"kernel": "/tmp/vmlinuz"},
         "networks": {"wire": {"link": True}},
         "services": {
@@ -175,27 +177,49 @@ def _make_link_cfg() -> dict:
         },
         "_base": "/tmp",
         "_links": {"wire": {"listener": "entry", "connector": "exit"}},
-        "_link_ports": {"wire": 54321},
     }
+    cfg["_link_socks"] = qemu.open_link_sockets(cfg)
+    yield cfg
+    qemu.close_link_sockets(cfg["_link_socks"])
 
 
-def test_link_listener_uses_socket_listen():
-    cfg = _make_link_cfg()
-    cmd = build_qemu_cmd("entry", cfg["services"]["entry"], cfg)
-    assert any("socket" in a and "listen=:54321" in a for a in cmd)
+def _netdev(cmd: list[str]) -> str:
+    return cmd[cmd.index("-netdev") + 1]
+
+
+def test_link_socket_listens_on_loopback_only(link_cfg):
+    sock = link_cfg["_link_socks"]["wire"]
+    assert sock.getsockname()[0] == "127.0.0.1"
+    assert sock.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN) == 1
+
+
+def test_link_port_stays_taken_and_accepts_before_any_qemu_runs(link_cfg):
+    """No gap between choosing the port and QEMU binding it, and no ordering the connector depends on."""
+    port = link_cfg["_link_socks"]["wire"].getsockname()[1]
+    with socket.socket() as other, pytest.raises(OSError):
+        other.bind(("127.0.0.1", port))
+    with socket.create_connection(("127.0.0.1", port), timeout=1):
+        pass
+
+
+def test_link_listener_takes_pontoons_listening_socket(link_cfg):
+    fd = link_cfg["_link_socks"]["wire"].fileno()
+    cmd = build_qemu_cmd("entry", link_cfg["services"]["entry"], link_cfg)
+    assert _netdev(cmd) == f"stream,id=net0,server=on,addr.type=fd,addr.str={fd}"
+    assert qemu.link_fds("entry", link_cfg) == (fd,)
     assert not any("tap" in a for a in cmd)
 
 
-def test_link_connector_uses_socket_connect():
-    cfg = _make_link_cfg()
-    cmd = build_qemu_cmd("exit", cfg["services"]["exit"], cfg)
-    assert any("socket" in a and "connect=127.0.0.1:54321" in a for a in cmd)
+def test_link_connector_connects_to_the_loopback_port(link_cfg):
+    port = link_cfg["_link_socks"]["wire"].getsockname()[1]
+    cmd = build_qemu_cmd("exit", link_cfg["services"]["exit"], link_cfg)
+    assert _netdev(cmd) == f"stream,id=net0,server=off,addr.type=inet,addr.host=127.0.0.1,addr.port={port}"
+    assert qemu.link_fds("exit", link_cfg) == ()
     assert not any("tap" in a for a in cmd)
 
 
-def test_link_kernel_cmdline_still_assigns_ip():
-    cfg = _make_link_cfg()
-    cmdline = build_kernel_cmdline("entry", cfg["services"]["entry"], cfg)
+def test_link_kernel_cmdline_still_assigns_ip(link_cfg):
+    cmdline = build_kernel_cmdline("entry", link_cfg["services"]["entry"], link_cfg)
     assert "net.ip=eth0:10.99.9.1/24" in cmdline
 
 

@@ -30,15 +30,16 @@ from pontoon.project import (
 from pontoon.qemu import (
     EXITED,
     NOT_CREATED,
-    alloc_link_ports,
     audit_log,
     booted_stale,
     capture_file,
     captured_networks,
+    close_link_sockets,
     console_sock,
     env_changed,
     launch_vms,
     log_contains,
+    open_link_sockets,
     qemu_log,
     read_log_tail,
     run_dir,
@@ -315,7 +316,7 @@ def _resolve_vm_names(cfg: dict[str, Any], names: list[str] | None) -> list[str]
 def _check_links(cfg: dict[str, Any], vms: list[str]) -> dict[str, int]:
     """Refuse to launch one end of a link network while its other end keeps running; returns the VMs left running.
 
-    Each launch allocates fresh link ports, which the running end would never learn.
+    Each launch opens fresh link sockets, which the running end would never learn.
     """
     running = running_vms([vm for vm in cfg["services"] if vm not in vms])
     for net_name, link in cfg.get("_links", {}).items():
@@ -335,7 +336,7 @@ def _check_links(cfg: dict[str, Any], vms: list[str]) -> dict[str, int]:
 def _launch(cfg: dict[str, Any], vms: list[str], verb: str) -> None:
     """Launch `vms` in depends_on tiers, each booted and healthy before the next starts.
 
-    Link networks get their ports once for the whole launch, so ends in
+    Link networks get their sockets once for the whole launch, so ends in
     different tiers still meet.
     """
     if not vms:
@@ -350,21 +351,25 @@ def _launch(cfg: dict[str, Any], vms: list[str], verb: str) -> None:
     check_cids(cfg, vms, set(running.values()))
 
     claim_project(cfg)
-    cfg["_link_ports"] = alloc_link_ports(cfg)
-    tiers = cfg.get("_launch_order", [list(cfg["services"].keys())])
-    for tier in tiers:
-        tier_vms = [vm for vm in tier if vm in vms]
-        if not tier_vms:
-            continue
-        print(bold(f"{verb}: launching tier ({', '.join(tier_vms)})..."), flush=True)
-        try:
-            launch_vms(cfg, tier_vms)
-            print(bold(f"{verb}: waiting for {len(tier_vms)} VMs to boot..."), flush=True)
-            wait_ready(tier_vms, timeout=120)
-            wait_healthy(cfg, tier_vms)
-        except RuntimeError as e:
-            print(f"error: {e}", file=sys.stderr)
-            raise SystemExit(1) from e
+    cfg["_link_socks"] = open_link_sockets(cfg)
+    try:
+        tiers = cfg.get("_launch_order", [list(cfg["services"].keys())])
+        for tier in tiers:
+            tier_vms = [vm for vm in tier if vm in vms]
+            if not tier_vms:
+                continue
+            print(bold(f"{verb}: launching tier ({', '.join(tier_vms)})..."), flush=True)
+            try:
+                launch_vms(cfg, tier_vms)
+                print(bold(f"{verb}: waiting for {len(tier_vms)} VMs to boot..."), flush=True)
+                wait_ready(tier_vms, timeout=120)
+                wait_healthy(cfg, tier_vms)
+            except RuntimeError as e:
+                print(f"error: {e}", file=sys.stderr)
+                raise SystemExit(1) from e
+    finally:
+        # A listener's QEMU keeps the copy it inherited.
+        close_link_sockets(cfg.pop("_link_socks"))
 
 
 def _stop(running: dict[str, int], verb: str) -> None:

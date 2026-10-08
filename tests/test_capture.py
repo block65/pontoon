@@ -9,7 +9,7 @@ import yaml
 from pontoon import mcp, qemu
 from pontoon.commands import resolve_capture
 from pontoon.compose import parse_compose
-from pontoon.qemu import build_qemu_cmd, capture_file
+from pontoon.qemu import build_qemu_cmd, capture_file, close_link_sockets, open_link_sockets
 
 
 @pytest.fixture(autouse=True)
@@ -78,11 +78,14 @@ def test_capture_works_on_both_ends_of_a_link(tmp_path):
         {"a": {"networks": {"wire": {"capture": True}}}, "b": {"networks": {"wire": {"capture": True}}}},
         networks={"wire": {"link": True}},
     )
-    cfg["_link_ports"] = {"wire": 54321}
-    for vm in ("a", "b"):
-        cmd = build_qemu_cmd(vm, cfg["services"][vm], cfg)
-        assert _dumps(cmd) == [f"filter-dump,id=capture0,netdev=net0,file={capture_file(vm, 'wire')}"]
-        assert any(a.startswith("socket,id=net0,") for a in cmd)
+    cfg["_link_socks"] = open_link_sockets(cfg)
+    try:
+        for vm in ("a", "b"):
+            cmd = build_qemu_cmd(vm, cfg["services"][vm], cfg)
+            assert _dumps(cmd) == [f"filter-dump,id=capture0,netdev=net0,file={capture_file(vm, 'wire')}"]
+            assert any(a.startswith("stream,id=net0,") for a in cmd)
+    finally:
+        close_link_sockets(cfg["_link_socks"])
 
 
 @pytest.mark.parametrize("bad", ["yes", 1, {"snaplen": 0}, {"snaplen": "big"}, {"snaplen": True}, {"size": 1}])

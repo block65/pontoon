@@ -118,6 +118,12 @@ argv = sys.argv
 if "--fail" in argv:
     print("qemu-system-x86_64: -device bogus: device not found", file=sys.stderr)
     sys.exit(1)
+if "--listen-fd" in argv:
+    import socket
+    s = socket.socket(fileno=int(argv[argv.index("--listen-fd") + 1]))
+    if not s.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN):
+        print("qemu-system-x86_64: link fd is not a listening socket", file=sys.stderr)
+        sys.exit(1)
 fd = os.open(argv[argv.index("-pidfile") + 1], os.O_WRONLY | os.O_CREAT, 0o600)
 fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 time.sleep(60)
@@ -129,6 +135,7 @@ def fake_launch(tmp_path, monkeypatch):
     def build(vm_name, svc, cfg):
         argv = [sys.executable, "-c", _FAKE_QEMU, "-name", f"guest={qemu.qemu_name('proj', vm_name)}"]
         argv += ["-pidfile", qemu.pid_file(vm_name)]
+        argv += [a for fd in qemu.link_fds(vm_name, cfg) for a in ("--listen-fd", str(fd))]
         return argv + (["--fail"] if svc.get("fail") else [])
 
     monkeypatch.setattr(qemu, "build_qemu_cmd", build)
@@ -149,6 +156,17 @@ def test_launch_returns_once_qemu_holds_its_pidfile(fake_launch):
         assert os.stat(d).st_mode & 0o777 == 0o700
     with pytest.raises(qemu.LaunchError, match="already running"):
         qemu.launch_vm("vm", cfg["services"]["vm"], cfg)
+
+
+def test_link_listener_inherits_pontoons_listening_socket(fake_launch):
+    cfg = fake_launch
+    cfg["services"]["peer"] = {}
+    cfg["_links"] = {"wire": {"listener": "vm", "connector": "peer"}}
+    cfg["_link_socks"] = qemu.open_link_sockets(cfg)
+    try:
+        qemu.launch_vm("vm", cfg["services"]["vm"], cfg)
+    finally:
+        qemu.close_link_sockets(cfg["_link_socks"])
 
 
 def test_launch_reports_qemu_exiting_at_startup(fake_launch):

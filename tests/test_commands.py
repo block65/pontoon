@@ -227,13 +227,15 @@ def test_restart_of_one_vm_launches_only_it(tiered):
     assert [e for e in events if e[0] == "launch"] == [("launch", ("app",))]
 
 
-def test_link_ports_are_shared_across_tiers(tiered, monkeypatch):
+def test_link_sockets_are_shared_across_tiers_and_closed_after(tiered, monkeypatch):
     cfg, events = tiered
     cfg["_links"] = {"wire": {"listener": "db", "connector": "web"}}
     seen = []
-    monkeypatch.setattr(commands, "launch_vms", lambda cfg, vms: seen.append(dict(cfg["_link_ports"])) or {})
+    monkeypatch.setattr(commands, "launch_vms", lambda cfg, vms: seen.append(cfg["_link_socks"]["wire"]) or {})
     commands.cmd_restart(cfg, ["db", "app", "web"])
-    assert len(seen) == 3 and seen[0] == seen[2]
+    assert len(seen) == 3 and seen[0] is seen[2]
+    assert seen[0].fileno() == -1, "pontoon kept its copy of the link socket open after the launch"
+    assert "_link_socks" not in cfg
 
 
 def test_restarting_one_end_of_a_link_is_refused(tiered):
