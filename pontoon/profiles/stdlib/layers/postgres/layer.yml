@@ -1,15 +1,18 @@
 packages:
   - postgresql16
+# PGDATA is on the guest's tmpfs root, so every byte of it is RAM: 1 MB WAL
+# segments instead of 16 MB, and a buffer pool that only duplicates those
+# files capped at 16 MB rather than growing to the 128 MB default.
 start: |
   PGDATA=/var/lib/postgresql/16/data
   mkdir -p "$PGDATA" /run/postgresql
   chown -R postgres:postgres /var/lib/postgresql /run/postgresql
   if [ ! -f "$PGDATA/PG_VERSION" ]; then
-    su -s /bin/sh postgres -c "initdb -D $PGDATA"
+    su -s /bin/sh postgres -c "initdb --wal-segsize=1 -D $PGDATA"
     # initdb admits TCP from loopback only; other VMs log in with a password.
     echo "host all all 0.0.0.0/0 scram-sha-256" >> "$PGDATA/pg_hba.conf"
   fi
-  su -s /bin/sh postgres -c "pg_ctl -D $PGDATA -o \"-c listen_addresses='*'\" -l /tmp/postgres.log start"
+  su -s /bin/sh postgres -c "pg_ctl -D $PGDATA -o \"-c listen_addresses='*' -c shared_buffers=16MB\" -l /tmp/postgres.log start"
   sleep 2
   su -s /bin/sh postgres -c "psql -c \"CREATE USER app WITH PASSWORD 'supersecret';\" 2>/dev/null || true"
   su -s /bin/sh postgres -c "psql -c \"CREATE DATABASE production OWNER app;\" 2>/dev/null || true"
