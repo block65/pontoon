@@ -86,7 +86,8 @@ Every topology runs as a project, as in docker compose. The project name namespa
 
 | Resource | Name |
 |---|---|
-| Runtime state, sockets, logs | `/tmp/pontoon-projects/<project>/` |
+| Runtime files (pidfiles, sockets, 9p shares) | `$XDG_RUNTIME_DIR/pontoon/<project>/<vm>/` |
+| Logs and captures | `$XDG_STATE_HOME/pontoon/<project>/<vm>/` (default `~/.local/state`) |
 | Bridge | `pb<hash>-<network>`; networks longer than 8 characters are shortened to 5 characters plus a hash |
 | TAP | `t<hash><vm prefix><vm hash>e<index>` |
 
@@ -105,18 +106,38 @@ vsock:
 
 or `PONTOON_CID_BASE=100`, which takes precedence.
 
-#### Ranges started before project scoping
+#### Where VM state lives
 
-An older pontoon kept one global project in `/tmp/pontoon` with bridges named `br-<network>`. When the VMs recorded there were booted from this `pontoon.yml`'s initrds, pontoon keeps using that layout for it, including its interface names and CIDs, so `ps`, `down`, `restart` and the rest work on the running range. A pre-scoping range that belongs to another topology is reported by `ps` and never touched. The project moves to the scoped layout once its old interfaces are gone:
+Pontoon has no daemon and no state database. `pontoon up` launches detached QEMUs and exits; every later command reads what is running from the filesystem and `/proc`. Pontoon is per-user: each user's projects live under that user's directories.
 
 ```
-pontoon down
-sudo pontoon network down   # removes br-<network>, tap-* and /tmp/pontoon
-sudo pontoon network up     # creates scoped names
-pontoon up
+$XDG_RUNTIME_DIR/pontoon/            /run/user/<uid>/pontoon unless set
+  <project>/                         0700
+    compose -> /path/to/pontoon.yml  the compose file that owns the project
+    <vm>/                            exists from the VM's first launch until `down`
+      pid                            QEMU's -pidfile, locked while QEMU runs
+      booted                         initrd mtime and environment digest of this boot
+      console.sock  mcp.sock         serial consoles
+      share/                         9p share (vm_cp, .pontoon-env)
+$XDG_STATE_HOME/pontoon/             ~/.local/state/pontoon unless set
+  <project>/
+    mcp-audit.log
+    <vm>/
+      console.log  qemu.log          this boot; the previous boot's as *.log.1
+      <network>.pcap                 captured traffic, restarted on each launch
 ```
 
-Any host-side configuration that names `br-<network>` must then use the new bridge name, shown by `pontoon ps`.
+- **Running:** QEMU holds a POSIX lock on its pidfile for as long as it runs, and the kernel drops it when QEMU dies, however it dies. A VM is running when that lock is held by a process whose `/proc/<pid>/cmdline` carries `-name guest=pontoon.<project>.<vm>`. A pid alone is never trusted.
+- **Exited:** the VM's directory exists and nothing holds the lock, after `stop`, `kill` or a crash. `pontoon ps` shows the last lines QEMU or the guest console wrote.
+- **Not created:** no directory for the VM.
+- **Rebuilt:** `up` compares each running VM's `booted` record with its initrd and recreates only VMs whose initrd changed; it reports, but does not apply, a changed environment.
+- **Ownership:** the `compose` link names the `pontoon.yml` that owns the project; another file with the same project name is refused while the project has running VMs.
+
+`pontoon down` stops the project's VMs and removes its runtime directory. Logs and captures stay for a post-mortem; `pontoon down --purge` removes them too.
+
+Under `sudo`, the runtime directory is `/run/user/$SUDO_UID` and the state directory is under the invoking user's home, and QEMU runs as that user. Run as root without sudo (a router, for example), pontoon uses `/run/pontoon` and `/var/lib/pontoon`. With no runtime directory (`XDG_RUNTIME_DIR` unset and no `/run/user/<uid>`), commands that run VMs fail with an error rather than fall back to `/tmp`.
+
+logind removes `/run/user/<uid>` when the user's last session ends, unless lingering is enabled (`loginctl enable-linger`), but QEMUs it started keep running. `pontoon ps` finds such QEMUs by name and reports them as orphaned; `pontoon down` stops them.
 
 ### Services
 
@@ -158,7 +179,7 @@ Dotenv files (`.env` and `env_file`) take `KEY=VALUE` lines, an optional `export
 
 `pontoon config` prints each service's resolved `environment`, `env_file` merged in, unmasked, as `docker compose config` does; treat its output as holding any secrets the environment holds.
 
-The environment is not built into the initrd. Pontoon writes it at each launch to `.pontoon-env` in the VM's 9p share (`/tmp/pontoon-projects/<project>/share/<vm>/`, mode 0600), and the stdlib init sources it after mounting the share and deletes it. A changed value therefore takes effect on the VM's next `up`, `start` or `restart`, without `pontoon build`. Values never go on the kernel or QEMU command line, which every host user can read in `ps`. `up` does not recreate a running VM whose environment changed; it names the VMs and the `pontoon restart` that applies it. A project `init.sh` that replaces the stdlib init reads the same file to support `environment`.
+The environment is not built into the initrd. Pontoon writes it at each launch to `.pontoon-env` in the VM's 9p share (`$XDG_RUNTIME_DIR/pontoon/<project>/<vm>/share/`, mode 0600), and the stdlib init sources it after mounting the share and deletes it. A changed value therefore takes effect on the VM's next `up`, `start` or `restart`, without `pontoon build`. Values never go on the kernel or QEMU command line, which every host user can read in `ps`. `up` does not recreate a running VM whose environment changed; it names the VMs and the `pontoon restart` that applies it. A project `init.sh` that replaces the stdlib init reads the same file to support `environment`.
 
 ### Networks
 
@@ -240,9 +261,9 @@ Commands follow `docker compose` conventions where applicable. Global options: `
 | Command | Description |
 |---|---|
 | `pontoon up` | Start all VMs. Detects and recreates VMs with changed initrds. |
-| `pontoon down` | Stop all VMs and clean up state. |
-| `pontoon restart [vm ...]` | Restart all or specific VMs. |
-| `pontoon stop [vm ...]` | Stop VMs without removing state. |
+| `pontoon down [--purge]` | Stop all VMs and remove their runtime files. `--purge` also removes logs and captures. |
+| `pontoon restart [vm ...]` | Restart all or specific VMs, in `depends_on` order like `up`. |
+| `pontoon stop [vm ...]` | Stop VMs, keeping their runtime directories; `ps` shows them exited. |
 | `pontoon start [vm ...]` | Start previously stopped VMs. |
 | `pontoon kill [-s SIGNAL] [vm ...]` | Send a signal to VMs (default: SIGKILL). |
 
@@ -257,7 +278,7 @@ Commands follow `docker compose` conventions where applicable. Global options: `
 
 | Command | Description |
 |---|---|
-| `pontoon ps` | Show VM status (running, zombie, stopped). |
+| `pontoon ps` | Show VM status (running, exited, not created) and other projects with running VMs. |
 | `pontoon top [vm ...]` | Show processes running inside VMs. |
 | `pontoon logs [vm] [--lines N]` | Stream VM console logs. All VMs if none specified. |
 | `pontoon check [vm ...]` | Test serial connectivity to VMs. |
@@ -377,7 +398,7 @@ The peak includes the kernel (~22 MB), the compressed initrd in memory during de
 
 ### Locked memory exhausted on large topologies
 
-In a topology of roughly 20 VMs or more, the first VMs boot and later ones exit immediately. The per-VM log `<vm>.log.qemu` ends with:
+In a topology of roughly 20 VMs or more, the first VMs boot and later ones exit immediately. The VM's `qemu.log` (in `~/.local/state/pontoon/<project>/<vm>/`) ends with:
 
 ```
 Failed to initialize io_uring: Cannot allocate memory
@@ -422,12 +443,12 @@ Set `PONTOON_DEBUG=1` to log each phase (lock wait, connect, sentinel wait, post
 | Docker Compose | Pontoon | Notes |
 |---|---|---|
 | `docker compose up` | `pontoon up` | Auto-recreates VMs with changed initrds |
-| `docker compose down` | `pontoon down` | |
+| `docker compose down` | `pontoon down` | Keeps logs and captures; `--purge` removes them |
 | `docker compose restart` | `pontoon restart` | All or specific VMs |
 | `docker compose stop` | `pontoon stop` | |
 | `docker compose start` | `pontoon start` | |
 | `docker compose kill` | `pontoon kill` | |
-| `docker compose ps` | `pontoon ps` | Includes zombie detection |
+| `docker compose ps` | `pontoon ps` | Read from pidfile locks and `/proc` |
 | `docker compose top` | `pontoon top` | |
 | `docker compose logs` | `pontoon logs` | |
 | `docker compose exec` | `pontoon exec` | Via serial, not docker exec |
