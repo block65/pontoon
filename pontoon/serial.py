@@ -10,7 +10,7 @@ import time
 from typing import Any
 
 from pontoon.color import err, good, hi, warn
-from pontoon.qemu import PONTOON_DIR, console_sock, mcp_sock, pid_alive, vm_log
+from pontoon.qemu import console_sock, mcp_sock, pid_alive, run_dir, vm_log
 
 BOOT_TOKEN = "BOOT_COMPLETE_V2"
 
@@ -187,7 +187,7 @@ def wait_healthy(
 
 
 def _audit_log(vm_name: str, direction: str, content: str) -> None:
-    log_path = os.path.join(PONTOON_DIR, "mcp-audit.log")
+    log_path = os.path.join(run_dir(), "mcp-audit.log")
     timestamp = time.strftime("%H:%M:%S")
     try:
         with open(log_path, "a") as f:

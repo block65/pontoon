@@ -73,6 +73,51 @@ services:
       svc.start: nginx
 ```
 
+### Projects
+
+Every topology runs as a project, as in docker compose. The project name namespaces everything pontoon creates on the host, so several projects run side by side and `pontoon down` in one never touches another. The name comes from, in order:
+
+1. `-p NAME` / `--project-name NAME`
+2. the `PONTOON_PROJECT_NAME` environment variable
+3. a top-level `name:` key in `pontoon.yml`
+4. the name of the directory holding `pontoon.yml`, lowercased with characters other than `a-z0-9_-` removed
+
+`sudo` drops environment variables by default, so prefer `-p` for `sudo pontoon network up`.
+
+| Resource | Name |
+|---|---|
+| Runtime state, sockets, logs | `/tmp/pontoon-projects/<project>/` |
+| Bridge | `pb<hash>-<network>`; networks longer than 8 characters are shortened to 5 characters plus a hash |
+| TAP | `t<hash><vm prefix><vm hash>e<index>` |
+
+`<hash>` is 4 hex characters derived from the project name. Every bridge and TAP carries an interface alias naming its project and compose file; `network up`, `up` and `start` refuse to use an interface whose alias names another project, and `network down` leaves such interfaces alone. `network up` also refuses a subnet that another host interface already routes with an equal or narrower prefix. `pontoon ps` lists other projects with running VMs.
+
+A project name already in use by a different `pontoon.yml` with running VMs is refused; pass `-p` with another name.
+
+#### vsock CIDs
+
+vsock CIDs are host-wide. A project's VMs take consecutive CIDs in `services` order, starting at 3 by default. Before launching, pontoon checks every QEMU on the host and refuses a CID that is already held, naming the first free block. CIDs are never shifted automatically, because clients address VMs by CID. Set a different base for a second project:
+
+```yaml
+vsock:
+  cid_base: 100
+```
+
+or `PONTOON_CID_BASE=100`, which takes precedence.
+
+#### Ranges started before project scoping
+
+An older pontoon kept one global project in `/tmp/pontoon` with bridges named `br-<network>`. When the VMs recorded there were booted from this `pontoon.yml`'s initrds, pontoon keeps using that layout for it, including its interface names and CIDs, so `ps`, `down`, `restart` and the rest work on the running range. A pre-scoping range that belongs to another topology is reported by `ps` and never touched. The project moves to the scoped layout once its old interfaces are gone:
+
+```
+pontoon down
+sudo pontoon network down   # removes br-<network>, tap-* and /tmp/pontoon
+sudo pontoon network up     # creates scoped names
+pontoon up
+```
+
+Any host-side configuration that names `br-<network>` must then use the new bridge name, shown by `pontoon ps`.
+
 ### Services
 
 Each service is a QEMU microVM. Fields:
@@ -142,7 +187,7 @@ Pontoon ships these layers:
 
 ## CLI Reference
 
-Commands follow `docker compose` conventions where applicable.
+Commands follow `docker compose` conventions where applicable. Global options: `-f FILE` selects the `pontoon.yml`, `-p NAME` the project name.
 
 ### Lifecycle
 
@@ -180,7 +225,7 @@ Commands follow `docker compose` conventions where applicable.
 |---|---|
 | `pontoon exec VM COMMAND [-u USER] [--timeout N]` | Run a command inside a VM via serial. |
 | `pontoon console VM` | Interactive serial console (Ctrl-] to exit). |
-| `pontoon watch` | Open a tmux dashboard with all VM consoles. |
+| `pontoon watch` | Open a tmux dashboard (session `pontoon-<project>`) with all VM consoles. |
 
 ### Network
 
@@ -188,7 +233,7 @@ Commands follow `docker compose` conventions where applicable.
 |---|---|
 | `sudo pontoon network up` | Create host bridges and TAPs. |
 | `sudo pontoon network down` | Remove host bridges and TAPs. |
-| `pontoon network tcpdump NETWORK [FILTER...]` | Capture traffic on a bridge. |
+| `pontoon network tcpdump NETWORK [FILTER...]` | Capture traffic on a network's bridge, by network name. |
 
 ### MCP Server
 

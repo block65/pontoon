@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import resource
+import shlex
 import shutil
 import signal
 import subprocess
@@ -16,23 +17,26 @@ from typing import Any
 
 from pontoon.color import bold, err, good, hi, warn
 from pontoon.layers import build_layers
-from pontoon.network import check_network, iface_exists, setup_network, tap_name, teardown_network
+from pontoon.network import cfg_bridge, cfg_tap, check_network, iface_exists, setup_network, teardown_network
+from pontoon.project import check_cids, other_projects
 from pontoon.qemu import (
-    PONTOON_DIR,
+    LEGACY_DIR,
     console_sock,
     launch_vm,
     launch_vms,
     load_state,
     pid_alive,
+    run_dir,
     save_state,
     vm_log,
 )
 from pontoon.serial import BOOT_TOKEN, mcp_disconnect, mcp_disconnect_all, wait_healthy, wait_ready
 
 
-def _cleanup_stale_processes() -> None:
-    subprocess.run(["pkill", "-f", f"socat.*UNIX-CONNECT.*{PONTOON_DIR}"], capture_output=True)
-    subprocess.run(["pkill", "-f", "pontoon.*console"], capture_output=True)
+def _cleanup_stale_processes(cfg: dict[str, Any]) -> None:
+    """Kill console clients left over from this project's previous run; other projects' are left alone."""
+    subprocess.run(["pkill", "-f", f"socat.*UNIX-CONNECT.*{run_dir()}/"], capture_output=True)
+    subprocess.run(["pkill", "-f", f"pontoon.* -p {cfg['_project']} console "], capture_output=True)
 
 
 # Some kernels charge each QEMU io_uring against the per-user RLIMIT_MEMLOCK
@@ -180,7 +184,7 @@ def cmd_doctor(cfg: dict[str, Any]) -> None:
         if net_name in link_nets:
             check(f"link {net_name}", True)  # no host setup required
             continue
-        br = f"br-{net_name}"
+        br = cfg_bridge(cfg, net_name)
         check(f"bridge {br}", iface_exists(br), "sudo pontoon network up")
 
     msg = good("all ok") if ok else err("issues found")
@@ -267,6 +271,8 @@ def cmd_restart(cfg: dict[str, Any], vm_names: list[str] | None = None) -> None:
         if os.path.exists(log):
             open(log, "w").close()
 
+    check_cids(cfg, targets, set(pids.values()))
+
     # Launch
     new_pids: dict[str, int] = {}
     for vm in targets:
@@ -327,6 +333,8 @@ def cmd_start(cfg: dict[str, Any], vm_names: list[str] | None = None) -> None:
 
     if already:
         print(f"start: {already} already running, starting {len(to_start)}...", flush=True)
+
+    check_cids(cfg, to_start, set(pids.values()))
 
     new_pids: dict[str, int] = {}
     for vm in to_start:
@@ -423,7 +431,7 @@ def cmd_check(cfg: dict[str, Any], vm_names: list[str] | None = None) -> None:
 
 
 def cmd_config(cfg: dict[str, Any]) -> None:
-    out = {k: v for k, v in cfg.items() if not k.startswith("_")}
+    out = {"name": cfg.get("name"), **{k: v for k, v in cfg.items() if not k.startswith("_") and k != "name"}}
     print(json.dumps(out, indent=2), flush=True)
 
 
@@ -442,6 +450,17 @@ def cmd_setup_net(cfg: dict[str, Any]) -> None:
 def cmd_teardown_net(cfg: dict[str, Any]) -> None:
     """Tear down host bridges and TAPs (requires root)."""
     teardown_network(cfg)
+    if cfg.get("_legacy"):
+        live = [vm for vm, pid in load_state().get("pids", {}).items() if pid_alive(pid)]
+        if live:
+            print(f"teardown-net: {len(live)} VMs still running in {LEGACY_DIR}; it is kept", flush=True)
+        else:
+            shutil.rmtree(LEGACY_DIR, ignore_errors=True)
+            print(
+                f"teardown-net: removed pre-scoping state {LEGACY_DIR}; "
+                "the next `network up` creates project-scoped names",
+                flush=True,
+            )
     print("teardown-net: done", flush=True)
 
 
@@ -525,6 +544,8 @@ def cmd_up(cfg: dict[str, Any]) -> None:
         print("up: all VMs up to date", flush=True)
         return
 
+    check_cids(cfg, to_start, set(alive.values()))
+
     if running:
         # A link network with one end running and one end not cannot be fixed
         # by starting the new VM — the port allocation is already gone.
@@ -543,10 +564,10 @@ def cmd_up(cfg: dict[str, Any]) -> None:
                 raise SystemExit(1)
         print(f"up: {len(running)} already running, starting {len(to_start)} new...", flush=True)
     else:
-        _cleanup_stale_processes()
-        shutil.rmtree(PONTOON_DIR, ignore_errors=True)
+        _cleanup_stale_processes(cfg)
+        shutil.rmtree(run_dir(), ignore_errors=True)
 
-    os.makedirs(PONTOON_DIR, exist_ok=True)
+    os.makedirs(run_dir(), exist_ok=True)
 
     # Launch in tiers based on depends_on
     tiers = cfg.get("_launch_order", [list(cfg["services"].keys())])
@@ -628,14 +649,20 @@ def cmd_down(cfg: dict[str, Any]) -> None:
         print(f"down: stopping {len(pids)} VMs...", flush=True)
         _kill_parallel(pids)
 
-    # Safety net: kill stray QEMU processes that use our TAP names
+    # Safety net: kill stray QEMU processes that use our TAP names.  The
+    # trailing comma anchors the match so tap ...e1 does not also hit ...e10.
+    link_nets = cfg.get("_links", {})
     for vm_name, svc in cfg["services"].items():
-        for i in range(len(svc.get("networks", {}))):
-            tap = tap_name(vm_name, i)
-            subprocess.run(["pkill", "-f", tap], capture_output=True)
+        for i, net_name in enumerate(svc.get("networks") or {}):
+            if net_name not in link_nets:
+                subprocess.run(["pkill", "-f", f"ifname={cfg_tap(cfg, vm_name, i)},"], capture_output=True)
 
-    if os.path.exists(PONTOON_DIR):
-        shutil.rmtree(PONTOON_DIR, ignore_errors=True)
+    shutil.rmtree(run_dir(), ignore_errors=True)
+    if cfg.get("_legacy"):
+        # Keep the ownership stamp: the bridges and TAPs still carry
+        # pre-scoping names, so this project stays on that layout until
+        # `network down` removes them.
+        save_state({"pids": {}})
 
     print("down: all VMs stopped", flush=True)
 
@@ -655,7 +682,7 @@ def _find_orphaned_qemu(cfg: dict[str, Any], known_pids: set[int]) -> dict[str, 
         if pid in known_pids:
             continue
         for vm_name in cfg["services"]:
-            if f"/{vm_name}-console.sock" in cmdline:
+            if f"path={console_sock(vm_name)}," in cmdline:
                 orphans[vm_name] = pid
                 break
     return orphans
@@ -666,19 +693,22 @@ def cmd_status(cfg: dict[str, Any]) -> None:
     pids = state.get("pids", {})
 
     link_nets = set(cfg.get("_links", {}).keys())
-    if not pids and not any(iface_exists(f"br-{n}") for n in cfg["networks"] if n not in link_nets):
-        print("status: range is down", flush=True)
+    layout = "pre-scoping layout" if cfg.get("_legacy") else run_dir()
+    others = other_projects(cfg)
+    if not pids and not any(iface_exists(cfg_bridge(cfg, n)) for n in cfg["networks"] if n not in link_nets):
+        print(f"status: project {cfg['_project']} is down", flush=True)
+        _print_other_projects(others)
         return
 
     orphans = _find_orphaned_qemu(cfg, set(pids.values()))
 
-    print("status:\n", flush=True)
+    print(f"status: project {cfg['_project']} ({layout})\n", flush=True)
     print("  networks:", flush=True)
     for net_name in cfg["networks"]:
         if net_name in link_nets:
             print(f"    {good(f'[{net_name}]')} link (socket)", flush=True)
             continue
-        br = f"br-{net_name}"
+        br = cfg_bridge(cfg, net_name)
         up = iface_exists(br)
         print(
             f"    {good(f'[{net_name}]') if up else warn(f'[{net_name}]')} {'up' if up else 'missing'} bridge={br}",
@@ -714,6 +744,16 @@ def cmd_status(cfg: dict[str, Any]) -> None:
         else:
             print(f"    {err(f'[{vm_name}]')} not running", flush=True)
 
+    _print_other_projects(others)
+
+
+def _print_other_projects(others: list[tuple[str, str, int]]) -> None:
+    if not others:
+        return
+    print("\n  other projects on this host (not managed by this invocation):", flush=True)
+    for name, owner, live in others:
+        print(f"    {hi(f'[{name}]')} {live} VMs running ({owner})", flush=True)
+
 
 def cmd_logs(cfg: dict[str, Any], vm_name: str | None = None, lines: int = 50) -> None:
     if vm_name:
@@ -727,7 +767,7 @@ def cmd_logs(cfg: dict[str, Any], vm_name: str | None = None, lines: int = 50) -
             print(line, end="")
     else:
         targets = {vm: vm_log(vm) for vm in cfg["services"]}
-        audit = os.path.join(PONTOON_DIR, "mcp-audit.log")
+        audit = os.path.join(run_dir(), "mcp-audit.log")
         if os.path.exists(audit):
             targets["mcp"] = audit
 
@@ -770,7 +810,10 @@ def cmd_logs(cfg: dict[str, Any], vm_name: str | None = None, lines: int = 50) -
 
 
 def cmd_tcpdump(cfg: dict[str, Any], network: str, filters: list[str]) -> None:
-    br = f"br-{network}"
+    if network not in cfg["networks"] or network in cfg.get("_links", {}):
+        print(f"error: no bridged network {network!r} in this project", file=sys.stderr)
+        raise SystemExit(1)
+    br = cfg_bridge(cfg, network)
     if not iface_exists(br):
         print(f"error: bridge {br} not found", file=sys.stderr)
         raise SystemExit(1)
@@ -783,7 +826,7 @@ def cmd_watch(cfg: dict[str, Any]) -> None:
         print("error: tmux not installed", file=sys.stderr)
         raise SystemExit(1)
 
-    session = "pontoon"
+    session = f"pontoon-{cfg['_project']}"
 
     if subprocess.run(["tmux", "has-session", "-t", session], capture_output=True).returncode == 0:
         print("watch: attaching to existing dashboard (Ctrl-B d to detach)...", flush=True)
@@ -791,17 +834,17 @@ def cmd_watch(cfg: dict[str, Any]) -> None:
         return
 
     print("watch: creating new dashboard (Ctrl-B d to detach)...", flush=True)
-    _cleanup_stale_processes()
+    _cleanup_stale_processes(cfg)
 
     vms = list(cfg["services"].keys())
-    networks = list(cfg["networks"].keys())
+    networks = [n for n in cfg["networks"] if n not in cfg.get("_links", {})]
 
     script_path = os.path.realpath(sys.argv[0])
 
     def interactive_cmd(vm: str) -> str:
         return (
             f"while true; do echo 'Connecting to {vm}...'; "
-            f"{sys.executable} {script_path} console {vm}; "
+            f"{sys.executable} {script_path} -f {shlex.quote(cfg['_path'])} -p {cfg['_project']} console {vm}; "
             f"echo 'Disconnected. Reconnecting in 1s...'; sleep 1; done"
         )
 
@@ -849,13 +892,14 @@ def cmd_watch(cfg: dict[str, Any]) -> None:
                 "-h" if net != networks[0] else "-v",
                 "tcpdump",
                 "-i",
-                f"br-{net}",
+                cfg_bridge(cfg, net),
                 "-n",
                 "-l",
             ]
         )
 
-    audit_log = os.path.join(PONTOON_DIR, "mcp-audit.log")
+    audit_log = os.path.join(run_dir(), "mcp-audit.log")
+    os.makedirs(run_dir(), exist_ok=True)
     if not os.path.exists(audit_log):
         with open(audit_log, "w") as f:
             f.write("--- MCP Audit Log ---\n")
