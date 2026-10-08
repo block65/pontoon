@@ -100,6 +100,24 @@ def _ip(*args: str, check: bool = True, **kwargs: Any) -> subprocess.CompletedPr
     return subprocess.run(["ip", *args], check=check, **kwargs)
 
 
+def _disable_ipv6(name: str) -> None:
+    """Keep the host from taking an IPv6 address on an interface. Requires root.
+
+    An interface the kernel brings up gets an fe80:: link-local address unless
+    IPv6 is off on it, and the host answers on that address with every service
+    bound to [::]. A host without IPv6 has no such knob and nothing to switch off.
+    """
+    try:
+        with open(f"/proc/sys/net/ipv6/conf/{name}/disable_ipv6", "w") as f:
+            f.write("1")
+    except FileNotFoundError:
+        pass
+
+
+def _internal(cfg: dict[str, Any], net_name: str) -> bool:
+    return bool((cfg["networks"].get(net_name) or {}).get("internal"))
+
+
 def _bridged_networks(cfg: dict[str, Any]) -> list[str]:
     link_nets = set(cfg.get("_links", {}).keys())
     return [n for n in cfg["networks"] if n not in link_nets]
@@ -207,7 +225,7 @@ def setup_network(cfg: dict[str, Any]) -> None:
         net_cfg = cfg["networks"][net_name] or {}
         br = cfg_bridge(cfg, net_name)
         subnet = net_cfg.get("subnet", "")
-        if iface_exists(br) or not subnet or net_cfg.get("internal"):
+        if iface_exists(br) or not subnet or _internal(cfg, net_name):
             continue
         clashes = subnet_conflicts(subnet, br, addrs)
         if clashes:
@@ -220,12 +238,17 @@ def setup_network(cfg: dict[str, Any]) -> None:
         prefix = subnet.split("/")[0].rsplit(".", 1)[0]
         host_addrs[br] = f"{prefix}.254/{subnet.split('/')[1]}"
 
+    # An internal network gives the host no address on it, IPv4 or IPv6: the
+    # bridge and its TAPs have IPv6 switched off before they come up, so no
+    # link-local address appears for a guest to reach the host on.
     for net_name in _bridged_networks(cfg):
         br = cfg_bridge(cfg, net_name)
         if not iface_exists(br):
             _ip("link", "add", br, "type", "bridge")
             if scoped:
                 _ip("link", "set", "dev", br, "alias", alias)
+            if _internal(cfg, net_name):
+                _disable_ipv6(br)
             _ip("link", "set", br, "up")
             if br in host_addrs:
                 _ip("addr", "add", host_addrs[br], "dev", br, check=False, capture_output=True)
@@ -235,6 +258,8 @@ def setup_network(cfg: dict[str, Any]) -> None:
             _ip("tuntap", "add", "dev", tap, "mode", "tap", "user", user)
             if scoped:
                 _ip("link", "set", "dev", tap, "alias", alias)
+            if _internal(cfg, net_name):
+                _disable_ipv6(tap)
             _ip("link", "set", tap, "master", cfg_bridge(cfg, net_name))
             _ip("link", "set", tap, "up")
 

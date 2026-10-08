@@ -1,9 +1,11 @@
-"""Tests for host interface naming, MAC generation and subnet clash detection."""
+"""Tests for host interface naming, MAC generation, subnet clash detection and host-side setup."""
 
 import secrets
+from unittest import mock
 
 import pytest
 
+from pontoon import network
 from pontoon.network import IFNAME_MAX, bridge_name, mac_for_vm, subnet_conflicts, tap_name
 
 VM_NAMES = ["attacker", "gateway-perimeter", "gateway-office", "ssh-datacenter-hardened", "a", "Web_1"]
@@ -122,3 +124,41 @@ def test_broader_overlap_is_not_a_conflict():
 
 def test_disjoint_subnet_is_not_a_conflict():
     assert subnet_conflicts("10.10.0.0/24", "pbabcd-lan", [("eth0", "10.10.1.5/24")]) == []
+
+
+# Host side of an internal network: no address of either family.
+
+
+def _setup_calls(networks: dict) -> list[tuple]:
+    """What setup_network does, in order, for one VM on each network, with no interface existing yet."""
+    cfg = {
+        "networks": networks,
+        "services": {"vm": {"networks": {n: {} for n in networks}}},
+        "_links": {},
+        "_scope": "proj",
+        "_project": "proj",
+        "_path": "/x/pontoon.yml",
+    }
+    calls: list[tuple] = []
+    with (
+        mock.patch.object(network, "_ip", lambda *a, **kw: calls.append(("ip", *a))),
+        mock.patch.object(network, "_disable_ipv6", lambda name: calls.append(("disable_ipv6", name))),
+        mock.patch.object(network, "iface_exists", return_value=False),
+        mock.patch.object(network, "host_addresses", return_value=[]),
+    ):
+        network.setup_network(cfg)
+    return calls
+
+
+def test_internal_bridge_and_taps_lose_ipv6_before_coming_up():
+    calls = _setup_calls({"lan": {"subnet": "10.9.3.0/24", "internal": True}})
+    br, tap = bridge_name("proj", "lan"), tap_name("proj", "vm", 0)
+    for dev in (br, tap):
+        assert calls.index(("disable_ipv6", dev)) < calls.index(("ip", "link", "set", dev, "up")), calls
+    assert not [c for c in calls if c[:3] == ("ip", "addr", "add")], calls
+
+
+def test_host_addressed_bridge_keeps_ipv6():
+    calls = _setup_calls({"wan": {"subnet": "10.9.4.0/24"}})
+    assert not [c for c in calls if c[0] == "disable_ipv6"], calls
+    assert ("ip", "addr", "add", "10.9.4.254/24", "dev", bridge_name("proj", "wan")) in calls, calls
