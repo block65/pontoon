@@ -224,7 +224,7 @@ services:
         capture: true            # or {snaplen: 128} to keep only each frame's first 128 bytes
 ```
 
-Capture is off by default. The pcap grows for as long as the VM runs, in the project's run directory under `/tmp`, which is often RAM; `snaplen` bounds the cost per frame. The file is `capture/<vm>-<network>.pcap` in the run directory, restarted empty when the VM restarts and removed by `pontoon down`, so copy it out first to keep it. `pontoon capture` reads it.
+Capture is off by default. The pcap grows for as long as the VM runs; `snaplen` bounds the cost per frame. The file is `<network>.pcap` in the VM's state directory (`$XDG_STATE_HOME/pontoon/<project>/<vm>/`, see [Where VM state lives](#where-vm-state-lives)), started empty on each launch. `pontoon down` keeps it; `pontoon down --purge` removes it. `pontoon capture` reads it.
 
 ### Layers
 
