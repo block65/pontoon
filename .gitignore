@@ -11,6 +11,7 @@ dist/
 vm/staging/
 vm/build/
 profiles/*/vm/build/
+examples/*/vm/build/
 
 # Runtime state
 /tmp/pontoon/

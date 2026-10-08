@@ -1,0 +1,28 @@
+version: "1"
+
+defaults:
+  kernel: ./vm/build/vmlinuz
+  alpine: "3.21"
+
+networks:
+  single:
+    subnet: 10.20.1.0/24
+
+services:
+  single-web:
+    memory: 64m
+    cpus: 1
+    layers:
+      - base
+      - web
+    networks:
+      single:
+        ipv4_address: 10.20.1.10
+    kernel_args:
+      svc.start: web
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/"]
+      interval: 2s
+      timeout: 3s
+      retries: 5
+      start_period: 1s

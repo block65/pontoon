@@ -1,0 +1,7 @@
+# Alpine's busybox has no httpd applet; busybox-extras provides it.
+packages:
+  - busybox-extras
+start: |
+  mkdir -p /var/www
+  echo "<h1>pontoon single</h1>" > /var/www/index.html
+  httpd -f -h /var/www -p 80

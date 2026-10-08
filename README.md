@@ -24,7 +24,7 @@ sudo pontoon network up   # create host bridges and TAPs
 pontoon up                # start all VMs
 ```
 
-A runnable two-VM topology lives in [`examples/quickstart`](examples/quickstart/).
+A runnable two-VM topology lives in [`examples/quickstart`](examples/quickstart/). [`examples/single`](examples/single/) is a one-VM topology with an automated check (`just examples`).
 
 ## pontoon.yml
 
