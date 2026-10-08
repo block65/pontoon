@@ -117,6 +117,36 @@ RUN ./scripts/config \
     -e NFT_COMPAT \
     -e NFT_NAT \
     -e NFT_MASQ \
+    `# --- Stateful filtering: what a typical image firewall (ufw, a hand ` \
+    `#     written ruleset) asks of the kernel beyond conntrack core. ---` \
+    `# iptables -m conntrack --ctstate / -m state ` \
+    -e NETFILTER_XT_MATCH_CONNTRACK \
+    -e NETFILTER_XT_MATCH_STATE \
+    `# the rest of ufw's IPv4 rules: rate limits, port lists, rule ` \
+    `# comments, addrtype in before.rules, logging and REJECT ` \
+    -e NETFILTER_XT_MATCH_LIMIT \
+    -e NETFILTER_XT_MATCH_RECENT \
+    -e NETFILTER_XT_MATCH_MULTIPORT \
+    -e NETFILTER_XT_MATCH_COMMENT \
+    -e NETFILTER_XT_MATCH_ADDRTYPE \
+    -e NETFILTER_XT_TARGET_LOG \
+    -e IP_NF_TARGET_REJECT \
+    `# nft ct state, and the native limit/log/reject a ruleset reaches for ` \
+    -e NFT_CT \
+    -e NFT_LIMIT \
+    -e NFT_LOG \
+    -e NFT_REJECT \
+    `# /proc/net/nf_conntrack, so a guest can see its connection table ` \
+    -e NF_CONNTRACK_PROCFS \
+    `# IPv6 (the guest kernel has it, so ufw filters it by default) and nft's ` \
+    `# inet family, which most nft rulesets use: ip6tables-nft with ufw's ` \
+    `# before6.rules matches (icmpv6, rt, hl) and REJECT ` \
+    -e NF_TABLES_INET \
+    -e NF_TABLES_IPV6 \
+    -e IP6_NF_IPTABLES \
+    -e IP6_NF_MATCH_RT \
+    -e NETFILTER_XT_MATCH_HL \
+    -e IP6_NF_TARGET_REJECT \
     -d MODULES
 
 RUN make olddefconfig
@@ -124,7 +154,11 @@ RUN make olddefconfig
 RUN ok=true; \
     for opt in TUN VIRTIO_NET VIRTIO_MMIO NET_SCH_NETEM VSOCKETS VIRTIO_VSOCKETS VIRTIO_BLK EROFS_FS OVERLAY_FS BLOCK \
                NETFILTER NF_CONNTRACK NF_NAT NETFILTER_XTABLES NETFILTER_XTABLES_LEGACY NETFILTER_XT_TARGET_MASQUERADE \
-               IP_NF_IPTABLES IP_NF_IPTABLES_LEGACY IP_NF_FILTER IP_NF_NAT NF_TABLES NF_TABLES_IPV4 NFT_COMPAT NFT_NAT NFT_MASQ; do \
+               IP_NF_IPTABLES IP_NF_IPTABLES_LEGACY IP_NF_FILTER IP_NF_NAT NF_TABLES NF_TABLES_IPV4 NFT_COMPAT NFT_NAT NFT_MASQ \
+               NETFILTER_XT_MATCH_CONNTRACK NETFILTER_XT_MATCH_STATE NETFILTER_XT_MATCH_LIMIT NETFILTER_XT_MATCH_RECENT \
+               NETFILTER_XT_MATCH_MULTIPORT NETFILTER_XT_MATCH_COMMENT NETFILTER_XT_MATCH_ADDRTYPE NETFILTER_XT_TARGET_LOG \
+               IP_NF_TARGET_REJECT NFT_CT NFT_LIMIT NFT_LOG NFT_REJECT NFT_REJECT_IPV4 NF_CONNTRACK_PROCFS \
+               NF_TABLES_INET NF_TABLES_IPV6 IP6_NF_IPTABLES IP6_NF_MATCH_RT NETFILTER_XT_MATCH_HL IP6_NF_TARGET_REJECT; do \
         grep -q "CONFIG_${opt}=y" .config || { echo "FAIL: CONFIG_${opt} not built-in"; ok=false; }; \
     done; \
     for opt in MODULES PCI; do \

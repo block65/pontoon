@@ -201,7 +201,7 @@ services:
       net.route: 10.0.9.0/24=10.0.1.9
 ```
 
-That is all pontoon configures in the guest's network stack. Forwarding, NAT and firewalling belong to the image: a router's own layer sets `net.ipv4.ip_forward` and installs its iptables rules, typically from a start script named in `svc.pre`, so the rules are in force before any service starts, with values such as the WAN interface taken from `environment`. [`examples/nat-office`](examples/nat-office/) is a worked router. A project `init.sh` that replaces the stdlib init can instead read its own `kernel_args` from `/proc/cmdline`.
+That is all pontoon configures in the guest's network stack. Forwarding, NAT and firewalling belong to the image: a router's own layer sets `net.ipv4.ip_forward` and installs its iptables rules, typically from a start script named in `svc.pre`, so the rules are in force before any service starts, with values such as the WAN interface taken from `environment`. [`examples/nat-office`](examples/nat-office/) is a worked router. An image that wants a firewall installs one, ufw or its own iptables or nft rules; the kernel `build-kernel` builds carries what they need: NAT, connection tracking (`/proc/net/nf_conntrack`, `-m conntrack`, `-m state`, nft `ct state`), the matches and targets ufw's default rules load for IPv4 and IPv6, and nft's `inet` family. A project `init.sh` that replaces the stdlib init can instead read its own `kernel_args` from `/proc/cmdline`.
 
 Link networks connect exactly two VMs with a direct socket between their QEMUs (no bridge):
 

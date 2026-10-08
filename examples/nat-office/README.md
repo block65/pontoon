@@ -51,6 +51,9 @@ asserts:
   have no default route; inet has no route to the LAN;
 - router has `ip_forward` 1, IPv6 forwarding 0, and the MASQUERADE rule on
   eth1;
+- router's kernel has `/proc/net/nf_conntrack`, and iptables and ip6tables
+  load the conntrack, state, limit, recent, multiport, comment and addrtype
+  matches and the LOG and REJECT targets a stateful firewall such as ufw uses;
 - client fetches a token written into inet that boot, through router, while
   the rule's packet counter rises; router's LAN pcap holds the request from
   client's address and MAC, router's WAN and inet's pcaps hold it from

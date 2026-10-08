@@ -154,6 +154,33 @@ def test_router_forwards_ipv4_only_and_masquerades_on_wan(pontoon_range):
     assert f"-A POSTROUTING -o {wan} -j MASQUERADE" in rules, rules
 
 
+# One rule per match and target a stateful firewall such as ufw loads, in a
+# chain of its own so nothing it does reaches the router's traffic.
+STATEFUL_PROBE_RULES = (
+    "-m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
+    "-m state --state INVALID -j DROP",
+    "-m limit --limit 3/min -j LOG --log-prefix probe",
+    "-m recent --set",
+    "-p tcp -m multiport --dports 22,80 -m comment --comment probe -j REJECT",
+    "-m addrtype --dst-type MULTICAST -j RETURN",
+)
+
+
+def test_router_kernel_supports_stateful_filtering(pontoon_range):
+    r = pontoon_range
+    # The connection table is there to read.
+    r.exec(ROUTER, "test -r /proc/net/nf_conntrack")
+    chain = f"probe-{secrets.token_hex(3)}"
+    for tool in ("iptables", "ip6tables"):
+        r.exec(ROUTER, f"{tool} -N {chain}")
+        try:
+            for rule in STATEFUL_PROBE_RULES:
+                rc, out = _rc(r, ROUTER, f"{tool} -A {chain} {rule}")
+                assert rc == 0, f"{tool} rejected `{rule}`: {out}"
+        finally:
+            r.exec(ROUTER, f"{tool} -F {chain} && {tool} -X {chain}")
+
+
 def test_client_fetches_from_inet_through_router_nat(pontoon_range):
     r = pontoon_range
     client_ip, router_wan, inet_ip = _ip(r, CLIENT, LAN), _ip(r, ROUTER, WAN), _ip(r, INET, WAN)
