@@ -129,6 +129,36 @@ Each service is a QEMU microVM. Fields:
 | `layers` | List of layer names composing the VM rootfs |
 | `networks` | Network attachments with IP, gateway, masquerade, capture |
 | `kernel_args` | Extra kernel command line parameters |
+| `environment` | Variables for the VM's services and `pontoon exec`, as a map or a list of `KEY=VALUE` |
+| `env_file` | Dotenv file(s) of variables, relative to `pontoon.yml`; `environment` overrides them |
+
+### Environment
+
+As in docker compose, an image takes configuration it was not built with from its environment at run time. A service's `environment` and `env_file` reach every service its init starts (`svc.pre`, `svc.start`), both console shells, `pontoon exec` and healthchecks:
+
+```yaml
+services:
+  db:
+    layers: [postgres]
+    kernel_args:
+      svc.start: postgres
+    env_file: db.env              # or a list; {path: x.env, required: false} may be missing
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD}
+      POSTGRES_DB: production
+      TZ:                         # no value: passed through from the shell or .env, omitted if unset
+```
+
+Precedence follows compose: `environment` over `env_file`, a later `env_file` over an earlier one. Names must be shell identifiers, since the guest's `sh` exports them.
+
+Values in `pontoon.yml` interpolate `$VAR`, `${VAR}`, `${VAR:-default}`, `${VAR-default}`, `${VAR:?error}`, `${VAR?error}`, `${VAR:+replacement}` and `${VAR+replacement}`, from the shell environment and then a `.env` file beside `pontoon.yml`. `.env` only feeds interpolation; it does not reach VMs on its own. A variable with no value becomes an empty string with a warning. `$$` is a literal `$`, so a healthcheck that should expand a variable in the guest writes `$$VAR`, and a shell command substitution is `$$(...)`; any other `$` is an error.
+
+Dotenv files (`.env` and `env_file`) take `KEY=VALUE` lines, an optional `export ` prefix, `#` comments (after whitespace on an unquoted value), literal single-quoted values, and double-quoted values with `\n`, `\t`, `\r`, `\\`, `\"` and `\$` escapes; quoted values may span lines. Unquoted and double-quoted values interpolate from earlier keys in the file and then the project's variables. A bare `KEY` passes that variable through.
+
+`pontoon config` prints each service's resolved `environment`, `env_file` merged in, unmasked, as `docker compose config` does; treat its output as holding any secrets the environment holds.
+
+The environment is not built into the initrd. Pontoon writes it at each launch to `.pontoon-env` in the VM's 9p share (`/tmp/pontoon-projects/<project>/share/<vm>/`, mode 0600), and the stdlib init sources it after mounting the share and deletes it. A changed value therefore takes effect on the VM's next `up`, `start` or `restart`, without `pontoon build`. Values never go on the kernel or QEMU command line, which every host user can read in `ps`. `up` does not recreate a running VM whose environment changed; it names the VMs and the `pontoon restart` that applies it. A project `init.sh` that replaces the stdlib init reads the same file to support `environment`.
 
 ### Networks
 
@@ -193,7 +223,7 @@ Pontoon ships these layers:
 | `ssh-hardened` | SSH with restricted config |
 | `redis` | Redis server |
 | `memcached` | Memcached |
-| `postgres` | PostgreSQL |
+| `postgres` | PostgreSQL; set `POSTGRES_PASSWORD` (required), `POSTGRES_USER` (default `postgres`), `POSTGRES_DB` (default the user) and `POSTGRES_HOST_AUTH_METHOD` (default `scram-sha-256`) in `environment`, as for the official image |
 | `mariadb` | MariaDB |
 | `prometheus` | Prometheus monitoring |
 | `samba` | Samba file server |
@@ -322,7 +352,7 @@ Per-VM settings override the global default. Absent settings inherit from `defau
 
 Each VM runs as a QEMU `microvm` process with KVM acceleration. No BIOS, no PCI, no ACPI. Boot time is under 1 second for most VMs.
 
-The rootfs is packed as a gzip-compressed cpio archive (initramfs). The kernel decompresses it into tmpfs at boot. An init script runs as PID 1, configures networking from kernel command line parameters, and starts the services named in `svc.start`. Pontoon ships a stdlib init (`pontoon/profiles/stdlib/init.sh`); a project overrides it with `vm/init.sh` or `init.sh` next to its `pontoon.yml`.
+The rootfs is packed as a gzip-compressed cpio archive (initramfs). The kernel decompresses it into tmpfs at boot. An init script runs as PID 1, configures networking from kernel command line parameters, exports the service environment from the 9p share, and starts the services named in `svc.start`. Pontoon ships a stdlib init (`pontoon/profiles/stdlib/init.sh`); a project overrides it with `vm/init.sh` or `init.sh` next to its `pontoon.yml`.
 
 Communication with VMs uses two serial channels:
 - **ttyS0** (console): interactive shell, log capture
@@ -402,7 +432,7 @@ Set `PONTOON_DEBUG=1` to log each phase (lock wait, connect, sentinel wait, post
 | `docker compose logs` | `pontoon logs` | |
 | `docker compose exec` | `pontoon exec` | Via serial, not docker exec |
 | `docker compose build` | `pontoon build` | Builds initrds, not images |
-| `docker compose config` | `pontoon config` | |
+| `docker compose config` | `pontoon config` | Interpolated, with each service's resolved environment |
 | `docker compose version` | `pontoon version` | |
 | — | `pontoon doctor` | Prerequisite and memory checks |
 | — | `pontoon check` | Serial connectivity test |
