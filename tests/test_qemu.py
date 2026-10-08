@@ -97,13 +97,14 @@ def test_build_kernel_cmdline_gateway():
     assert "net.gw=10.0.0.1" in cmdline
 
 
-def test_build_kernel_cmdline_masquerade():
+def test_build_kernel_cmdline_sets_no_guest_policy_for_two_interfaces():
+    """Forwarding and NAT are the image's to configure; two NICs give addresses and nothing else."""
     cfg = _make_cfg(
         services={
             "gw": {
                 "networks": {
                     "inner": {"ipv4_address": "10.0.1.1"},
-                    "outer": {"ipv4_address": "10.0.2.1", "masquerade": True},
+                    "outer": {"ipv4_address": "10.0.2.1"},
                 },
             }
         },
@@ -113,8 +114,9 @@ def test_build_kernel_cmdline_masquerade():
         },
     )
     cmdline = build_kernel_cmdline("gw", cfg["services"]["gw"], cfg)
-    assert "net.forward=1" in cmdline
-    assert "net.masquerade=eth1" in cmdline
+    assert "net.ip=eth0:10.0.1.1/24,eth1:10.0.2.1/24" in cmdline.split()
+    assert "net.forward" not in cmdline
+    assert "net.masquerade" not in cmdline
 
 
 def test_build_kernel_cmdline_extra_args():

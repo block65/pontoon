@@ -5,8 +5,6 @@
 #   net.ip=eth0:ADDR/CIDR,eth1:ADDR/CIDR   interface addresses
 #   net.gw=GW                              default route
 #   net.route=DEST=GW,DEST=GW              static next-hop routes
-#   net.forward=1                          enable IPv4 forwarding
-#   net.masquerade=ethN                    NAT traffic leaving ethN
 #   svc.pre=a,b                            /svc/<name>/start.sh, run to completion
 #   svc.start=a,b                          /svc/<name>/start.sh, backgrounded
 # and the service environment from /mnt/share/.pontoon-env (see below).
@@ -21,8 +19,6 @@ ip addr add 127.0.0.1/8 dev lo 2>/dev/null || true
 
 NET_IPS=""
 NET_GW=""
-NET_MASQ=""
-NET_FWD="0"
 NET_ROUTE=""
 SVC_PRE=""
 SVC_START=""
@@ -31,8 +27,6 @@ for arg in $(cat /proc/cmdline); do
     case "$arg" in
         net.ip=*)         NET_IPS="${arg#*=}" ;;
         net.gw=*)         NET_GW="${arg#*=}" ;;
-        net.masquerade=*) NET_MASQ="${arg#*=}" ;;
-        net.forward=*)    NET_FWD="${arg#*=}" ;;
         net.route=*)      NET_ROUTE="${arg#*=}" ;;
         svc.pre=*)        SVC_PRE="${arg#*=}" ;;
         svc.start=*)      SVC_START="${arg#*=}" ;;
@@ -82,15 +76,8 @@ if [ -n "$NET_ROUTE" ]; then
 fi
 # <<< route apply <<<
 
-[ "$NET_FWD" = "1" ] && echo 1 > /proc/sys/net/ipv4/ip_forward
-
 # Match the usual distro default (the kernel ships "1 0", which disables it)
 echo "0 2147483647" > /proc/sys/net/ipv4/ping_group_range
-
-if [ -n "$NET_MASQ" ]; then
-    iptables -t nat -A POSTROUTING -o "$NET_MASQ" -j MASQUERADE ||
-        echo "warning: masquerade on $NET_MASQ failed" >&2
-fi
 
 mkdir -p /mnt/share
 mount -t 9p -o trans=virtio,version=9p2000.L hostshare /mnt/share 2>/dev/null || true

@@ -206,6 +206,29 @@ def test_depends_on_rejects_healthy_without_healthcheck(tmp_path):
         parse_compose(compose)
 
 
+def test_masquerade_rejected_with_what_to_do_instead(tmp_path, capsys):
+    compose = _write_compose(
+        tmp_path,
+        {
+            "networks": {"lan": {"subnet": "10.0.1.0/24"}, "wan": {"subnet": "10.0.2.0/24"}},
+            "services": {
+                "router": {
+                    "networks": {
+                        "lan": {"ipv4_address": "10.0.1.1"},
+                        "wan": {"ipv4_address": "10.0.2.1", "masquerade": True},
+                    },
+                },
+            },
+        },
+    )
+    with pytest.raises(SystemExit):
+        parse_compose(compose)
+    err = capsys.readouterr().err
+    assert "router: networks.wan.masquerade is not supported" in err
+    assert "net.ipv4.ip_forward" in err and "MASQUERADE" in err
+    assert "kernel_args" in err and "init.sh" in err
+
+
 def test_circular_dependency_detected(tmp_path):
     compose = _write_compose(
         tmp_path,

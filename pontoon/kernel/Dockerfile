@@ -95,9 +95,7 @@ RUN ./scripts/config \
     -e POSIX_TIMERS \
     `# --- Packet socket (needed by nmap raw socket mode: AF_PACKET) ---` \
     -e PACKET \
-    `# --- Netfilter: egress-* layer filtering + gateway NAT/masquerade. ` \
-    `#     Kernel had none of this, so egress-udp53-only/egress-web-only/ ` \
-    `#     egress-ssh-only installed no rules and masquerade:true was inert. ` \
+    `# --- Netfilter: for images whose own layers filter or NAT (iptables). ` \
     `#     Deps enabled in order so olddefconfig keeps them (MODULES is off). ---` \
     -e NETFILTER \
     -e NETFILTER_ADVANCED \

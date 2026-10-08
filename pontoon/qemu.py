@@ -326,9 +326,7 @@ def build_kernel_cmdline(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any])
     kernel_args = svc.get("kernel_args", {})
 
     ip_entries = []
-    masquerade_iface = None
     gateway = None
-    has_multiple_ifaces = len(networks) >= 2
 
     for iface_idx, (net_name, net_iface_cfg) in enumerate(networks.items()):
         eth = f"eth{iface_idx}"
@@ -338,8 +336,6 @@ def build_kernel_cmdline(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any])
         cidr = net_subnet.split("/")[1] if "/" in net_subnet else "24"
         if addr:
             ip_entries.append(f"{eth}:{addr}/{cidr}")
-        if net_iface_cfg.get("masquerade"):
-            masquerade_iface = eth
         if "gateway" in net_iface_cfg:
             gateway = net_iface_cfg["gateway"]
 
@@ -353,10 +349,6 @@ def build_kernel_cmdline(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any])
         parts.append(f"net.ip={','.join(ip_entries)}")
     if gateway:
         parts.append(f"net.gw={gateway}")
-    if has_multiple_ifaces:
-        parts.append("net.forward=1")
-    if masquerade_iface:
-        parts.append(f"net.masquerade={masquerade_iface}")
 
     for key, val in kernel_args.items():
         parts.append(f"{key}={val}")

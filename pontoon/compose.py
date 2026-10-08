@@ -51,6 +51,7 @@ def parse_compose(path: str) -> dict[str, Any]:
 
     _resolve_environments(cfg, base, lookup)
     cfg["_links"] = _resolve_links(cfg)
+    _reject_masquerade(cfg)
     _validate_captures(cfg)
     _validate_healthchecks(cfg)
     _validate_depends_on(cfg)
@@ -99,6 +100,22 @@ def _resolve_links(cfg: dict[str, Any]) -> dict[str, dict[str, str]]:
             raise SystemExit(1)
         links[net_name] = {"listener": users[0], "connector": users[1]}
     return links
+
+
+def _reject_masquerade(cfg: dict[str, Any]) -> None:
+    """Refuse `masquerade`: forwarding and NAT are the router image's own configuration, not pontoon's."""
+    for vm_name, svc in cfg["services"].items():
+        for net_name, net_cfg in (svc.get("networks") or {}).items():
+            if net_cfg and "masquerade" in net_cfg:
+                print(
+                    f"error: {vm_name}: networks.{net_name}.masquerade is not supported; pontoon does not "
+                    "configure forwarding or NAT in guests. Enable them in the router's own layer, e.g. a start "
+                    "script run through svc.pre that sets net.ipv4.ip_forward=1 and runs "
+                    "`iptables -t nat -A POSTROUTING -o ethN -j MASQUERADE`, or pass kernel_args to a "
+                    "project-supplied init.sh",
+                    file=sys.stderr,
+                )
+                raise SystemExit(1)
 
 
 def _validate_captures(cfg: dict[str, Any]) -> None:

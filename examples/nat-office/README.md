@@ -10,10 +10,13 @@ client 10.20.3.10 ── bridge ── 10.20.3.1 router 10.20.4.1 ── bridge 
  default via 10.20.3.1          eth0      eth1 MASQUERADE            └─ host 10.20.4.254
 ```
 
-All three VMs have 64 MB. router has two networks, so pontoon turns on IPv4
-forwarding in it; `masquerade: true` on its WAN attachment makes init add
-`iptables -t nat -A POSTROUTING -o eth1 -j MASQUERADE`. client's `gateway`
-gives it the default route. inet has no gateway and no route to the LAN, so
+All three VMs have 64 MB. Pontoon gives router its two addresses and nothing
+more; the forwarding and NAT are router's own, from its `router` layer. That
+layer's start script, run through `svc.pre` before router's healthcheck can
+pass, turns on `net.ipv4.ip_forward` and adds
+`iptables -t nat -A POSTROUTING -o "$WAN_IFACE" -j MASQUERADE`, with
+`WAN_IFACE: eth1` from router's `environment`. client's `gateway` gives it the
+default route. inet has no gateway and no route to the LAN, so
 its replies reach client only because router rewrote the request's source.
 router captures both its networks and inet its one (`capture: true`).
 

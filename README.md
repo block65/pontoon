@@ -55,9 +55,10 @@ services:
         ipv4_address: 10.0.0.1
       wan:
         ipv4_address: 10.0.1.1
-        masquerade: true
+    environment:
+      WAN_IFACE: eth1           # the firewall layer forwards and NATs out of this
     kernel_args:
-      svc.start: firewall
+      svc.pre: firewall
 
   webserver:
     memory: 256m
@@ -148,7 +149,7 @@ Each service is a QEMU microVM. Fields:
 | `memory` | RAM allocation (`64m`, `128m`, `256m`, `1g`) |
 | `cpus` | vCPU count |
 | `layers` | List of layer names composing the VM rootfs |
-| `networks` | Network attachments with IP, gateway, masquerade, capture |
+| `networks` | Network attachments with IP, gateway, capture |
 | `kernel_args` | Extra kernel command line parameters |
 | `environment` | Variables for the VM's services and `pontoon exec`, as a map or a list of `KEY=VALUE` |
 | `env_file` | Dotenv file(s) of variables, relative to `pontoon.yml`; `environment` overrides them |
@@ -184,6 +185,21 @@ The environment is not built into the initrd. Pontoon writes it at each launch t
 ### Networks
 
 Each network becomes a Linux bridge on the host. VMs attach via TAP interfaces. Set `internal: true` to prevent host-side routing.
+
+A VM's interfaces are `eth0`, `eth1`, ... in the order of its `networks`. The stdlib init gives each its `ipv4_address`, installs a default route via the attachment's `gateway`, and adds static routes from a `net.route` kernel arg (`DEST=GW,DEST=GW`):
+
+```yaml
+services:
+  branch:
+    networks:
+      wan:
+        ipv4_address: 10.0.1.2
+        gateway: 10.0.1.1
+    kernel_args:
+      net.route: 10.0.9.0/24=10.0.1.9
+```
+
+That is all pontoon configures in the guest's network stack. Forwarding, NAT and firewalling belong to the image: a router's own layer sets `net.ipv4.ip_forward` and installs its iptables rules, typically from a start script named in `svc.pre`, so the rules are in force before any service starts, with values such as the WAN interface taken from `environment`. [`examples/nat-office`](examples/nat-office/) is a worked router. A project `init.sh` that replaces the stdlib init can instead read its own `kernel_args` from `/proc/cmdline`.
 
 Link networks connect exactly two VMs with a direct QEMU socket (no bridge):
 
