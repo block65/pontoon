@@ -301,6 +301,30 @@ def _resolve_vm_names(cfg: dict[str, Any], names: list[str] | None) -> list[str]
     return names
 
 
+def _initrd_mtime(cfg: dict[str, Any], vm: str) -> float | None:
+    initrd = Path(cfg["_base"]) / "vm" / "build" / f"initrd-{vm}.gz"
+    return initrd.stat().st_mtime if initrd.exists() else None
+
+
+def _with_launches(
+    state: dict[str, Any], cfg: dict[str, Any], pids: dict[str, int], launched: list[str]
+) -> dict[str, Any]:
+    """The state after launching `launched`: the new pids and the initrd each booted, every other key kept.
+
+    `up` compares a running VM's initrd against the one recorded here to find
+    VMs to recreate, so a launch that drops the record makes `up` recreate VMs
+    whose initrd never changed.
+    """
+    mtimes = dict(state.get("build_mtimes", {}))
+    for vm in launched:
+        mtime = _initrd_mtime(cfg, vm)
+        if mtime is None:
+            mtimes.pop(vm, None)
+        else:
+            mtimes[vm] = mtime
+    return {**state, "pids": pids, "build_mtimes": mtimes}
+
+
 def cmd_restart(cfg: dict[str, Any], vm_names: list[str] | None = None) -> None:
     targets = _resolve_vm_names(cfg, vm_names)
 
@@ -333,7 +357,7 @@ def cmd_restart(cfg: dict[str, Any], vm_names: list[str] | None = None) -> None:
         new_pids[vm] = pid
         pids[vm] = pid
         print(f"  [{vm}] launched (pid={pid})", flush=True)
-    save_state({"pids": pids})
+    save_state(_with_launches(state, cfg, pids, list(new_pids)))
 
     print(bold(f"restart: waiting for {len(new_pids)} VMs to boot..."), flush=True)
     try:
@@ -365,7 +389,7 @@ def cmd_stop(cfg: dict[str, Any], vm_names: list[str] | None = None) -> None:
     else:
         print("stop: no VMs to stop", flush=True)
 
-    save_state({"pids": pids})
+    save_state({**state, "pids": pids})
     print(f"stop: {len(to_kill)} VMs stopped", flush=True)
 
 
@@ -398,7 +422,7 @@ def cmd_start(cfg: dict[str, Any], vm_names: list[str] | None = None) -> None:
         new_pids[vm] = pid
         pids[vm] = pid
         print(f"  [{vm}] launched (pid={pid})", flush=True)
-    save_state({"pids": pids})
+    save_state(_with_launches(state, cfg, pids, list(new_pids)))
 
     print(bold(f"start: waiting for {len(new_pids)} VMs to boot..."), flush=True)
     try:
@@ -432,7 +456,7 @@ def cmd_kill(cfg: dict[str, Any], vm_names: list[str] | None = None, sig: str = 
                 pass
         pids.pop(vm, None)
 
-    save_state({"pids": pids})
+    save_state({**state, "pids": pids})
 
 
 def cmd_top(cfg: dict[str, Any], vm_names: list[str] | None = None) -> None:

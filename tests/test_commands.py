@@ -1,5 +1,6 @@
 """Tests for how `pontoon up` and `pontoon status` decide a running VM has booted."""
 
+import os
 import tracemalloc
 
 import pytest
@@ -131,3 +132,47 @@ def test_log_contains_finds_a_token_straddling_a_chunk_boundary(tmp_path, offset
 
 def test_log_contains_missing_file_is_false(tmp_path):
     assert not qemu.log_contains(str(tmp_path / "absent.log"), BOOT_TOKEN.encode())
+
+
+@pytest.fixture
+def two_vms_launched(tmp_path, monkeypatch):
+    """Two running VMs `up` launched, each recorded with the initrd it booted; returns the config and saved states."""
+    build = tmp_path / "vm" / "build"
+    build.mkdir(parents=True)
+    for vm in ("a", "b"):
+        (build / f"initrd-{vm}.gz").write_bytes(b"")
+    state = {
+        "pids": {"a": 1, "b": 2},
+        "build_mtimes": {vm: (build / f"initrd-{vm}.gz").stat().st_mtime for vm in ("a", "b")},
+    }
+    saved: list[dict] = []
+    monkeypatch.setattr(commands, "load_state", lambda: state)
+    monkeypatch.setattr(commands, "save_state", saved.append)
+    monkeypatch.setattr(commands, "pid_alive", lambda pid: True)
+    monkeypatch.setattr(commands, "_kill_parallel", lambda pids: None)
+    monkeypatch.setattr(commands, "mcp_disconnect", lambda vm: None)
+    monkeypatch.setattr(commands, "check_cids", lambda cfg, vms, own: None)
+    monkeypatch.setattr(commands, "check_network", lambda cfg: None)
+    monkeypatch.setattr(commands, "launch_vm", lambda vm, svc, cfg: 99)
+    monkeypatch.setattr(commands, "wait_ready", lambda vms, timeout, pids: None)
+    monkeypatch.setattr(commands, "vm_log", lambda vm: str(tmp_path / f"{vm}.log"))
+    cfg = {"services": {"a": {}, "b": {}}, "_base": str(tmp_path)}
+    return cfg, state, saved
+
+
+@pytest.mark.parametrize("command", ["restart", "stop", "kill"])
+def test_lifecycle_commands_keep_the_initrd_record_up_compares(two_vms_launched, command):
+    cfg, before, saved = two_vms_launched
+    {"restart": commands.cmd_restart, "stop": commands.cmd_stop, "kill": commands.cmd_kill}[command](cfg, ["a"])
+    # Without b's record, the next `up` would recreate b although its initrd never changed.
+    assert saved[-1]["build_mtimes"]["b"] == before["build_mtimes"]["b"]
+
+
+def test_restart_records_the_initrd_the_vm_booted(two_vms_launched, tmp_path):
+    cfg, before, saved = two_vms_launched
+    rebuilt = tmp_path / "vm" / "build" / "initrd-a.gz"
+    mtime = before["build_mtimes"]["a"] + 10
+    os.utime(rebuilt, (mtime, mtime))
+    commands.cmd_restart(cfg, ["a"])
+    assert saved[-1]["build_mtimes"]["a"] == mtime
+    assert saved[-1]["pids"] == {"a": 99, "b": 2}
