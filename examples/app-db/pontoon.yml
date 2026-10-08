@@ -25,9 +25,16 @@ services:
         capture: true
     kernel_args:
       svc.start: postgres
-    # Over the network as the app user, so it passes only once web could log in.
+    # Read by the postgres layer at boot, as the official image reads them;
+    # the values come from .env beside this file.
+    environment:
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD, as .env does}
+      POSTGRES_DB: ${DB_NAME}
+    # Over the network as the app user, so it passes only once web could log
+    # in. $$ leaves the variables to the guest shell, which has the environment.
     healthcheck:
-      test: PGPASSWORD=supersecret psql -h 10.20.2.10 -U app -d production -tAc 'select 1'
+      test: PGPASSWORD="$$POSTGRES_PASSWORD" psql -h 10.20.2.10 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -tAc 'select 1'
       interval: 1s
       timeout: 3s
       retries: 20
@@ -46,6 +53,12 @@ services:
         ipv4_address: 10.20.2.20
     kernel_args:
       svc.start: web
+    # libpq reads these, so psql in web needs no connection options.
+    environment:
+      PGHOST: 10.20.2.10
+      PGUSER: ${DB_USER}
+      PGPASSWORD: ${DB_PASSWORD:?set DB_PASSWORD, as .env does}
+      PGDATABASE: ${DB_NAME}
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1/"]
       interval: 1s

@@ -5,8 +5,8 @@ packages:
 start: |
   mkdir -p /var/www
   # One attempt, no retry: it succeeds only if db was serving when web started.
-  if PGPASSWORD=supersecret psql -h 10.20.2.10 -U app -d production -tAc \
-      "select 'web booted against ' || version()" > /var/www/boot-query.txt 2>&1; then
+  # PGHOST, PGUSER, PGPASSWORD and PGDATABASE come from the service environment.
+  if psql -tAc "select 'web booted against ' || version()" > /var/www/boot-query.txt 2>&1; then
     echo ok > /var/www/boot-query.status
   else
     echo failed > /var/www/boot-query.status
