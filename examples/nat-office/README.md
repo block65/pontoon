@@ -1,8 +1,8 @@
 # Nat-office
 
 A client on an office LAN that the host has no address on, a router that
-forwards and masquerades, and a server on the WAN. The third rung of the
-example ladder, and a test fixture: `test_nat_office.py` checks it end to end.
+forwards and masquerades, and a server on the WAN. Also a test fixture:
+`test_nat_office.py` checks it end to end.
 
 ```
                  lan (internal: no host address)       wan

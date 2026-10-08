@@ -1,4 +1,4 @@
-"""Rung 1: one web VM on one bridge, reached from the host."""
+"""One web VM on one bridge, reached from the host."""
 
 from __future__ import annotations
 

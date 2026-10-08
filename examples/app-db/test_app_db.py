@@ -1,4 +1,4 @@
-"""Rung 2: an app VM and a postgres VM on one bridge, the app started only once the database is healthy."""
+"""An app VM and a postgres VM on one bridge, the app started only once the database is healthy."""
 
 from __future__ import annotations
 

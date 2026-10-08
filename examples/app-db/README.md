@@ -1,8 +1,7 @@
 # App-db
 
 A web VM and a postgres VM on one bridge, web started only once db is
-healthy. The second rung of the example ladder, and a test fixture:
-`test_app_db.py` checks it end to end.
+healthy. Also a test fixture: `test_app_db.py` checks it end to end.
 
 ```
 host 10.20.2.254 ── bridge (app-db) ─┬─ db  10.20.2.10 (postgres :5432, 128 MB)

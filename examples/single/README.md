@@ -1,7 +1,7 @@
 # Single
 
-One 64 MB web VM on one bridge, reached from the host. The first rung of the
-example ladder, and a test fixture: `test_single.py` checks it end to end.
+One 64 MB web VM on one bridge, reached from the host. Also a test fixture:
+`test_single.py` checks it end to end.
 
 ```
 host 10.20.1.254 ── bridge (single) ── single-web 10.20.1.10 (httpd :80)
