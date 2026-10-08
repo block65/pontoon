@@ -59,6 +59,14 @@ def _resolve_layer_dir(name: str, local_layers: Path, stdlib_layers: Path) -> Pa
     return local_layers / name  # will produce a clean FileNotFoundError below
 
 
+def resolve_init(base_dir: Path, stdlib_init: Path) -> Path:
+    """Find the guest init: a project-supplied one wins, the stdlib init is the fallback."""
+    for candidate in (base_dir / "vm" / "init.sh", base_dir / "init.sh.j2", base_dir / "init.sh"):
+        if candidate.exists():
+            return candidate
+    return stdlib_init
+
+
 def build_layers(cfg: dict[str, Any], base_dir: Path, only: str | None = None) -> None:
     """Build per-VM initrds from layer definitions.
 
@@ -69,6 +77,7 @@ def build_layers(cfg: dict[str, Any], base_dir: Path, only: str | None = None) -
 
     pkg_root = Path(_pkg.__file__).parent
     stdlib_layers = pkg_root / "profiles" / "stdlib" / "layers"
+    stdlib_init = pkg_root / "profiles" / "stdlib" / "init.sh"
     local_layers = base_dir / "layers"
 
     build_dir = base_dir / "vm" / "build"
@@ -110,19 +119,7 @@ def build_layers(cfg: dict[str, Any], base_dir: Path, only: str | None = None) -
         file_copies: list[tuple[str, str]] = []  # (ctx-relative-src, image-abs-dest)
         chmod_paths: list[str] = []
 
-        # init.sh → /init
-        # Look co-located first, then in the profile directory next to layers/
-        init_src = base_dir / "vm" / "init.sh"
-        if not init_src.exists():
-            init_src = local_layers.parent / "init.sh.j2"
-        if not init_src.exists():
-            init_src = local_layers.parent / "init.sh"
-        if not init_src.exists():
-            print(
-                f"error: init.sh not found (tried {base_dir}/vm/init.sh and {local_layers.parent}/init.sh)",
-                file=sys.stderr,
-            )
-            raise SystemExit(1)
+        init_src = resolve_init(base_dir, stdlib_init)
         shutil.copy2(init_src, ctx_dir / "init")
         file_copies.append(("init", "/init"))
         chmod_paths.append("/init")

@@ -259,7 +259,7 @@ Per-VM settings override the global default. Absent settings inherit from `defau
 
 Each VM runs as a QEMU `microvm` process with KVM acceleration. No BIOS, no PCI, no ACPI. Boot time is under 1 second for most VMs.
 
-The rootfs is packed as a gzip-compressed cpio archive (initramfs). The kernel decompresses it into tmpfs at boot. An `init.sh` script (provided per-range) runs as PID 1, configures networking from kernel command line parameters, and starts services.
+The rootfs is packed as a gzip-compressed cpio archive (initramfs). The kernel decompresses it into tmpfs at boot. An init script runs as PID 1, configures networking from kernel command line parameters, and starts the services named in `svc.start`. Pontoon ships a stdlib init (`pontoon/profiles/stdlib/init.sh`); a project overrides it with `vm/init.sh` or `init.sh` next to its `pontoon.yml`.
 
 Communication with VMs uses two serial channels:
 - **ttyS0** (console): interactive shell, log capture
