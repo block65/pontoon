@@ -377,19 +377,9 @@ def _stop(running: dict[str, int], verb: str) -> None:
 
 def cmd_restart(cfg: dict[str, Any], vm_names: list[str] | None = None) -> None:
     targets = _resolve_vm_names(cfg, vm_names)
-    running = running_vms(targets)
-    _stop(running, "restart")
-    others = running_vms([vm for vm in cfg["services"] if vm not in targets])
-    check_cids(cfg, targets, set(others.values()))
-    claim_project(cfg)
-    cfg["_link_ports"] = alloc_link_ports(cfg)
-    try:
-        launch_vms(cfg, targets)
-        print(bold(f"restart: waiting for {len(targets)} VMs to boot..."), flush=True)
-        wait_ready(targets, timeout=120)
-    except RuntimeError as e:
-        print(f"error: {e}", file=sys.stderr)
-        raise SystemExit(1) from e
+    _check_links(cfg, targets)
+    _stop(running_vms(targets), "restart")
+    _launch(cfg, targets, "restart")
     print(good(f"restart: {len(targets)} VMs ready"), flush=True)
 
 

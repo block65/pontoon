@@ -205,17 +205,41 @@ def tiered(monkeypatch, tmp_path):
     return cfg, events
 
 
-def test_start_launches_in_dependency_tiers_with_link_ports_shared(tiered, monkeypatch):
+def test_restart_relaunches_in_dependency_tiers(tiered):
+    cfg, events = tiered
+    commands.cmd_restart(cfg, ["web", "app", "db"])
+    assert events == [
+        ("launch", ("db",)),
+        ("ready", ("db",)),
+        ("healthy", ("db",)),
+        ("launch", ("app",)),
+        ("ready", ("app",)),
+        ("healthy", ("app",)),
+        ("launch", ("web",)),
+        ("ready", ("web",)),
+        ("healthy", ("web",)),
+    ]
+
+
+def test_restart_of_one_vm_launches_only_it(tiered):
+    cfg, events = tiered
+    commands.cmd_restart(cfg, ["app"])
+    assert [e for e in events if e[0] == "launch"] == [("launch", ("app",))]
+
+
+def test_link_ports_are_shared_across_tiers(tiered, monkeypatch):
     cfg, events = tiered
     cfg["_links"] = {"wire": {"listener": "db", "connector": "web"}}
-    commands._kill_parallel({vm: 1 for vm in cfg["services"]})
-    ports = []
-    launch = commands.launch_vms
-    monkeypatch.setattr(
-        commands, "launch_vms", lambda cfg, vms: ports.append(dict(cfg["_link_ports"])) or launch(cfg, vms)
-    )
-    monkeypatch.setattr(commands, "check_network", lambda cfg: None)
-    commands.cmd_start(cfg)
-    assert [e for e in events if e[0] == "launch"] == [("launch", ("db",)), ("launch", ("app",)), ("launch", ("web",))]
-    assert events.index(("healthy", ("db",))) < events.index(("launch", ("app",)))
-    assert len(ports) == 3 and ports[0] == ports[2]
+    seen = []
+    monkeypatch.setattr(commands, "launch_vms", lambda cfg, vms: seen.append(dict(cfg["_link_ports"])) or {})
+    commands.cmd_restart(cfg, ["db", "app", "web"])
+    assert len(seen) == 3 and seen[0] == seen[2]
+
+
+def test_restarting_one_end_of_a_link_is_refused(tiered):
+    cfg, events = tiered
+    cfg["_links"] = {"wire": {"listener": "db", "connector": "web"}}
+    with pytest.raises(SystemExit):
+        commands.cmd_restart(cfg, ["web"])
+    assert not [e for e in events if e[0] == "launch"]
+    assert commands.running_vms(["web"]), "web was stopped before the restart was refused"
