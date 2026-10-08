@@ -5,9 +5,10 @@ from __future__ import annotations
 import os
 import re
 import secrets
-import struct
 from datetime import UTC, datetime
 from pathlib import Path
+
+from pcaps import pcap_frames, tcp_flow
 
 from pontoon.network import mac_for_vm
 
@@ -116,40 +117,15 @@ def test_web_started_only_after_db_was_healthy(pontoon_range):
     assert "web booted against PostgreSQL" in detail, detail
 
 
-def _pcap_frames(path: Path) -> list[bytes]:
-    """The frames of a classic little-endian pcap file, as QEMU's filter-dump writes them."""
-    data = path.read_bytes()
-    assert data[:4] == b"\xd4\xc3\xb2\xa1", f"{path} is not a little-endian pcap"
-    linktype = struct.unpack_from("<I", data, 20)[0]
-    assert linktype == 1, f"{path}: link type {linktype}, expected Ethernet"
-    frames, off = [], 24
-    while off + 16 <= len(data):
-        incl_len = struct.unpack_from("<I", data, off + 8)[0]
-        frames.append(data[off + 16 : off + 16 + incl_len])
-        off += 16 + incl_len
-    return frames
-
-
-def _tcp_flow(frame: bytes) -> tuple[str, str, str, int, str, int] | None:
-    """(src MAC, dst MAC, src IP, src port, dst IP, dst port) of an Ethernet IPv4 TCP frame."""
-    if len(frame) < 34 or frame[12:14] != b"\x08\x00" or frame[23] != 6:
-        return None
-    ihl = (frame[14] & 0x0F) * 4
-    sport, dport = struct.unpack_from("!HH", frame, 14 + ihl)
-    mac = [":".join(f"{x:02x}" for x in frame[a : a + 6]) for a in (6, 0)]
-    ip = [".".join(str(x) for x in frame[a : a + 4]) for a in (26, 30)]
-    return mac[0], mac[1], ip[0], sport, ip[1], dport
-
-
 def test_capture_on_db_sees_web_reach_db(pontoon_range):
     r = pontoon_range
     web_ip, db_ip = _ip(r, WEB), _ip(r, DB)
     # pontoon names the pcap QEMU writes for db's NIC; reading it needs no root.
     path = Path(r.pontoon("capture", DB, "--path").stdout.strip())
-    before = len(_pcap_frames(path))
+    before = len(pcap_frames(path))
     r.exec(WEB, _psql(r, "SELECT 1", db_ip))
 
-    flows = [_tcp_flow(f) for f in _pcap_frames(path)[before:]]
+    flows = [tcp_flow(f) for f in pcap_frames(path)[before:]]
     to_db = [f for f in flows if f and f[2] == web_ip and f[4:] == (db_ip, PG_PORT)]
     assert to_db, f"no TCP from {web_ip} to {db_ip}:{PG_PORT} in {path}; saw {[f for f in flows if f]}"
     assert {f[:2] for f in to_db} == {(mac_for_vm(WEB, 0), mac_for_vm(DB, 0))}, to_db
