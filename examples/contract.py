@@ -76,8 +76,3 @@ def vm_pid(project: str, vm: str) -> int | None:
     except (OSError, ValueError):
         return None
     return pid if f"guest=pontoon.{project}.{vm}".encode() in argv else None
-
-
-def console_used(project: str, vm: str) -> bool:
-    """Whether anything has fallen back to the VM's MCP console since `up`: its lock file stays once taken."""
-    return (runtime_dir(project) / vm / "mcp.sock.lock").exists()

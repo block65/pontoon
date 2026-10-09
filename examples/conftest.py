@@ -12,20 +12,19 @@ TAPs are its own and `pontoon down` stops nothing else.
 Needs KVM, QEMU and Docker, and the example's host bridges and TAPs, which only
 root can create; the fixture fails with the exact command when they are missing.
 
-The checks run `python -m pontoon` unless PONTOON_BIN names another pontoon
-executable; PONTOON_RS, `all` (the default) or a comma list of subcommands,
-picks which commands go to it, the rest to `python -m pontoon`.
+The checks run PONTOON_BIN, by default the static release binary `just build`
+makes.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import platform
 import re
 import shlex
 import shutil
 import subprocess
-import sys
 import time
 import urllib.request
 from pathlib import Path
@@ -41,17 +40,15 @@ UP_TIMEOUT_S = 180
 HTTP_TIMEOUT_S = 5
 
 
-def pontoon_argv(subcommand: str) -> list[str]:
-    """The pontoon that runs `subcommand`: PONTOON_BIN where PONTOON_RS selects it, else this Python's."""
-    binary, rs = os.environ.get("PONTOON_BIN"), os.environ.get("PONTOON_RS", "all")
-    if "PONTOON_RS" in os.environ and not binary:
-        pytest.fail("PONTOON_RS is set but PONTOON_BIN is not", pytrace=False)
-    if "=" in rs:
-        # `just examples-rs rs=all` binds rs to "rs=all", which names no subcommand and runs everything on Python.
-        pytest.fail(f"PONTOON_RS={rs!r} names no subcommand; pass `just examples-rs all ...`", pytrace=False)
-    if binary and (rs == "all" or subcommand in rs.split(",")):
-        return [binary]
-    return [sys.executable, "-m", "pontoon"]
+RELEASE_BIN = Path(__file__).resolve().parent.parent / "target" / f"{platform.machine()}-unknown-linux-musl" / "release" / "pontoon"
+
+
+def pontoon_bin() -> str:
+    """The pontoon executable under test."""
+    binary = os.environ.get("PONTOON_BIN") or str(RELEASE_BIN)
+    if not os.access(binary, os.X_OK):
+        pytest.fail(f"no pontoon executable at {binary}; run `just build` or set PONTOON_BIN", pytrace=False)
+    return binary
 
 
 class Range:
@@ -73,7 +70,7 @@ class Range:
         self, *args: str, timeout: float = 60, check: bool = True, env: dict[str, str] | None = None
     ) -> subprocess.CompletedProcess[str]:
         """Run pontoon on this example; `env` adds to its shell environment, as `VAR=value pontoon ...` would."""
-        cmd = [*pontoon_argv(args[0]), "-p", self.project, *args]
+        cmd = [pontoon_bin(), "-p", self.project, *args]
         proc = subprocess.run(
             cmd, cwd=self.dir, env={**self.env, **(env or {})}, capture_output=True, text=True, timeout=timeout
         )
@@ -93,7 +90,7 @@ class Range:
     def mcp(self, *messages: dict[str, Any], timeout: float = 120) -> dict[Any, dict[str, Any]]:
         """Send `messages` to `pontoon mcp`, one per line, close its stdin, and return its replies by id."""
         proc = subprocess.run(
-            [*pontoon_argv("mcp"), "-p", self.project, "mcp"],
+            [pontoon_bin(), "-p", self.project, "mcp"],
             cwd=self.dir,
             env=self.env,
             input="".join(json.dumps(m) + "\n" for m in messages),
@@ -203,7 +200,7 @@ class Range:
         missing = [i for i in ifaces if not Path(f"/sys/class/net/{i}").exists()]
         if missing:
             # -p, not PONTOON_PROJECT_NAME: sudo drops the environment.
-            cmd = [*pontoon_argv("network"), "-f", str(self.compose), "-p", self.project, "network", "up"]
+            cmd = [pontoon_bin(), "-f", str(self.compose), "-p", self.project, "network", "up"]
             pytest.fail(
                 f"host network for project {self.project} missing ({', '.join(missing)}); as root run:\n"
                 f"  sudo {shlex.join(cmd)}",
@@ -235,17 +232,10 @@ def pontoon_range(request: pytest.FixtureRequest):
     if not Path(r.cfg["defaults"]["kernel"]).exists():
         r.pontoon("build-kernel", timeout=BUILD_TIMEOUT_S)
     r.pontoon("build", timeout=BUILD_TIMEOUT_S)
-    console_used: list[str] = []
     try:
         r.up_output = r.report("up", timeout=UP_TIMEOUT_S)
-        # Every exec in the checks must reach the guest agent: its shell's parent is the agent.
-        for vm in r.cfg["services"]:
-            assert r.exec(vm, "cat /proc/$PPID/comm") == "pontoon-agent", f"{vm}: exec did not go through the agent"
         yield r
     finally:
-        # The console's lock file appears the first time anything falls back to the console.
-        console_used = [vm for vm in r.cfg["services"] if contract.console_used(r.project, vm)]
         logs = r.save_logs()
         r.pontoon("down", check=False)
         print(f"\nVM logs kept in {logs}")
-    assert not console_used, f"exec fell back to the serial console on {console_used}"

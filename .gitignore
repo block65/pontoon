@@ -1,16 +1,11 @@
 __pycache__/
 *.pyc
-*.pyo
 .pytest_cache/
-.coverage
-dist/
-*.egg-info/
 .venv/
 
 # Build artifacts
 vm/staging/
 vm/build/
-profiles/*/vm/build/
 examples/*/vm/build/
 
 # Local-only notes / scratch
@@ -18,7 +13,6 @@ examples/*/vm/build/
 
 # Editor / agent local config
 .claude/
-.ruff_cache/
 
 # Guest agent build output
 crates/pontoon-agent/target/
