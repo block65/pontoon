@@ -43,7 +43,11 @@ pub fn kill_parallel(pids: &[i32]) {
     wait_gone(&mut alive, KILL_TIMEOUT, Duration::from_millis(50));
 }
 
-fn stop_running(running: &[(String, i32)], verb: &str, status: &mut impl Write) -> Result<()> {
+/// SIGTERM, then SIGKILL, the QEMUs of `running`, saying how many first.
+///
+/// # Errors
+/// `status` cannot be written.
+pub fn stop_running(running: &[(String, i32)], verb: &str, status: &mut impl Write) -> Result<()> {
     if !running.is_empty() {
         writeln!(status, "{verb}: stopping {} VMs...", running.len())?;
         let pids: Vec<i32> = running.iter().map(|(_, pid)| *pid).collect();
@@ -52,7 +56,11 @@ fn stop_running(running: &[(String, i32)], verb: &str, status: &mut impl Write) 
     Ok(())
 }
 
-fn remove_tree(path: &Path) -> Result<()> {
+/// Remove a directory tree; one already gone is fine.
+///
+/// # Errors
+/// The tree exists and cannot be removed.
+pub fn remove_tree(path: &Path) -> Result<()> {
     match std::fs::remove_dir_all(path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
             bail!("cannot remove {}: {error}", path.display())

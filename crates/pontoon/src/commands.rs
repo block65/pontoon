@@ -1,7 +1,8 @@
-//! The commands that read, stop and build VMs: their arguments, and which output each line goes to.
+//! The commands that launch, read, stop and build VMs: their arguments, and which output each line goes to.
 //!
-//! Reports (`ps`, `logs`, `doctor`) are data and go to stdout; what `stop`,
-//! `kill`, `rm`, `down` and the builds say they did is status and goes to stderr.
+//! Reports (`ps`, `logs`, `doctor`) are data and go to stdout; what `up`,
+//! `start`, `restart`, `stop`, `kill`, `rm`, `down` and the builds say they did
+//! is status and goes to stderr.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -9,11 +10,14 @@ use std::fmt;
 use anyhow::Result;
 
 use crate::environ::Environ;
-use crate::paths::owner_uid;
+use crate::paths::{owner_uid, sudo_ids};
 use crate::project::Project;
 
 /// The commands this module runs.
-pub const COMMANDS: [&str; 9] = [
+pub const COMMANDS: [&str; 12] = [
+    "up",
+    "start",
+    "restart",
     "ps",
     "logs",
     "doctor",
@@ -105,9 +109,16 @@ pub fn run(project: &Project, command: &str, args: Vec<OsString>, env: &Environ)
         project.check_claim()?;
     }
     let uid = owner_uid(env);
+    let caller = crate::launch::Caller {
+        owner: sudo_ids(env),
+        uid,
+    };
     let mut stdout = std::io::stdout().lock();
     let mut stderr = std::io::stderr().lock();
     let result = match command {
+        "up" => crate::launch::up(project, &options.vms, &caller, &mut stderr),
+        "start" => crate::launch::start(project, &options.vms, &caller, &mut stderr),
+        "restart" => crate::launch::restart(project, &options.vms, &caller, &mut stderr),
         "ps" => crate::ps::ps(project, &options.vms, uid, &mut stdout),
         "logs" => crate::logs::logs(
             project,

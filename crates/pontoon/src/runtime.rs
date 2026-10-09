@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow, bail};
 
-use crate::paths::OWNER_LINK;
+use crate::paths::{OWNER_LINK, ensure_dir, give_to_owner};
 use crate::project::Project;
 use crate::vmstate::{VmState, named_holder, named_qemus};
 use crate::yaml::py_repr_str;
@@ -66,6 +66,42 @@ impl Project {
     /// As [`Project::state_dir`].
     pub fn vm_log(&self, vm: &str) -> Result<PathBuf> {
         Ok(self.vm_state_dir(vm)?.join(CONSOLE_LOG))
+    }
+
+    /// QEMU's own stdout and stderr since the VM's last launch.
+    ///
+    /// # Errors
+    /// As [`Project::state_dir`].
+    pub fn qemu_log(&self, vm: &str) -> Result<PathBuf> {
+        Ok(self.vm_state_dir(vm)?.join(QEMU_LOG))
+    }
+
+    /// QEMU's `-pidfile`. QEMU holds a POSIX write lock on it for as long as it runs.
+    ///
+    /// # Errors
+    /// As [`Project::run_dir`].
+    pub fn pid_file(&self, vm: &str) -> Result<PathBuf> {
+        Ok(self.vm_dir(vm)?.join("pid"))
+    }
+
+    /// Create the project's runtime directory and name this compose file as its owner.
+    ///
+    /// # Errors
+    /// The directory or the owner link cannot be made.
+    pub fn claim(&self, owner: Option<(u32, u32)>) -> Result<()> {
+        let run_dir = self.run_dir()?;
+        ensure_dir(run_dir, owner)?;
+        if project_owner(run_dir).is_some_and(|path| Path::new(&path) == self.compose.path) {
+            return Ok(());
+        }
+        let link = run_dir.join(OWNER_LINK);
+        let tmp = run_dir.join(format!("{OWNER_LINK}.{}", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        std::os::unix::fs::symlink(&self.compose.path, &tmp)
+            .map_err(|error| anyhow!("cannot create {}: {error}", tmp.display()))?;
+        give_to_owner(&tmp, owner)?;
+        std::fs::rename(&tmp, &link)
+            .map_err(|error| anyhow!("cannot create {}: {error}", link.display()))
     }
 
     /// The MCP server's audit log.

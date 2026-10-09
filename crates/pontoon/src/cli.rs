@@ -33,6 +33,9 @@ commands:
   doctor                       check prerequisites, build state and memory sizing
   build [VM...]                build VMs' initrds from their layers
   build-kernel [--no-cache]    build the guest kernel (kept while it exists; --no-cache rebuilds)
+  up [VM...]                   launch VMs and what they depend on; recreate any whose initrd was rebuilt
+  start [VM...]                launch VMs that are not running
+  restart [VM...]              stop VMs and launch them again
   ps [VM...]                   show VM status
   logs [VM...] [--lines N]     print one VM's console log, or follow several interleaved
   exec VM COMMAND [ARG...]     run a command in a VM
@@ -46,7 +49,7 @@ commands:
 ";
 
 /// Commands of the Python implementation this build does not have yet.
-const NOT_PORTED: [&str; 4] = ["up", "restart", "start", "mcp"];
+const NOT_PORTED: [&str; 1] = ["mcp"];
 
 /// Exit status for a command line pontoon cannot parse.
 pub const USAGE_ERROR: u8 = 2;

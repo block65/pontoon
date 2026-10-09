@@ -242,3 +242,38 @@ fn resolve_into(out: &mut PathBuf, path: &Path, depth: usize) -> usize {
     }
     followed
 }
+
+/// Create `path` and any missing parents as 0700, owned by `owner` when given
+/// (the sudo caller, whom QEMU runs as).
+///
+/// Directories that already exist keep their mode and owner, except `path`
+/// itself, which is always made 0700.
+///
+/// # Errors
+/// A directory cannot be created, handed over or have its mode set.
+pub fn ensure_dir(path: &Path, owner: Option<(u32, u32)>) -> Result<()> {
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+    let missing: Vec<&Path> = path.ancestors().take_while(|dir| !dir.is_dir()).collect();
+    for dir in missing.into_iter().rev() {
+        match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+            Ok(()) => give_to_owner(dir, owner)?,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => bail!("cannot create {}: {error}", dir.display()),
+        }
+    }
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+        .map_err(|error| anyhow::anyhow!("cannot make {} private: {error}", path.display()))
+}
+
+/// Hand what pontoon made under sudo to `owner`, without following a link.
+///
+/// # Errors
+/// The entry cannot be handed over.
+pub fn give_to_owner(path: &Path, owner: Option<(u32, u32)>) -> Result<()> {
+    if let Some((uid, gid)) = owner {
+        std::os::unix::fs::lchown(path, Some(uid), Some(gid)).map_err(|error| {
+            anyhow::anyhow!("cannot hand {} to uid {uid}: {error}", path.display())
+        })?;
+    }
+    Ok(())
+}

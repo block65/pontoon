@@ -21,3 +21,8 @@ workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+# Plays QEMU too when run under QEMU's name, so it has its own main.
+[[test]]
+name = "launch"
+harness = false
