@@ -1,4 +1,4 @@
-//! Host side of the guest exec agent protocol (pontoon/agent/src/proto.rs).
+//! Host side of the guest exec agent protocol (crates/pontoon-agent/src/proto.rs).
 //!
 //! Every byte from the guest is treated as hostile: frame sizes and the bytes
 //! searched for the greeting are bounded, every read has a deadline, and output

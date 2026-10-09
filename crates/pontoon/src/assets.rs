@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 /// One embedded file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Asset {
-    /// Its path under the Python package directory, `/`-separated.
+    /// Its path under `assets/` (the agent's under `agent/`), `/`-separated.
     pub path: &'static str,
     /// 0o644, or 0o755 when it is executable.
     pub mode: u32,

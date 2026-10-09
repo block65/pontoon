@@ -21,7 +21,7 @@ examples/*/vm/build/
 .ruff_cache/
 
 # Guest agent build output
-pontoon/agent/target/
+crates/pontoon-agent/target/
 
 # Rust build output
 /target/

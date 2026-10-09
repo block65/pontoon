@@ -1,17 +1,23 @@
 //! Embeds the files `pontoon build` and `build-kernel` put in Docker build contexts.
 //!
-//! The stdlib profile (init and layers), the kernel's Dockerfile and the guest
-//! agent's source live beside the Python package; the binary carries them so
-//! it needs nothing on disk. Modes are recorded as 0644 or 0755 only, so a
-//! checkout's umask cannot change Docker's cache keys.
+//! The stdlib profile (init and layers) and the kernel's Dockerfile live in
+//! `assets/`, the guest agent's source in its own crate; the binary carries
+//! them so it needs nothing on disk. Modes are recorded as 0644 or 0755 only,
+//! so a checkout's umask cannot change Docker's cache keys.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-/// Trees embedded whole, relative to the package directory.
-const TREES: [&str; 3] = ["profiles/stdlib", "kernel", "agent/src"];
-/// Single files embedded, relative to the package directory.
-const FILES: [&str; 3] = ["agent/Cargo.toml", "agent/Cargo.lock", "agent/Dockerfile"];
+/// Embedded files: (directory relative to this crate, asset path prefix, trees under it, single files in it).
+const SOURCES: [(&str, &str, &[&str], &[&str]); 2] = [
+    ("assets", "", &["profiles/stdlib", "kernel"], &[]),
+    (
+        "../pontoon-agent",
+        "agent/",
+        &["src"],
+        &["Cargo.toml", "Cargo.lock", "Dockerfile"],
+    ),
+];
 
 fn walk(dir: &Path, found: &mut Vec<PathBuf>) {
     let entries =
@@ -30,30 +36,30 @@ fn main() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
-    let package = Path::new(&manifest).join("../../pontoon");
-    let mut files: Vec<PathBuf> = FILES.iter().map(|rel| package.join(rel)).collect();
-    for tree in TREES {
-        let dir = package.join(tree);
-        println!("cargo::rerun-if-changed={}", dir.display());
-        walk(&dir, &mut files);
-    }
-    let mut assets: Vec<(String, u32, PathBuf)> = files
-        .into_iter()
-        .map(|file| {
+    let mut assets: Vec<(String, u32, PathBuf)> = Vec::new();
+    for (dir, prefix, trees, singles) in SOURCES {
+        let root = Path::new(&manifest).join(dir);
+        let mut files: Vec<PathBuf> = singles.iter().map(|rel| root.join(rel)).collect();
+        for tree in trees {
+            let tree = root.join(tree);
+            println!("cargo::rerun-if-changed={}", tree.display());
+            walk(&tree, &mut files);
+        }
+        for file in files {
             println!("cargo::rerun-if-changed={}", file.display());
             let rel = file
-                .strip_prefix(&package)
-                .expect("under the package")
+                .strip_prefix(&root)
+                .expect("under its root")
                 .to_str()
-                .expect("UTF-8 path")
-                .to_owned();
+                .expect("UTF-8 path");
             let mode = std::fs::metadata(&file)
                 .unwrap_or_else(|error| panic!("{}: {error}", file.display()))
                 .permissions()
                 .mode();
-            (rel, if mode & 0o111 == 0 { 0o644 } else { 0o755 }, file)
-        })
-        .collect();
+            let mode = if mode & 0o111 == 0 { 0o644 } else { 0o755 };
+            assets.push((format!("{prefix}{rel}"), mode, file));
+        }
+    }
     assets.sort();
 
     let mut out = String::from("&[\n");

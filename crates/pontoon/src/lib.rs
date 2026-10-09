@@ -2,7 +2,7 @@
 
 pub mod agent_client;
 // The wire format, from the guest agent's own source so the two cannot drift.
-#[path = "../../../pontoon/agent/src/proto.rs"]
+#[path = "../../pontoon-agent/src/proto.rs"]
 pub mod agent_proto;
 pub mod assets;
 pub mod booted;

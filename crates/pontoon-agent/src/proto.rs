@@ -1,5 +1,5 @@
 //! Wire format between the guest agent and the host, compiled into both
-//! (the host's Rust port includes this file) and mirrored by `pontoon/agent_client.py`.
+//! (the host crate includes this file).
 //!
 //! Every frame is `kind: u8, len: u32 BE, payload[len]`, in both directions.
 
