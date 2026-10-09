@@ -1,9 +1,11 @@
 //! Guest output made safe for the host's terminal, and colour for pontoon's own reports.
 //!
-//! Each control character a terminal would act on is shown as a `\xNN`
-//! escape: C0 controls but newline and tab, DEL, and C1 controls. CRLF becomes
-//! LF. Bytes that are not UTF-8 are escaped the same way, so nothing the
-//! guest sends reaches the terminal unescaped.
+//! Output that is read, not interacted with, shows each control character a
+//! terminal would act on as a `\xNN` escape: C0 controls but newline and tab,
+//! DEL, and C1 controls. CRLF becomes LF. Bytes that are not UTF-8 are
+//! escaped the same way, so nothing the guest sends reaches the terminal
+//! unescaped. An interactive console instead passes escapes through and drops
+//! only control strings ([`ConsoleFilter`]).
 
 use std::fmt::Write as _;
 use std::sync::OnceLock;
@@ -100,6 +102,72 @@ fn escape(data: &[u8]) -> String {
     out
 }
 
+const ESC: u8 = 0x1b;
+
+/// Where [`ConsoleFilter`] is in the stream.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum ConsoleState {
+    #[default]
+    Text,
+    AfterEsc,
+    String,
+    StringEsc,
+}
+
+/// Drops control strings from an interactive console's output, across reads.
+///
+/// OSC, DCS, SOS, PM and APC strings set the title or clipboard, query the
+/// terminal, or pass through it, so none reaches the host's terminal. A
+/// string ends at BEL, ST (ESC \\), CAN or SUB, or at an ESC that starts
+/// another escape. CSI sequences and other escapes pass, so line editing,
+/// colours, cursor position reports (ESC [ 6 n) and full-screen programs in
+/// the guest still work.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ConsoleFilter {
+    state: ConsoleState,
+}
+
+impl ConsoleFilter {
+    /// `data` with control strings removed, keeping state for the next read.
+    #[must_use]
+    pub fn feed(&mut self, data: &[u8]) -> Vec<u8> {
+        if self.state == ConsoleState::Text && !data.contains(&ESC) {
+            return data.to_vec();
+        }
+        let mut out = Vec::with_capacity(data.len());
+        for &byte in data {
+            if self.state == ConsoleState::StringEsc {
+                if byte == b'\\' {
+                    self.state = ConsoleState::Text;
+                    continue;
+                }
+                // Any other byte after the ESC starts a new escape.
+                self.state = ConsoleState::AfterEsc;
+            }
+            match self.state {
+                ConsoleState::Text if byte == ESC => self.state = ConsoleState::AfterEsc,
+                ConsoleState::Text => out.push(byte),
+                // OSC, DCS, SOS, PM and APC.
+                ConsoleState::AfterEsc if b"]PX^_".contains(&byte) => {
+                    self.state = ConsoleState::String;
+                }
+                ConsoleState::AfterEsc if byte == ESC => out.push(ESC),
+                ConsoleState::AfterEsc => {
+                    out.extend_from_slice(&[ESC, byte]);
+                    self.state = ConsoleState::Text;
+                }
+                ConsoleState::String if byte == ESC => self.state = ConsoleState::StringEsc,
+                // BEL ends an OSC; CAN and SUB abort any string.
+                ConsoleState::String if matches!(byte, 0x07 | 0x18 | 0x1a) => {
+                    self.state = ConsoleState::Text;
+                }
+                ConsoleState::String | ConsoleState::StringEsc => {}
+            }
+        }
+        out
+    }
+}
+
 /// SGR colours pontoon marks its reports with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Colour {
@@ -182,5 +250,86 @@ mod tests {
     #[test]
     fn a_lone_cr_at_the_end_is_escaped() {
         assert_eq!(printable_bytes(b"x\r"), "x\\x0d");
+    }
+
+    fn console_whole(data: &[u8]) -> Vec<u8> {
+        ConsoleFilter::default().feed(data)
+    }
+
+    fn console_bytewise(data: &[u8]) -> Vec<u8> {
+        let mut filter = ConsoleFilter::default();
+        data.iter().flat_map(|byte| filter.feed(&[*byte])).collect()
+    }
+
+    /// `data` filtered whole, byte by byte, and split at every point, each of which must agree.
+    fn console(data: &[u8]) -> Vec<u8> {
+        let whole = console_whole(data);
+        assert_eq!(console_bytewise(data), whole, "byte by byte: {data:?}");
+        for split in 0..=data.len() {
+            let mut filter = ConsoleFilter::default();
+            let mut out = filter.feed(&data[..split]);
+            out.extend(filter.feed(&data[split..]));
+            assert_eq!(out, whole, "split at {split}: {data:?}");
+        }
+        whole
+    }
+
+    #[test]
+    fn console_passes_text_and_csi() {
+        let text = b"ok\tcol\r\n\x1b[1;31mred\x1b[0m \x1b[6n\x1b[2J\x1b[K\x08 \x08\x00\xff";
+        assert_eq!(console(text), text);
+    }
+
+    #[test]
+    fn console_passes_other_escapes() {
+        let text = b"\x1b7\x1b8\x1bc\x1b(B\x1b=\x1bM";
+        assert_eq!(console(text), text);
+    }
+
+    #[test]
+    fn console_drops_an_osc_ended_by_bel_or_st() {
+        assert_eq!(console(b"a\x1b]0;title\x07b"), b"ab");
+        assert_eq!(console(b"a\x1b]52;c;cGF3bmVk\x1b\\b"), b"ab");
+    }
+
+    #[test]
+    fn console_drops_dcs_sos_pm_and_apc() {
+        for opener in [b'P', b'X', b'^', b'_'] {
+            let mut data = b"a\x1b".to_vec();
+            data.push(opener);
+            data.extend_from_slice(b"+q544e\x1b\\b");
+            assert_eq!(console(&data), b"ab", "opener {}", char::from(opener));
+        }
+    }
+
+    #[test]
+    fn console_can_and_sub_abort_a_string() {
+        assert_eq!(console(b"a\x1b]0;t\x18b"), b"ab");
+        assert_eq!(console(b"a\x1bPq\x1ab"), b"ab");
+    }
+
+    #[test]
+    fn console_new_escape_ends_a_string_and_passes() {
+        assert_eq!(console(b"a\x1b]0;t\x1b[6nb"), b"a\x1b[6nb");
+        assert_eq!(console(b"\x1b]0;t\x1b]0;u\x07x"), b"x");
+    }
+
+    #[test]
+    fn console_string_bytes_that_look_like_text_are_dropped() {
+        assert_eq!(console(b"\x1b]0;\r\nrm -rf /\x07ok"), b"ok");
+    }
+
+    #[test]
+    fn console_an_unended_string_drops_everything_after_it() {
+        let mut filter = ConsoleFilter::default();
+        assert_eq!(filter.feed(b"a\x1b]0;tit"), b"a");
+        assert_eq!(filter.feed(b"le\r\nmore"), b"");
+        assert_eq!(filter.feed(b"\x07z"), b"z");
+    }
+
+    #[test]
+    fn console_doubled_esc_passes_one_and_keeps_the_next() {
+        assert_eq!(console(b"\x1b\x1b[A"), b"\x1b\x1b[A");
+        assert_eq!(console(b"\x1b\x1b]0;t\x07x"), b"\x1bx");
     }
 }

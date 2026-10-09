@@ -10,6 +10,7 @@ pub mod cli;
 pub mod commands;
 pub mod compose;
 pub mod config;
+pub mod console;
 pub mod cp;
 pub mod depends;
 pub mod doctor;

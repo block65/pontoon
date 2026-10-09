@@ -90,6 +90,12 @@ impl Guest {
         self.dir.join("agent.sock")
     }
 
+    /// The VM's serial console (ttyS0), a socket QEMU listens on.
+    #[must_use]
+    pub fn console_sock(&self) -> PathBuf {
+        self.dir.join("console.sock")
+    }
+
     /// The host side of the VM's 9p share, mounted at /mnt/share in the guest.
     #[must_use]
     pub fn share_dir(&self) -> PathBuf {

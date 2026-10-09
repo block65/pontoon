@@ -39,6 +39,7 @@ commands:
   ps [VM...]                   show VM status
   logs [VM...] [--lines N]     print one VM's console log, or follow several interleaved
   exec VM COMMAND [ARG...]     run a command in a VM
+  console VM                   attach to a VM's serial console (Ctrl-] detaches)
   cp SRC DEST                  copy a file between the host and a VM (VM:PATH on one side)
   stop [VM...]                 stop VMs, keeping their runtime directories
   kill [-s SIGNAL] [VM...]     send a signal to VMs (default: KILL)
@@ -109,6 +110,7 @@ pub fn main() -> ExitCode {
     match command {
         "exec" => return crate::exec::main(&args.rest, || load_project_warning(&args)),
         "cp" => return crate::cp::main(&args.rest, || load_project_warning(&args)),
+        "console" => return crate::console::main(&args.rest, || load_project_warning(&args)),
         "mcp" => return crate::mcp::main(&args.rest, &|| load_project_warning(&args)),
         _ => {}
     }
