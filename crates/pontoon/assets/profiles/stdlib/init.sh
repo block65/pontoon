@@ -49,7 +49,7 @@ fi
 # the VM's lifetime. Each route is therefore re-applied until it is verified in
 # the FIB, bounded so a bad pair cannot hang boot. net.route encodes DEST=GW
 # because the cmdline is whitespace-split.
-# >>> route apply (extracted verbatim by tests/test_init_routes.py) >>>
+# >>> route apply (run verbatim by crates/pontoon/tests/init_routes.rs) >>>
 route_apply() {
     attempt=0
     while true; do
