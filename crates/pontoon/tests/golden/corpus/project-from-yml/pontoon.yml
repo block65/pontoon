@@ -1,0 +1,3 @@
+name: from-yml
+services:
+  vm: {}

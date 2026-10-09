@@ -1,0 +1,3 @@
+services:
+  a:
+    vsock: {cid: 5}

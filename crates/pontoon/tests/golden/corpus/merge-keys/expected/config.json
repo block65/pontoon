@@ -1,0 +1,65 @@
+{
+  "name": "merge-keys",
+  "defaults": {},
+  "networks": {
+    "lan": {
+      "subnet": "10.37.0.0/24"
+    }
+  },
+  "services": {
+    "one": {
+      "memory": "64m",
+      "cpus": 1,
+      "kernel_args": {
+        "svc.start": "web"
+      },
+      "networks": {
+        "lan": {
+          "ipv4_address": "10.37.0.10"
+        }
+      },
+      "environment": {
+        "SHARED": "base"
+      }
+    },
+    "two": {
+      "memory": "128m",
+      "cpus": 1,
+      "kernel_args": {
+        "svc.start": "web"
+      },
+      "layers": [
+        "web"
+      ],
+      "networks": {
+        "lan": {
+          "ipv4_address": "10.37.0.11"
+        }
+      },
+      "environment": {
+        "SHARED": "base"
+      }
+    },
+    "three": {
+      "cpus": 1,
+      "extra": "x",
+      "memory": "64m",
+      "kernel_args": {
+        "svc.start": "web"
+      },
+      "layers": [
+        "web"
+      ],
+      "networks": {
+        "lan": {
+          "ipv4_address": "10.37.0.12"
+        }
+      },
+      "environment": {
+        "SHARED": "base"
+      }
+    }
+  },
+  "build": {},
+  "vsock": {}
+}

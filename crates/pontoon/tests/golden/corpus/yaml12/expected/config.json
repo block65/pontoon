@@ -1,0 +1,36 @@
+{
+  "name": "yaml12",
+  "defaults": {
+    "alpine": "3.20"
+  },
+  "networks": {
+    "lan": {
+      "subnet": "10.39.0.0/24"
+    }
+  },
+  "services": {
+    "vm": {
+      "memory": "512",
+      "networks": {
+        "lan": {
+          "ipv4_address": "10.39.0.10"
+        }
+      },
+      "kernel_args": {
+        "flag": "yes",
+        "num": "3.10",
+        "quoted": "yes"
+      },
+      "environment": {
+        "DEBUG": "yes",
+        "OFF": "no",
+        "ON": "on",
+        "VERSION": "3.20",
+        "OCTAL": "010",
+        "TILDE": "from-host"
+      }
+    }
+  },
+  "build": {},
+  "vsock": {}
+}

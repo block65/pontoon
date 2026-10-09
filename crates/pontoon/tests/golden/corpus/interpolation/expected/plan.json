@@ -1,0 +1,28 @@
+{
+  "project": "interpolation",
+  "cid_base": 3,
+  "launch_order": [
+    [
+      "vm"
+    ]
+  ],
+  "links": {},
+  "bridges": {
+    "lan": "pbbd3e-lan"
+  },
+  "vms": {
+    "vm": {
+      "index": 0,
+      "cid": 3,
+      "interfaces": [
+        {
+          "network": "lan",
+          "mac": "52:54:00:00:00:00",
+          "tap": "tbd3evm-0e0"
+        }
+      ],
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.30.0.10/24 bare=s braced=s glued=xsys.z escaped=$SET and ${SET} and cost $5 default-colon-unset=d default-colon-empty=d default-colon-set=s default-unset=d default-empty= required-set=s required-empty-no-colon= replace-colon-set=r replace-colon-empty= replace-empty=r replace-unset= nested=s-b nested-replace=<x> unused-default-unset=s blank=- shell=test \"$(cat /x)\" = 1",
+      "env_sha256": null
+    }
+  }
+}

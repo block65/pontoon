@@ -1,0 +1,20 @@
+{
+  "project": "from-env",
+  "cid_base": 3,
+  "launch_order": [
+    [
+      "vm"
+    ]
+  ],
+  "links": {},
+  "bridges": {},
+  "vms": {
+    "vm": {
+      "index": 0,
+      "cid": 3,
+      "interfaces": [],
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init",
+      "env_sha256": null
+    }
+  }
+}

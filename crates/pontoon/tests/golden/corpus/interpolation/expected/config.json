@@ -1,0 +1,49 @@
+{
+  "name": "interpolation",
+  "defaults": {},
+  "networks": {
+    "lan": {
+      "subnet": "10.30.0.0/24"
+    }
+  },
+  "services": {
+    "vm": {
+      "networks": {
+        "lan": {
+          "ipv4_address": "10.30.0.10"
+        }
+      },
+      "kernel_args": {
+        "bare": "s",
+        "braced": "s",
+        "glued": "xsys.z",
+        "escaped": "$SET and ${SET} and cost $5",
+        "default-colon-unset": "d",
+        "default-colon-empty": "d",
+        "default-colon-set": "s",
+        "default-unset": "d",
+        "default-empty": "",
+        "required-set": "s",
+        "required-empty-no-colon": "",
+        "replace-colon-set": "r",
+        "replace-colon-empty": "",
+        "replace-empty": "r",
+        "replace-unset": "",
+        "nested": "s-b",
+        "nested-replace": "<x>",
+        "unused-default-unset": "s",
+        "blank": "-",
+        "shell": "test \"$(cat /x)\" = 1"
+      },
+      "healthcheck": {
+        "test": "echo $HOME s",
+        "interval": 10,
+        "timeout": 5,
+        "retries": 3,
+        "start_period": 0
+      }
+    }
+  },
+  "build": {},
+  "vsock": {}
+}

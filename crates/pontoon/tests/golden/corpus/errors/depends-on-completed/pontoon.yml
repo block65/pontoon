@@ -1,0 +1,6 @@
+services:
+  job: {}
+  web:
+    depends_on:
+      job:
+        condition: service_completed_successfully

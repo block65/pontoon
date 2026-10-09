@@ -1,0 +1,17 @@
+{
+  "name": "vsock-cid-env",
+  "defaults": {},
+  "networks": {},
+  "services": {
+    "first": {
+      "vsock": true
+    },
+    "second": {
+      "vsock": false
+    }
+  },
+  "build": {},
+  "vsock": {
+    "cid_base": 100
+  }
+}

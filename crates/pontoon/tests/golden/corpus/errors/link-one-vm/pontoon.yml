@@ -1,0 +1,8 @@
+networks:
+  wire:
+    link: true
+services:
+  entry:
+    networks:
+      wire:
+        ipv4_address: 10.99.9.1

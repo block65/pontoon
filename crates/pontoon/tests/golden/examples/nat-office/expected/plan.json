@@ -1,0 +1,62 @@
+{
+  "project": "nat-office",
+  "cid_base": 3,
+  "launch_order": [
+    [
+      "client",
+      "router",
+      "inet"
+    ]
+  ],
+  "links": {},
+  "bridges": {
+    "lan": "pb7d68-lan",
+    "wan": "pb7d68-wan"
+  },
+  "vms": {
+    "client": {
+      "index": 0,
+      "cid": 3,
+      "interfaces": [
+        {
+          "network": "lan",
+          "mac": "52:54:00:00:00:00",
+          "tap": "t7d68client-0e0"
+        }
+      ],
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.20.3.10/24 net.gw=10.20.3.1",
+      "env_sha256": null
+    },
+    "router": {
+      "index": 1,
+      "cid": 4,
+      "interfaces": [
+        {
+          "network": "lan",
+          "mac": "52:54:00:00:01:00",
+          "tap": "t7d68router-1e0"
+        },
+        {
+          "network": "wan",
+          "mac": "52:54:00:00:01:01",
+          "tap": "t7d68router-1e1"
+        }
+      ],
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.20.3.1/24,eth1:10.20.4.1/24 svc.pre=router",
+      "env_sha256": "7deb0b1f20f11cfbda5d0fe00568197a1c7b6566cbd7b46d040f9e848c839125"
+    },
+    "inet": {
+      "index": 2,
+      "cid": 5,
+      "interfaces": [
+        {
+          "network": "wan",
+          "mac": "52:54:00:00:02:00",
+          "tap": "t7d68inet-2e0"
+        }
+      ],
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.20.4.10/24 svc.start=inet",
+      "env_sha256": null
+    }
+  }
+}

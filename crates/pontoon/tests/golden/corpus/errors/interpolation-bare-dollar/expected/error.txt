@@ -1,0 +1,1 @@
+error: services.vm.kernel_args.x: invalid interpolation format in '$(date)': escape a literal $ as $$

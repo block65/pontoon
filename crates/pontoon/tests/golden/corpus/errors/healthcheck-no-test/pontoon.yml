@@ -1,0 +1,4 @@
+services:
+  vm:
+    healthcheck:
+      interval: 1s

@@ -1,0 +1,4 @@
+services:
+  vm:
+    kernel_args:
+      x: $(date)

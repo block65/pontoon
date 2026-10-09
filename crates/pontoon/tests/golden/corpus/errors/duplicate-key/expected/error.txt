@@ -1,0 +1,1 @@
+error: {base}/pontoon.yml:3:3: duplicate key 'vm'

@@ -1,0 +1,70 @@
+{
+  "project": "healthcheck",
+  "cid_base": 3,
+  "launch_order": [
+    [
+      "string-test",
+      "cmd-list",
+      "plain-list",
+      "upper-units"
+    ]
+  ],
+  "links": {},
+  "bridges": {
+    "lan": "pbc6e3-lan"
+  },
+  "vms": {
+    "string-test": {
+      "index": 0,
+      "cid": 3,
+      "interfaces": [
+        {
+          "network": "lan",
+          "mac": "52:54:00:00:00:00",
+          "tap": "tc6e3string-0e0"
+        }
+      ],
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.33.0.10/24",
+      "env_sha256": null
+    },
+    "cmd-list": {
+      "index": 1,
+      "cid": 4,
+      "interfaces": [
+        {
+          "network": "lan",
+          "mac": "52:54:00:00:01:00",
+          "tap": "tc6e3cmdlis-1e0"
+        }
+      ],
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.33.0.11/24",
+      "env_sha256": null
+    },
+    "plain-list": {
+      "index": 2,
+      "cid": 5,
+      "interfaces": [
+        {
+          "network": "lan",
+          "mac": "52:54:00:00:02:00",
+          "tap": "tc6e3plainl-2e0"
+        }
+      ],
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.33.0.12/24",
+      "env_sha256": null
+    },
+    "upper-units": {
+      "index": 3,
+      "cid": 6,
+      "interfaces": [
+        {
+          "network": "lan",
+          "mac": "52:54:00:00:03:00",
+          "tap": "tc6e3upperu-3e0"
+        }
+      ],
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.33.0.13/24",
+      "env_sha256": null
+    }
+  }
+}

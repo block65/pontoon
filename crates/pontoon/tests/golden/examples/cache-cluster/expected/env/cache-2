@@ -1,0 +1,1 @@
+export REDIS_REPLICAOF='10.20.9.11 6379'

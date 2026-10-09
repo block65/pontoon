@@ -1,0 +1,4 @@
+export PGHOST='10.20.7.10'
+export PGUSER='app'
+export PGPASSWORD='supersecret'
+export PGDATABASE='production'

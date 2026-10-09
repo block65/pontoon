@@ -1,0 +1,70 @@
+{
+  "name": "quickstart",
+  "defaults": {
+    "kernel": "{base}/vm/build/vmlinuz",
+    "alpine": "3.21"
+  },
+  "networks": {
+    "lan": {
+      "subnet": "10.10.0.0/24"
+    },
+    "wan": {
+      "subnet": "10.10.1.0/24"
+    }
+  },
+  "services": {
+    "router": {
+      "memory": "128m",
+      "cpus": 1,
+      "layers": [
+        "base",
+        "router"
+      ],
+      "networks": {
+        "lan": {
+          "ipv4_address": "10.10.0.1"
+        },
+        "wan": {
+          "ipv4_address": "10.10.1.1"
+        }
+      },
+      "kernel_args": {
+        "svc.pre": "router"
+      },
+      "environment": {
+        "WAN_IFACE": "eth1"
+      }
+    },
+    "web": {
+      "memory": "256m",
+      "cpus": 1,
+      "layers": [
+        "base",
+        "web"
+      ],
+      "networks": {
+        "lan": {
+          "ipv4_address": "10.10.0.80",
+          "gateway": "10.10.0.1"
+        }
+      },
+      "kernel_args": {
+        "svc.start": "web"
+      },
+      "depends_on": {
+        "router": {
+          "condition": "service_started"
+        }
+      },
+      "healthcheck": {
+        "test": "wget -qO- http://127.0.0.1/",
+        "interval": 5,
+        "timeout": 3,
+        "retries": 3,
+        "start_period": 5
+      }
+    }
+  },
+  "build": {},
+  "vsock": {}
+}

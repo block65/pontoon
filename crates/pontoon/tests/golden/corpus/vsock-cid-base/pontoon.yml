@@ -1,0 +1,8 @@
+vsock:
+  cid_base: 100
+services:
+  first:
+    vsock: true
+  second: {}
+  third:
+    vsock: true

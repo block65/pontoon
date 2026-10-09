@@ -1,0 +1,1 @@
+error: {base}/.env:2: expected KEY=VALUE, got 'NO SPACE=1'

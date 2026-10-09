@@ -1,0 +1,10 @@
+{
+  "name": "dirwith-odd_name",
+  "defaults": {},
+  "networks": {},
+  "services": {
+    "vm": {}
+  },
+  "build": {},
+  "vsock": {}
+}

@@ -1,0 +1,2 @@
+export BOTH='one'
+export SHARED='one'

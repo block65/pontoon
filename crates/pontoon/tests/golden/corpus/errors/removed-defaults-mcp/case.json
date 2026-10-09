@@ -1,0 +1,1 @@
+{"expect_error": "error: defaults.mcp is no longer supported: its only setting, hide_tools, went with the tools it hid\n"}

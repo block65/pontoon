@@ -1,0 +1,1 @@
+error: a: vsock must be true or false, got {'cid': 5}

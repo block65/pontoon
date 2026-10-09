@@ -1,0 +1,30 @@
+x-base: &base
+  memory: 64m
+  cpus: 1
+  kernel_args:
+    svc.start: web
+  environment:
+    SHARED: base
+x-more: &more
+  <<: *base
+  layers: [web]
+networks:
+  lan:
+    subnet: 10.37.0.0/24
+services:
+  one:
+    <<: *base
+    networks:
+      lan:
+        ipv4_address: 10.37.0.10
+  two:
+    <<: *more
+    memory: 128m
+    networks:
+      lan:
+        ipv4_address: 10.37.0.11
+  three:
+    <<: [*more, {cpus: 4, extra: x}]
+    networks:
+      lan:
+        ipv4_address: 10.37.0.12

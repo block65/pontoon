@@ -1,0 +1,9 @@
+FROM alpine:3.21
+RUN mkdir -p /mnt/share /svc && adduser -D pontoon
+RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \
+        apk add --cache-dir=/var/cache/apk \
+        postgresql16
+RUN cd /usr/libexec/postgresql16 && rm -f pgbench pg_upgrade pg_rewind pg_basebackup pg_receivewal pg_recvlogical pg_verifybackup pg_waldump pg_amcheck pg_checksums pg_test_fsync pg_test_timing pg_archivecleanup && find /usr/bin -type l ! -exec test -e {} \; -delete
+COPY --chmod=755 services/postgres/start.sh /svc/postgres/start.sh
+COPY --chmod=755 init /init
+COPY --chmod=755 pontoon-agent /sbin/pontoon-agent

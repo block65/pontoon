@@ -1,0 +1,1 @@
+error: defaults.initrd is no longer supported: each VM boots the initrd `pontoon build` makes from its layers

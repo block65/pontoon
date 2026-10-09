@@ -1,0 +1,25 @@
+networks:
+  a:
+    subnet: 10.36.0.0/24
+  b:
+    subnet: 10.36.1.0/16
+  c: {}
+  d: {}
+  e:
+    subnet: 10.36.4.0/24
+  z:
+services:
+  vm:
+    networks:
+      a:
+        ipv4_address: 10.36.0.10
+        capture: true
+      b:
+        ipv4_address: 10.36.1.10
+        capture: false
+      c:
+        capture: {snaplen: 96}
+      d:
+        capture: {}
+      e:
+        capture:

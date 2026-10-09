@@ -1,0 +1,28 @@
+{
+  "project": "vsock-cid-env",
+  "cid_base": 4000,
+  "launch_order": [
+    [
+      "first",
+      "second"
+    ]
+  ],
+  "links": {},
+  "bridges": {},
+  "vms": {
+    "first": {
+      "index": 0,
+      "cid": 4000,
+      "interfaces": [],
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init",
+      "env_sha256": null
+    },
+    "second": {
+      "index": 1,
+      "cid": 4001,
+      "interfaces": [],
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init",
+      "env_sha256": null
+    }
+  }
+}

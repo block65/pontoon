@@ -1,0 +1,4 @@
+services:
+  vm:
+    env_file:
+      - {path: a.env, optional: true}

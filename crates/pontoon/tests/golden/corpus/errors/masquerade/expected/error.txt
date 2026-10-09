@@ -1,0 +1,1 @@
+error: router: networks.wan.masquerade is not supported; pontoon does not configure forwarding or NAT in guests. Enable them in the router's own layer, e.g. a start script run through svc.pre that sets net.ipv4.ip_forward=1 and runs `iptables -t nat -A POSTROUTING -o ethN -j MASQUERADE`, or pass kernel_args to a project-supplied init.sh

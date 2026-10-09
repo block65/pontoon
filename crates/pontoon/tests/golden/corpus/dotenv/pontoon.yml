@@ -1,0 +1,19 @@
+networks:
+  lan:
+    subnet: 10.31.0.0/24
+services:
+  vm:
+    networks:
+      lan:
+        ipv4_address: 10.31.0.10
+    kernel_args:
+      plain: ${PLAIN}
+      hash: ${HASH}
+      exported: ${EXPORTED}
+      spaced: ${SPACED}
+      single: ${SINGLE}
+      double: ${DOUBLE}
+      ref: ${REF}
+      empty: ${EMPTY:-was-empty}
+      inherited: ${INHERITED}
+      shell-wins: ${OVERRIDDEN}

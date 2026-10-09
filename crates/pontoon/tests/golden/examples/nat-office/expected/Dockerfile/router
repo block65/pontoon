@@ -1,0 +1,8 @@
+FROM alpine:3.21
+RUN mkdir -p /mnt/share /svc && adduser -D pontoon
+RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \
+        apk add --cache-dir=/var/cache/apk \
+        iptables
+COPY --chmod=755 services/router/start.sh /svc/router/start.sh
+COPY --chmod=755 init /init
+COPY --chmod=755 pontoon-agent /sbin/pontoon-agent

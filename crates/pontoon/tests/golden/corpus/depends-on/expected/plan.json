@@ -1,0 +1,90 @@
+{
+  "project": "depends-on",
+  "cid_base": 3,
+  "launch_order": [
+    [
+      "db",
+      "standalone"
+    ],
+    [
+      "cache"
+    ],
+    [
+      "web"
+    ],
+    [
+      "worker"
+    ]
+  ],
+  "links": {},
+  "bridges": {
+    "lan": "pb8370-lan"
+  },
+  "vms": {
+    "web": {
+      "index": 0,
+      "cid": 3,
+      "interfaces": [
+        {
+          "network": "lan",
+          "mac": "52:54:00:00:00:00",
+          "tap": "t8370web-0e0"
+        }
+      ],
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.34.0.30/24",
+      "env_sha256": null
+    },
+    "db": {
+      "index": 1,
+      "cid": 4,
+      "interfaces": [
+        {
+          "network": "lan",
+          "mac": "52:54:00:00:01:00",
+          "tap": "t8370db-1e0"
+        }
+      ],
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.34.0.10/24",
+      "env_sha256": null
+    },
+    "cache": {
+      "index": 2,
+      "cid": 5,
+      "interfaces": [
+        {
+          "network": "lan",
+          "mac": "52:54:00:00:02:00",
+          "tap": "t8370cache-2e0"
+        }
+      ],
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.34.0.20/24",
+      "env_sha256": null
+    },
+    "worker": {
+      "index": 3,
+      "cid": 6,
+      "interfaces": [
+        {
+          "network": "lan",
+          "mac": "52:54:00:00:03:00",
+          "tap": "t8370worker-3e0"
+        }
+      ],
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.34.0.40/24",
+      "env_sha256": null
+    },
+    "standalone": {
+      "index": 4,
+      "cid": 7,
+      "interfaces": [
+        {
+          "network": "lan",
+          "mac": "52:54:00:00:04:00",
+          "tap": "t8370standa-4e0"
+        }
+      ],
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.34.0.50/24",
+      "env_sha256": null
+    }
+  }
+}

@@ -1,0 +1,1 @@
+error: web: condition 'service_completed_successfully' not supported (VMs are long-running)

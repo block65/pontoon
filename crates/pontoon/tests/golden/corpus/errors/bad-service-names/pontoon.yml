@@ -1,0 +1,10 @@
+services:
+  ../escape: {}
+  .hidden: {}
+  Upper: {}
+  -lead: {}
+  "a b": {}
+  "web\n": {}
+  "it's": {}
+  7: {}
+  good: {}

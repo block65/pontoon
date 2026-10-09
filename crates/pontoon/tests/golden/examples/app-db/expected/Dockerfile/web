@@ -1,0 +1,9 @@
+FROM alpine:3.21
+RUN mkdir -p /mnt/share /svc && adduser -D pontoon
+RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \
+        apk add --cache-dir=/var/cache/apk \
+        busybox-extras \
+        postgresql16-client
+COPY --chmod=755 services/web/start.sh /svc/web/start.sh
+COPY --chmod=755 init /init
+COPY --chmod=755 pontoon-agent /sbin/pontoon-agent

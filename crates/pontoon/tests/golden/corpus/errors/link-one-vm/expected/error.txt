@@ -1,0 +1,1 @@
+error: link network 'wire' must connect exactly 2 services, got 1: ['entry']

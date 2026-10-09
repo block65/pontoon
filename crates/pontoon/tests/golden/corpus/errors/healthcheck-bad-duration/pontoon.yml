@@ -1,0 +1,5 @@
+services:
+  vm:
+    healthcheck:
+      test: "true"
+      interval: 1h

@@ -1,0 +1,2 @@
+error: invalid network name 'a/b': must be lowercase letters, digits, '-' or '_', starting with a letter or digit
+error: invalid network name '$$(id)': must be lowercase letters, digits, '-' or '_', starting with a letter or digit

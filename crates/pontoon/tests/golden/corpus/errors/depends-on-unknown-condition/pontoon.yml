@@ -1,0 +1,6 @@
+services:
+  db: {}
+  web:
+    depends_on:
+      db:
+        condition: service_ready

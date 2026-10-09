@@ -1,0 +1,36 @@
+{
+  "project": "vsock-cid-base",
+  "cid_base": 100,
+  "launch_order": [
+    [
+      "first",
+      "second",
+      "third"
+    ]
+  ],
+  "links": {},
+  "bridges": {},
+  "vms": {
+    "first": {
+      "index": 0,
+      "cid": 100,
+      "interfaces": [],
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init",
+      "env_sha256": null
+    },
+    "second": {
+      "index": 1,
+      "cid": 101,
+      "interfaces": [],
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init",
+      "env_sha256": null
+    },
+    "third": {
+      "index": 2,
+      "cid": 102,
+      "interfaces": [],
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init",
+      "env_sha256": null
+    }
+  }
+}

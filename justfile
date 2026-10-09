@@ -16,6 +16,10 @@ examples *names:
     for n in {{names}}; do paths+=("examples/$n"); done
     uv run pytest -v "${paths[@]:-examples}"
 
+# Re-record the Rust port's golden files from the Python implementation
+goldens:
+    uv run python crates/pontoon/tests/golden/generate.py
+
 # Sync dev environment
 install:
     uv sync --extra dev

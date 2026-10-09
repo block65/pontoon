@@ -1,0 +1,4 @@
+services:
+  vm:
+    environment:
+      - PASSWORD=${PASSWORD:?set PASSWORD in .env}

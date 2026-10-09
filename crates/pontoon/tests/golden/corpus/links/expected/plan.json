@@ -1,0 +1,72 @@
+{
+  "project": "linked-range",
+  "cid_base": 3,
+  "launch_order": [
+    [
+      "edge-router-with-long-name",
+      "far_router",
+      "host-1"
+    ]
+  ],
+  "links": {
+    "p2p": {
+      "listener": "edge-router-with-long-name",
+      "connector": "far_router"
+    }
+  },
+  "bridges": {
+    "lan-with-a-long-name": "pb2527-lan-wb36",
+    "internal-net": "pb2527-inter9e8"
+  },
+  "vms": {
+    "edge-router-with-long-name": {
+      "index": 0,
+      "cid": 3,
+      "interfaces": [
+        {
+          "network": "lan-with-a-long-name",
+          "mac": "52:54:00:00:00:00",
+          "tap": "t2527edgero-0e0"
+        },
+        {
+          "network": "p2p",
+          "mac": "52:54:00:00:00:01",
+          "tap": null
+        },
+        {
+          "network": "internal-net",
+          "mac": "52:54:00:00:00:02",
+          "tap": "t2527edgero-0e2"
+        }
+      ],
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.35.1.1/24,eth1:10.35.0.1/30,eth2:10.35.2.1/24 svc.pre=router net.route=10.35.9.0/24=10.35.0.2",
+      "env_sha256": null
+    },
+    "far_router": {
+      "index": 1,
+      "cid": 4,
+      "interfaces": [
+        {
+          "network": "p2p",
+          "mac": "52:54:00:00:01:00",
+          "tap": null
+        }
+      ],
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.35.0.2/30 net.gw=10.35.0.1",
+      "env_sha256": null
+    },
+    "host-1": {
+      "index": 2,
+      "cid": 5,
+      "interfaces": [
+        {
+          "network": "internal-net",
+          "mac": "52:54:00:00:02:00",
+          "tap": "t2527host1-2e0"
+        }
+      ],
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.35.2.10/24 net.gw=10.35.2.1",
+      "env_sha256": null
+    }
+  }
+}

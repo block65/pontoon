@@ -1,0 +1,7 @@
+networks:
+  lan: {}
+services:
+  vm:
+    networks:
+      lan:
+        capture: {snaplen: 96, promisc: true}

@@ -1,0 +1,18 @@
+{
+  "name": "vsock-cid-base",
+  "defaults": {},
+  "networks": {},
+  "services": {
+    "first": {
+      "vsock": true
+    },
+    "second": {},
+    "third": {
+      "vsock": true
+    }
+  },
+  "build": {},
+  "vsock": {
+    "cid_base": 100
+  }
+}

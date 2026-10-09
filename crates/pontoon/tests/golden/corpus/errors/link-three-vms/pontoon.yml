@@ -1,0 +1,13 @@
+networks:
+  wire:
+    link: true
+services:
+  a:
+    networks:
+      wire: {}
+  b:
+    networks:
+      wire: {}
+  c:
+    networks:
+      wire: {}

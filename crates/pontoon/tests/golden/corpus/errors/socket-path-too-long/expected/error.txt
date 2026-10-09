@@ -1,0 +1,2 @@
+error: socket path {run_root}/nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn/vm/console.sock exceeds 107 bytes — use a shorter project or VM name
+error: socket path {run_root}/nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn/vm/agent.sock exceeds 107 bytes — use a shorter project or VM name

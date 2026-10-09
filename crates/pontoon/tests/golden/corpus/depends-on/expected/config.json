@@ -1,0 +1,76 @@
+{
+  "name": "depends-on",
+  "defaults": {},
+  "networks": {
+    "lan": {
+      "subnet": "10.34.0.0/24"
+    }
+  },
+  "services": {
+    "web": {
+      "networks": {
+        "lan": {
+          "ipv4_address": "10.34.0.30"
+        }
+      },
+      "depends_on": {
+        "db": {
+          "condition": "service_started"
+        },
+        "cache": {
+          "condition": "service_started"
+        }
+      }
+    },
+    "db": {
+      "networks": {
+        "lan": {
+          "ipv4_address": "10.34.0.10"
+        }
+      },
+      "healthcheck": {
+        "test": "pg_isready",
+        "interval": 10,
+        "timeout": 5,
+        "retries": 3,
+        "start_period": 0
+      }
+    },
+    "cache": {
+      "networks": {
+        "lan": {
+          "ipv4_address": "10.34.0.20"
+        }
+      },
+      "depends_on": {
+        "db": {
+          "condition": "service_healthy"
+        }
+      }
+    },
+    "worker": {
+      "networks": {
+        "lan": {
+          "ipv4_address": "10.34.0.40"
+        }
+      },
+      "depends_on": {
+        "db": {
+          "condition": "service_started"
+        },
+        "web": {
+          "condition": "service_started"
+        }
+      }
+    },
+    "standalone": {
+      "networks": {
+        "lan": {
+          "ipv4_address": "10.34.0.50"
+        }
+      }
+    }
+  },
+  "build": {},
+  "vsock": {}
+}

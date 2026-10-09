@@ -1,0 +1,10 @@
+{
+  "name": "from-env",
+  "defaults": {},
+  "networks": {},
+  "services": {
+    "vm": {}
+  },
+  "build": {},
+  "vsock": {}
+}

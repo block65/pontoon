@@ -1,0 +1,1 @@
+error: vm.environment must be a map or a list of KEY=VALUE

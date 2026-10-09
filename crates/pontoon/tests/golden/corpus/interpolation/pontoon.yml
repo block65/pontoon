@@ -1,0 +1,31 @@
+networks:
+  lan:
+    subnet: 10.30.0.0/24
+services:
+  vm:
+    networks:
+      lan:
+        ipv4_address: 10.30.0.10
+    kernel_args:
+      bare: $SET
+      braced: ${SET}
+      glued: x${SET}y$SET.z
+      escaped: $$SET and $${SET} and cost $$5
+      default-colon-unset: ${UNSET:-d}
+      default-colon-empty: ${EMPTY:-d}
+      default-colon-set: ${SET:-d}
+      default-unset: ${UNSET-d}
+      default-empty: ${EMPTY-d}
+      required-set: ${SET:?unused message}
+      required-empty-no-colon: ${EMPTY?unused message}
+      replace-colon-set: ${SET:+r}
+      replace-colon-empty: ${EMPTY:+r}
+      replace-empty: ${EMPTY+r}
+      replace-unset: ${UNSET+r}
+      nested: ${UNSET:-${SET}-${UNSET2:-b}}
+      nested-replace: ${SET:+<${OTHER:-o}>}
+      unused-default-unset: ${SET:-$NOT_REPORTED}
+      blank: $BLANK_ONE-${BLANK_TWO}
+      shell: test "$$(cat /x)" = 1
+    healthcheck:
+      test: echo $$HOME ${SET}

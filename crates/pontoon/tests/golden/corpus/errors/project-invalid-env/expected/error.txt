@@ -1,0 +1,1 @@
+error: invalid project name 'a/b' from PONTOON_PROJECT_NAME: must be lowercase letters, digits, '-' or '_', starting with a letter or digit

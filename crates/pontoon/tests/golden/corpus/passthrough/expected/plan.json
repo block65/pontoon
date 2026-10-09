@@ -1,0 +1,28 @@
+{
+  "project": "passthrough",
+  "cid_base": 3,
+  "launch_order": [
+    [
+      "vm"
+    ]
+  ],
+  "links": {},
+  "bridges": {
+    "lan": "pbe227-lan"
+  },
+  "vms": {
+    "vm": {
+      "index": 0,
+      "cid": 3,
+      "interfaces": [
+        {
+          "network": "lan",
+          "mac": "52:54:00:00:00:00",
+          "tap": "te227vm-0e0"
+        }
+      ],
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.38.0.10/24 net.gw=10.38.0.1",
+      "env_sha256": null
+    }
+  }
+}

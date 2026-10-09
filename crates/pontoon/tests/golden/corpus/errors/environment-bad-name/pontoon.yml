@@ -1,0 +1,4 @@
+services:
+  vm:
+    environment:
+      BAD-NAME: x

@@ -1,0 +1,6 @@
+export DEBUG='yes'
+export OFF='no'
+export ON='on'
+export VERSION='3.20'
+export OCTAL='010'
+export TILDE='from-host'

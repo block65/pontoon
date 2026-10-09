@@ -1,0 +1,28 @@
+{
+  "project": "dotenv",
+  "cid_base": 3,
+  "launch_order": [
+    [
+      "vm"
+    ]
+  ],
+  "links": {},
+  "bridges": {
+    "lan": "pb4de9-lan"
+  },
+  "vms": {
+    "vm": {
+      "index": 0,
+      "cid": 3,
+      "interfaces": [
+        {
+          "network": "lan",
+          "mac": "52:54:00:00:00:00",
+          "tap": "t4de9vm-0e0"
+        }
+      ],
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.31.0.10/24 plain=value hash=a#b exported=yes spaced=padded single=lit $A \\n # not a comment double=tab\there \"q\" $A host ref=value-host empty=was-empty inherited=from-host shell-wins=from-shell",
+      "env_sha256": null
+    }
+  }
+}

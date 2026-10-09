@@ -1,0 +1,53 @@
+{
+  "project": "captures",
+  "cid_base": 3,
+  "launch_order": [
+    [
+      "vm"
+    ]
+  ],
+  "links": {},
+  "bridges": {
+    "a": "pbad49-a",
+    "b": "pbad49-b",
+    "c": "pbad49-c",
+    "d": "pbad49-d",
+    "e": "pbad49-e",
+    "z": "pbad49-z"
+  },
+  "vms": {
+    "vm": {
+      "index": 0,
+      "cid": 3,
+      "interfaces": [
+        {
+          "network": "a",
+          "mac": "52:54:00:00:00:00",
+          "tap": "tad49vm-0e0"
+        },
+        {
+          "network": "b",
+          "mac": "52:54:00:00:00:01",
+          "tap": "tad49vm-0e1"
+        },
+        {
+          "network": "c",
+          "mac": "52:54:00:00:00:02",
+          "tap": "tad49vm-0e2"
+        },
+        {
+          "network": "d",
+          "mac": "52:54:00:00:00:03",
+          "tap": "tad49vm-0e3"
+        },
+        {
+          "network": "e",
+          "mac": "52:54:00:00:00:04",
+          "tap": "tad49vm-0e4"
+        }
+      ],
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.36.0.10/24,eth1:10.36.1.10/16",
+      "env_sha256": null
+    }
+  }
+}

@@ -1,0 +1,9 @@
+networks:
+  wan:
+    subnet: 10.0.2.0/24
+services:
+  router:
+    networks:
+      wan:
+        ipv4_address: 10.0.2.1
+        masquerade: true

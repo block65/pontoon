@@ -1,0 +1,69 @@
+{
+  "name": "healthcheck",
+  "defaults": {},
+  "networks": {
+    "lan": {
+      "subnet": "10.33.0.0/24"
+    }
+  },
+  "services": {
+    "string-test": {
+      "networks": {
+        "lan": {
+          "ipv4_address": "10.33.0.10"
+        }
+      },
+      "healthcheck": {
+        "test": "pg_isready",
+        "interval": 10,
+        "timeout": 5,
+        "retries": 3,
+        "start_period": 0
+      }
+    },
+    "cmd-list": {
+      "networks": {
+        "lan": {
+          "ipv4_address": "10.33.0.11"
+        }
+      },
+      "healthcheck": {
+        "test": "wget -qO- http://127.0.0.1/",
+        "interval": 90,
+        "timeout": 120,
+        "retries": 7,
+        "start_period": 45
+      }
+    },
+    "plain-list": {
+      "networks": {
+        "lan": {
+          "ipv4_address": "10.33.0.12"
+        }
+      },
+      "healthcheck": {
+        "test": "pgrep redis",
+        "interval": 1.5,
+        "timeout": 4,
+        "retries": 2,
+        "start_period": 0.25
+      }
+    },
+    "upper-units": {
+      "networks": {
+        "lan": {
+          "ipv4_address": "10.33.0.13"
+        }
+      },
+      "healthcheck": {
+        "test": "true",
+        "interval": 120,
+        "timeout": 10,
+        "start_period": 0,
+        "retries": 3
+      }
+    }
+  },
+  "build": {},
+  "vsock": {}
+}

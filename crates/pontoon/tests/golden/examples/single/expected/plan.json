@@ -1,0 +1,28 @@
+{
+  "project": "single",
+  "cid_base": 3,
+  "launch_order": [
+    [
+      "single-web"
+    ]
+  ],
+  "links": {},
+  "bridges": {
+    "single": "pbce0b-single"
+  },
+  "vms": {
+    "single-web": {
+      "index": 0,
+      "cid": 3,
+      "interfaces": [
+        {
+          "network": "single",
+          "mac": "52:54:00:00:00:00",
+          "tap": "tce0bsingle-0e0"
+        }
+      ],
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.20.1.10/24 svc.start=web",
+      "env_sha256": null
+    }
+  }
+}

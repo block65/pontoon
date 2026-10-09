@@ -1,0 +1,10 @@
+{
+  "name": "project-empty-env-ignored",
+  "defaults": {},
+  "networks": {},
+  "services": {
+    "vm": {}
+  },
+  "build": {},
+  "vsock": {}
+}

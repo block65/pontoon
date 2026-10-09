@@ -1,0 +1,60 @@
+{
+  "name": "linked-range",
+  "defaults": {},
+  "networks": {
+    "p2p": {
+      "subnet": "10.35.0.0/30",
+      "link": true
+    },
+    "lan-with-a-long-name": {
+      "subnet": "10.35.1.0/24"
+    },
+    "internal-net": {
+      "subnet": "10.35.2.0/24",
+      "internal": true
+    }
+  },
+  "services": {
+    "edge-router-with-long-name": {
+      "networks": {
+        "lan-with-a-long-name": {
+          "ipv4_address": "10.35.1.1"
+        },
+        "p2p": {
+          "ipv4_address": "10.35.0.1",
+          "capture": {
+            "snaplen": null
+          }
+        },
+        "internal-net": {
+          "ipv4_address": "10.35.2.1"
+        }
+      },
+      "kernel_args": {
+        "svc.pre": "router",
+        "net.route": "10.35.9.0/24=10.35.0.2"
+      }
+    },
+    "far_router": {
+      "networks": {
+        "p2p": {
+          "ipv4_address": "10.35.0.2",
+          "gateway": "10.35.0.1"
+        }
+      },
+      "vsock": true
+    },
+    "host-1": {
+      "memory": "1g",
+      "cpus": 2,
+      "networks": {
+        "internal-net": {
+          "ipv4_address": "10.35.2.10",
+          "gateway": "10.35.2.1"
+        }
+      }
+    }
+  },
+  "build": {},
+  "vsock": {}
+}

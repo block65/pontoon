@@ -1,0 +1,9 @@
+FROM alpine:3.21
+RUN mkdir -p /mnt/share /svc && adduser -D pontoon
+RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \
+        apk add --cache-dir=/var/cache/apk \
+        redis
+RUN rm -f /usr/bin/redis-benchmark
+COPY --chmod=755 services/cache/start.sh /svc/cache/start.sh
+COPY --chmod=755 init /init
+COPY --chmod=755 pontoon-agent /sbin/pontoon-agent
