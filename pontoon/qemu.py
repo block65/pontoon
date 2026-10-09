@@ -328,7 +328,10 @@ def env_changed(vm_name: str, cfg: dict[str, Any]) -> bool:
 
 
 def cid_for_vm(cfg: dict[str, Any], vm_name: str) -> int:
-    """Return the vsock CID for a VM: the project's CID base plus its position in services."""
+    """Return the vsock CID for a VM: the project's CID base plus its position in services.
+
+    Positional whether or not the services before it have vsock, so enabling it on one never moves another.
+    """
     return cfg.get("_cid_base", VSOCK_CID_BASE) + list(cfg["services"].keys()).index(vm_name)
 
 
@@ -379,7 +382,6 @@ def build_qemu_cmd(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any]) -> li
     cpus = svc.get("cpus", 1)
     networks = svc.get("networks", {})
     share = share_dir(vm_name)
-    cid = cid_for_vm(cfg, vm_name)
 
     cmdline = build_kernel_cmdline(vm_name, svc, cfg)
 
@@ -457,8 +459,7 @@ def build_qemu_cmd(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any]) -> li
         "-device",
         "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
         *netdev_args,
-        "-device",
-        f"vhost-vsock-device,guest-cid={cid}",
+        *(["-device", f"vhost-vsock-device,guest-cid={cid_for_vm(cfg, vm_name)}"] if svc.get("vsock") else []),
         "-append",
         cmdline,
     ]
@@ -512,8 +513,9 @@ def env_digest(svc: dict[str, Any]) -> str | None:
 # ── VM launch ─────────────────────────────────────────────────────────────────
 
 
-def _drop_privs_preexec() -> None:
-    """If running as root via sudo, drop back to the original user for QEMU."""
+def _qemu_preexec() -> None:
+    """Make what QEMU creates (sockets, logs, captures) its user's alone, and drop back to that user under sudo."""
+    os.umask(0o177)
     ids = sudo_ids()
     if ids:
         os.setgid(ids[1])
@@ -570,7 +572,7 @@ def launch_vm(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any]) -> int:
             stdout=log_f,
             stderr=subprocess.STDOUT,
             start_new_session=True,
-            preexec_fn=_drop_privs_preexec,
+            preexec_fn=_qemu_preexec,
         )
     deadline = time.monotonic() + QEMU_START_TIMEOUT_S
     while time.monotonic() < deadline:

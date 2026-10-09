@@ -27,8 +27,7 @@ just examples single
 ```
 
 The check runs the example as project `single`, as a manual run from its
-directory does, with vsock CIDs from 100, so it touches no other pontoon
-project and runs beside a range on the default CIDs. It builds the example,
+directory does, so it touches no other pontoon project. It builds the example,
 brings it up, asserts the VM is healthy, that `eth0` holds exactly
 `10.20.1.10/24`, that HTTP from the host reaches it, that `pontoon exec`
 round-trips and reports the command's exit status, and that `pontoon restart`

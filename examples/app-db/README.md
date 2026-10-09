@@ -43,7 +43,7 @@ From the repository root, with the network up as in Run:
 just examples app-db
 ```
 
-The check runs the example as project `app-db` with vsock CIDs from 110. It
+The check runs the example as project `app-db`. It
 asserts both VMs are healthy; both TAPs are enslaved to the example's bridge;
 the guests' MACs are distinct and as pontoon assigns them; web reads back a
 row written on db; web started only after db was healthy, from pontoon's `up`

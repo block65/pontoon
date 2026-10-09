@@ -78,7 +78,7 @@ From the repository root, with the network up as in Run:
 just examples two-sites
 ```
 
-The check runs the example as project `two-sites` with vsock CIDs from 130. It
+The check runs the example as project `two-sites`. It
 asserts:
 
 - each VM was launched by this `up`, is healthy and holds exactly its addresses;

@@ -123,6 +123,19 @@ def test_link_network_rejects_three_vms(tmp_path):
         parse_compose(compose)
 
 
+def test_vsock_is_off_unless_a_service_asks(tmp_path):
+    cfg = parse_compose(_write_compose(tmp_path, {"services": {"a": {}, "b": {"vsock": True}}}))
+    assert not cfg["services"]["a"].get("vsock")
+    assert cfg["services"]["b"]["vsock"] is True
+
+
+@pytest.mark.parametrize("bad", ["yes", 1, {"cid": 5}])
+def test_vsock_must_be_a_boolean(tmp_path, capsys, bad):
+    with pytest.raises(SystemExit):
+        parse_compose(_write_compose(tmp_path, {"services": {"a": {"vsock": bad}}}))
+    assert "a: vsock must be true or false" in capsys.readouterr().err
+
+
 # ── parse_duration ────────────────────────────────────────────────────────────
 
 

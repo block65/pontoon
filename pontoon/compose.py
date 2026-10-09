@@ -55,6 +55,7 @@ def parse_compose(path: str) -> dict[str, Any]:
     cfg["_links"] = _resolve_links(cfg)
     _reject_masquerade(cfg)
     _validate_captures(cfg)
+    _validate_vsock(cfg)
     _validate_healthchecks(cfg)
     _validate_depends_on(cfg)
     cfg["_launch_order"] = _resolve_launch_order(cfg)
@@ -162,6 +163,13 @@ def _validate_captures(cfg: dict[str, Any]) -> None:
                 print(f"error: {where}.snaplen must be a positive number of bytes, got {snaplen!r}", file=sys.stderr)
                 raise SystemExit(1)
             net_cfg["capture"] = {"snaplen": snaplen}
+
+
+def _validate_vsock(cfg: dict[str, Any]) -> None:
+    for vm_name, svc in cfg["services"].items():
+        if not isinstance(svc.get("vsock", False), bool):
+            print(f"error: {vm_name}: vsock must be true or false, got {svc['vsock']!r}", file=sys.stderr)
+            raise SystemExit(1)
 
 
 def resolve_vm(cfg: dict[str, Any], name_or_ip: str) -> str | None:

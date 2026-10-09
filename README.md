@@ -98,7 +98,9 @@ A project name already in use by a different `pontoon.yml` with running VMs is r
 
 #### vsock CIDs
 
-vsock CIDs are host-wide. A project's VMs take consecutive CIDs in `services` order, starting at 3 by default. Before launching, pontoon checks every QEMU on the host and refuses a CID that is already held, naming the first free block. CIDs are never shifted automatically, because clients address VMs by CID. Set a different base for a second project:
+A VM has a vsock device only when its service sets `vsock: true`; pontoon itself does not use vsock. Any user on the host can connect to a guest's vsock ports by CID, and the guest can connect to vsock listeners on the host (CID 2).
+
+vsock CIDs are host-wide. A project's VMs take consecutive CIDs in `services` order, starting at 3 by default, whether or not each has vsock, so turning it on for one VM never moves another's. Before launching, pontoon checks every QEMU on the host and refuses a CID that is already held, naming the first free block. CIDs are never shifted automatically, because clients address VMs by CID. Set a different base for a second project:
 
 ```yaml
 vsock:
@@ -118,7 +120,7 @@ $XDG_RUNTIME_DIR/pontoon/            /run/user/<uid>/pontoon unless set
     <vm>/                            exists from the VM's first launch until `down`
       pid                            QEMU's -pidfile, locked while QEMU runs
       booted                         initrd mtime and environment digest of this boot
-      console.sock  mcp.sock         serial consoles
+      console.sock  mcp.sock         serial consoles, 0600
       share/                         9p share (vm_cp, .pontoon-env)
     links/                           0700
       <network>.sock                 a link network's socket, 0600
@@ -155,6 +157,7 @@ Each service is a QEMU microVM. Service and network names, like project names, a
 | `kernel_args` | Extra kernel command line parameters |
 | `environment` | Variables for the VM's services and `pontoon exec`, as a map or a list of `KEY=VALUE` |
 | `env_file` | Dotenv file(s) of variables, relative to `pontoon.yml`; `environment` overrides them |
+| `vsock` | `true` gives the VM a vsock device; see [vsock CIDs](#vsock-cids) |
 
 ### Environment
 

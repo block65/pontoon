@@ -4,10 +4,6 @@ defaults:
   kernel: ./vm/build/vmlinuz
   alpine: "3.21"
 
-# Clear of a range on the default CIDs (3 up), so this runs beside one.
-vsock:
-  cid_base: 100
-
 networks:
   single:
     subnet: 10.20.1.0/24

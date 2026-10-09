@@ -155,6 +155,10 @@ def test_cid_held_by_another_qemu_is_reported(tmp_path):
         vms = [_rand("a"), _rand("b")]
         cfg = _cfg(tmp_path / "p", vms)
         cfg["_cid_base"] = cid - 1
+        # Without vsock a VM takes no CID, so nothing can clash.
+        assert cid_conflicts(cfg, vms, set()) == []
+        for vm in vms:
+            cfg["services"][vm]["vsock"] = True
         assert cid_conflicts(cfg, vms, set()) == [(vms[1], cid, proc.pid)]
         assert cid_conflicts(cfg, vms, {proc.pid}) == []
         with pytest.raises(SystemExit):

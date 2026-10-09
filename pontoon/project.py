@@ -251,9 +251,9 @@ def _foreign_cids(own_pids: set[int]) -> dict[int, int]:
 
 
 def cid_conflicts(cfg: dict[str, Any], vm_names: list[str], own_pids: set[int]) -> list[tuple[str, int, int]]:
-    """(vm, cid, pid) for each VM about to launch whose CID a QEMU outside this project already holds."""
+    """(vm, cid, pid) for each vsock VM about to launch whose CID a QEMU outside this project already holds."""
     in_use = _foreign_cids(own_pids)
-    wanted = {vm: cid_for_vm(cfg, vm) for vm in vm_names}
+    wanted = {vm: cid_for_vm(cfg, vm) for vm in vm_names if cfg["services"][vm].get("vsock")}
     return [(vm, cid, in_use[cid]) for vm, cid in wanted.items() if cid in in_use]
 
 

@@ -43,7 +43,7 @@ From the repository root, with the network up as in Run:
 just examples nat-office
 ```
 
-The check runs the example as project `nat-office` with vsock CIDs from 120. It
+The check runs the example as project `nat-office`. It
 asserts:
 
 - each VM is healthy and holds exactly its addresses;

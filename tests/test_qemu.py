@@ -3,6 +3,8 @@
 import os
 import socket
 import stat
+import subprocess
+import sys
 import tracemalloc
 
 import pytest
@@ -137,20 +139,22 @@ def test_build_kernel_cmdline_extra_args():
     assert "svc.myapp.role=entry" in cmdline
 
 
-def test_build_qemu_cmd_includes_vsock():
-    cfg = _make_cfg(
-        services={
-            "attacker": {
-                "layers": ["base"],
-                "networks": {"net": {"ipv4_address": "10.0.0.10"}},
-            }
-        },
-        networks={"net": {"subnet": "10.0.0.0/24"}},
-    )
-    cmd = build_qemu_cmd("attacker", cfg["services"]["attacker"], cfg)
-    vsock_args = [a for a in cmd if "vhost-vsock-device" in a]
-    assert vsock_args, "vsock device not in QEMU command"
-    assert "guest-cid=3" in vsock_args[0]
+def test_vsock_device_only_for_services_that_ask():
+    cfg = _make_cfg(services={"plain": {}, "off": {"vsock": False}, "agent": {"vsock": True}})
+    for vm in ("plain", "off"):
+        assert not [a for a in build_qemu_cmd(vm, cfg["services"][vm], cfg) if "vhost-vsock" in a]
+    cmd = build_qemu_cmd("agent", cfg["services"]["agent"], cfg)
+    # Positional: the services before it keep their CIDs whether or not they use vsock.
+    assert cmd[cmd.index("vhost-vsock-device,guest-cid=5") - 1] == "-device"
+    assert qemu.guest_cid(cmd) == 5
+
+
+def test_qemu_creates_sockets_only_its_user_can_reach(tmp_path):
+    path = tmp_path / "console.sock"
+    code = f"import socket; socket.socket(socket.AF_UNIX).bind({str(path)!r})"
+    subprocess.run([sys.executable, "-c", code], preexec_fn=qemu._qemu_preexec, check=True)
+    assert stat.S_ISSOCK(os.stat(path).st_mode)
+    assert os.stat(path).st_mode & 0o777 == 0o600
 
 
 def test_build_qemu_cmd_microvm():

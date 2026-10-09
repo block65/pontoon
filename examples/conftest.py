@@ -7,9 +7,7 @@ Each example directory holds a pontoon.yml and a test_<name>.py. The module-scop
 Each example runs as its own project, named after its directory as a manual
 run in that directory would be (one host interface per subnet means a second
 name could not have its network up at the same time). Its state, bridges and
-TAPs are its own and `pontoon down` stops nothing else. Its pontoon.yml
-sets `vsock.cid_base` to a block at or above MIN_CID_BASE that no other example
-uses, so checks run beside a range holding the default CIDs from 3.
+TAPs are its own and `pontoon down` stops nothing else.
 
 Needs KVM, QEMU and Docker, and the example's host bridges and TAPs, which only
 root can create; the fixture fails with the exact command when they are missing.
@@ -34,25 +32,14 @@ import pytest
 from pontoon.cli import EXEC_FAILED_STATUS
 from pontoon.compose import parse_compose
 from pontoon.network import cfg_bridge, cfg_tap, foreign_ifaces, iface_exists
-from pontoon.project import ENV_CID_BASE, ENV_PROJECT_NAME, apply_project, normalize_name, resolve_cid_base
+from pontoon.project import ENV_PROJECT_NAME, apply_project, normalize_name
 from pontoon.qemu import pid_file, qemu_log, vm_log, vm_pid
-
-EXAMPLES_DIR = Path(__file__).parent
-
-# Above any CID a range on the default base uses (a 27-VM range holds 3-29).
-MIN_CID_BASE = 100
 
 # Healthy-path budgets. These are the slack a ~1 s microVM boot gets; a step
 # that needs longer has found a problem.
 BUILD_TIMEOUT_S = 900
 UP_TIMEOUT_S = 180
 HTTP_TIMEOUT_S = 5
-
-
-def _cid_block(cfg: dict[str, Any]) -> range:
-    """The CIDs a topology's VMs take, by its pontoon.yml alone."""
-    base = resolve_cid_base(None, cfg.get("vsock"))
-    return range(base, base + len(cfg["services"]))
 
 
 class Range:
@@ -62,8 +49,8 @@ class Range:
         self.dir = example_dir
         self.compose = example_dir / "pontoon.yml"
         self.project = normalize_name(example_dir.name)
-        # The project and CID base come from -p and pontoon.yml only, never the caller's shell.
-        self.env = {k: v for k, v in os.environ.items() if k not in (ENV_PROJECT_NAME, ENV_CID_BASE)}
+        # The project comes from -p only, never the caller's shell.
+        self.env = {k: v for k, v in os.environ.items() if k != ENV_PROJECT_NAME}
         self.cfg: dict[str, Any] = parse_compose(str(self.compose))
         self.up_output = ""
         with mock.patch.dict(os.environ, self.env, clear=True):
@@ -156,7 +143,6 @@ class Range:
         return cfg_tap(self.cfg, vm, list(self.cfg["services"][vm]["networks"]).index(network))
 
     def preflight(self) -> None:
-        self._check_cid_block()
         links = set(self.cfg.get("_links", {}))
         missing = [self.bridge(n) for n in self.cfg["networks"] if n not in links and not iface_exists(self.bridge(n))]
         missing += [
@@ -177,26 +163,6 @@ class Range:
             pytest.fail(
                 f"interfaces named for project {self.project} belong to something else: {foreign}", pytrace=False
             )
-
-    def _check_cid_block(self) -> None:
-        mine = _cid_block(self.cfg)
-        if mine.start < MIN_CID_BASE:
-            pytest.fail(
-                f"{self.compose}: vsock.cid_base is {mine.start}; examples need {MIN_CID_BASE} or more "
-                "so they never take a CID from a range on the default base",
-                pytrace=False,
-            )
-        for other in sorted(EXAMPLES_DIR.glob("*/test_*.py")):
-            other_dir = other.parent
-            if other_dir == self.dir:
-                continue
-            theirs = _cid_block(parse_compose(str(other_dir / "pontoon.yml")))
-            if set(mine) & set(theirs):
-                pytest.fail(
-                    f"CIDs {mine.start}-{mine.stop - 1} of {self.dir.name} overlap "
-                    f"{theirs.start}-{theirs.stop - 1} of {other_dir.name}; give each example its own vsock.cid_base",
-                    pytrace=False,
-                )
 
     def save_logs(self) -> Path:
         dest = self.dir / "vm" / "build" / "check-logs"
