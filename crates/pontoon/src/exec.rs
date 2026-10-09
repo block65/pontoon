@@ -1,10 +1,11 @@
 //! `pontoon exec`: run a command in a VM through its exec agent.
 //!
-//! The command's stdout and stderr stream to pontoon's own as they arrive:
-//! raw into a pipe or file, escaped on a terminal, which guest output could
-//! otherwise drive. pontoon exits with the command's status (128+N for signal
+//! The command's stdout and stderr stream to pontoon's own as they arrive, up
+//! to a cap: raw into a pipe or file, escaped on a terminal, which guest
+//! output could otherwise drive. pontoon exits with the command's status (128+N for signal
 //! N), or [`FAILED_STATUS`] when it could not run the command or report its end.
 
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io::{self, IsTerminal as _, Write as _};
 use std::os::unix::ffi::OsStrExt as _;
@@ -14,7 +15,9 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 
 use crate::agent_client::{OutputSink, Stream};
-use crate::guest::{Command, EXEC_TIMEOUT_S, Guest, Timeouts};
+use crate::guest::{
+    Command, EXEC_OUTPUT_HEAD_BYTES, EXEC_OUTPUT_TAIL_BYTES, EXEC_TIMEOUT_S, Guest, Timeouts,
+};
 use crate::project::Project;
 use crate::shell;
 use crate::term::Escaper;
@@ -108,9 +111,17 @@ pub fn guest_command(words: &[OsString]) -> Vec<u8> {
 }
 
 /// pontoon's stdout and stderr, each escaped when it is a terminal.
+///
+/// Of the command's output, the first [`EXEC_OUTPUT_HEAD_BYTES`] pass on as
+/// they arrive and the last [`EXEC_OUTPUT_TAIL_BYTES`] at its end, after a
+/// marker counting what fell between, as every other exec caller keeps it.
 struct Terminal {
     stdout: Option<Escaper>,
     stderr: Option<Escaper>,
+    head_room: usize,
+    tail: VecDeque<(Stream, Vec<u8>)>,
+    tail_len: usize,
+    dropped: usize,
 }
 
 impl Terminal {
@@ -118,6 +129,10 @@ impl Terminal {
         Self {
             stdout: io::stdout().is_terminal().then(Escaper::default),
             stderr: io::stderr().is_terminal().then(Escaper::default),
+            head_room: EXEC_OUTPUT_HEAD_BYTES,
+            tail: VecDeque::new(),
+            tail_len: 0,
+            dropped: 0,
         }
     }
 
@@ -132,20 +147,7 @@ impl Terminal {
         }
     }
 
-    /// Write out what the escapers held back for a following piece.
-    fn finish(&mut self) -> io::Result<()> {
-        if let Some(escaper) = &mut self.stdout {
-            Self::write(Stream::Stdout, escaper.finish().as_bytes())?;
-        }
-        if let Some(escaper) = &mut self.stderr {
-            Self::write(Stream::Stderr, escaper.finish().as_bytes())?;
-        }
-        Ok(())
-    }
-}
-
-impl OutputSink for Terminal {
-    fn add(&mut self, stream: Stream, data: &[u8]) -> io::Result<()> {
+    fn emit(&mut self, stream: Stream, data: &[u8]) -> io::Result<()> {
         let escaper = match stream {
             Stream::Stdout => &mut self.stdout,
             Stream::Stderr => &mut self.stderr,
@@ -154,6 +156,60 @@ impl OutputSink for Terminal {
             Some(escaper) => Self::write(stream, escaper.feed(data).as_bytes()),
             None => Self::write(stream, data),
         }
+    }
+
+    /// Write out what the escapers held back for a following piece.
+    fn flush_escapers(&mut self) -> io::Result<()> {
+        if let Some(escaper) = &mut self.stdout {
+            Self::write(Stream::Stdout, escaper.finish().as_bytes())?;
+        }
+        if let Some(escaper) = &mut self.stderr {
+            Self::write(Stream::Stderr, escaper.finish().as_bytes())?;
+        }
+        Ok(())
+    }
+
+    /// Write out the kept tail, after the marker when output was dropped.
+    fn finish(&mut self) -> io::Result<()> {
+        if self.dropped > 0 {
+            self.flush_escapers()?;
+            let marker = format!("\n[pontoon: {} bytes of output truncated]\n", self.dropped);
+            Self::write(Stream::Stdout, marker.as_bytes())?;
+        }
+        while let Some((stream, data)) = self.tail.pop_front() {
+            self.emit(stream, &data)?;
+        }
+        self.flush_escapers()
+    }
+}
+
+impl OutputSink for Terminal {
+    fn add(&mut self, stream: Stream, data: &[u8]) -> io::Result<()> {
+        let (head, rest) = data.split_at(self.head_room.min(data.len()));
+        self.head_room -= head.len();
+        if !head.is_empty() {
+            self.emit(stream, head)?;
+        }
+        if rest.is_empty() {
+            return Ok(());
+        }
+        self.tail.push_back((stream, rest.to_vec()));
+        self.tail_len += rest.len();
+        while self.tail_len > EXEC_OUTPUT_TAIL_BYTES {
+            let excess = self.tail_len - EXEC_OUTPUT_TAIL_BYTES;
+            let Some((_, front)) = self.tail.front_mut() else {
+                break;
+            };
+            let cut = excess.min(front.len());
+            if cut == front.len() {
+                self.tail.pop_front();
+            } else {
+                front.drain(..cut);
+            }
+            self.tail_len -= cut;
+            self.dropped += cut;
+        }
+        Ok(())
     }
 }
 

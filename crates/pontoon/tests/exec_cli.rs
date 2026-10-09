@@ -86,6 +86,33 @@ fn exec_exits_with_the_guest_status_and_keeps_raw_stdout_and_stderr_apart() {
 }
 
 #[test]
+fn exec_keeps_the_head_and_tail_of_long_output_and_counts_what_it_drops() {
+    let fixture = Fixture::new();
+    let _agent = FakeAgent::start(
+        &fixture.vm_dir().join("agent.sock"),
+        Box::new(|conn, _, _| {
+            let mut reply = Vec::new();
+            for _ in 0..20 {
+                reply.extend(frame(STDOUT, &[b'o'; 10_000]));
+            }
+            reply.extend(frame(STDERR, b"last words\n"));
+            reply.extend(exit(EXIT_CODE, 0, b""));
+            conn.write_all(&reply).unwrap();
+        }),
+    );
+    let output = fixture.pontoon(&["exec", "vm", "chatty"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let kept_out = 16 * 1024 + 48 * 1024 - b"last words\n".len();
+    let dropped = 200_000 - kept_out;
+    let marker = format!("\n[pontoon: {dropped} bytes of output truncated]\n");
+    let mut expected = vec![b'o'; 16 * 1024];
+    expected.extend(marker.as_bytes());
+    expected.extend(vec![b'o'; kept_out - 16 * 1024]);
+    assert_eq!(output.stdout, expected);
+    assert_eq!(output.stderr, b"last words\n");
+}
+
+#[test]
 fn exec_fails_with_255_when_the_command_cannot_run() {
     let fixture = Fixture::new();
     let output = fixture.pontoon(&["exec", "vm", "true"]);
