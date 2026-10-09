@@ -12,6 +12,7 @@ pub mod environment;
 pub mod healthcheck;
 pub mod interpolate;
 pub mod layers;
+pub mod lifecycle;
 pub mod logfile;
 pub mod logs;
 pub mod network;

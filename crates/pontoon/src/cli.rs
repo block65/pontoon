@@ -31,20 +31,20 @@ commands:
   doctor                       check prerequisites, build state and memory sizing
   ps [VM...]                   show VM status
   logs [VM...] [--lines N]     print one VM's console log, or follow several interleaved
+  stop [VM...]                 stop VMs, keeping their runtime directories
+  kill [-s SIGNAL] [VM...]     send a signal to VMs (default: KILL)
+  rm [-s] [VM...]              remove stopped VMs' runtime directories (-s: stop them first)
+  down [VM...] [--purge]       stop VMs and remove their runtime files (--purge: logs too)
   version                      show pontoon's version
 ";
 
 /// Commands of the Python implementation this build does not have yet.
-const NOT_PORTED: [&str; 13] = [
+const NOT_PORTED: [&str; 9] = [
     "build",
     "build-kernel",
     "up",
-    "down",
     "restart",
-    "stop",
     "start",
-    "kill",
-    "rm",
     "network",
     "exec",
     "cp",

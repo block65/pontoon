@@ -1,6 +1,7 @@
-//! The commands that read VMs' state: their arguments, and which output each line goes to.
+//! The commands that read and stop VMs: their arguments, and which output each line goes to.
 //!
-//! Reports (`ps`, `logs`, `doctor`) are data and go to stdout.
+//! Reports (`ps`, `logs`, `doctor`) are data and go to stdout; what `stop`,
+//! `kill`, `rm` and `down` say they did is status and goes to stderr.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -12,7 +13,7 @@ use crate::paths::owner_uid;
 use crate::project::Project;
 
 /// The commands this module runs.
-pub const COMMANDS: [&str; 3] = ["ps", "logs", "doctor"];
+pub const COMMANDS: [&str; 7] = ["ps", "logs", "doctor", "stop", "kill", "rm", "down"];
 
 /// A failure the command has already reported; the process only exits 1.
 #[derive(Debug)]
@@ -49,6 +50,9 @@ impl From<lexopt::Error> for UsageError {
 struct Options {
     vms: Vec<String>,
     lines: Option<usize>,
+    signal: Option<String>,
+    stop: bool,
+    purge: bool,
 }
 
 fn parse(command: &str, args: Vec<OsString>) -> Result<Options, UsageError> {
@@ -61,6 +65,11 @@ fn parse(command: &str, args: Vec<OsString>) -> Result<Options, UsageError> {
                 let value: i64 = parser.value()?.parse()?;
                 options.lines = Some(usize::try_from(value).unwrap_or(0));
             }
+            ("kill", Short('s') | Long("signal")) => {
+                options.signal = Some(parser.value()?.string()?);
+            }
+            ("rm", Short('s') | Long("stop")) => options.stop = true,
+            ("down", Long("purge")) => options.purge = true,
             ("doctor", Value(value)) => {
                 return Err(UsageError(format!(
                     "unrecognized arguments: {}",
@@ -96,6 +105,15 @@ pub fn run(project: &Project, command: &str, args: Vec<OsString>, env: &Environ)
             &mut stderr,
         ),
         "doctor" => crate::doctor::doctor(project, &mut stdout),
+        "stop" => crate::lifecycle::stop(project, &options.vms, &mut stderr),
+        "kill" => crate::lifecycle::kill(
+            project,
+            &options.vms,
+            options.signal.as_deref().unwrap_or("KILL"),
+            &mut stderr,
+        ),
+        "rm" => crate::lifecycle::rm(project, &options.vms, options.stop, &mut stderr),
+        "down" => crate::lifecycle::down(project, &options.vms, options.purge, uid, &mut stderr),
         other => Err(UsageError(format!("unknown command {other:?}")).into()),
     };
     // Whoever reads the output stopped reading: nothing is left to tell them.
@@ -115,14 +133,22 @@ mod tests {
 
     #[test]
     fn options_and_vms_may_come_in_any_order() {
-        assert_eq!(parsed("ps", &["a", "b"]).unwrap().vms, ["a", "b"]);
+        let options = parsed("down", &["a", "--purge", "b"]).unwrap();
+        assert_eq!(options.vms, ["a", "b"]);
+        assert!(options.purge);
         assert_eq!(parsed("logs", &["--lines=5", "a"]).unwrap().lines, Some(5));
         assert_eq!(parsed("logs", &["--lines", "-3"]).unwrap().lines, Some(0));
+        assert_eq!(
+            parsed("kill", &["-s", "TERM"]).unwrap().signal.as_deref(),
+            Some("TERM")
+        );
+        assert!(parsed("rm", &["-s", "a"]).unwrap().stop);
     }
 
     #[test]
     fn options_of_other_commands_are_refused() {
         assert!(parsed("ps", &["--purge"]).is_err());
+        assert!(parsed("stop", &["-s"]).is_err());
         assert!(parsed("doctor", &["vm"]).is_err());
         assert!(parsed("logs", &["--lines", "x"]).is_err());
     }

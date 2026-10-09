@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use pontoon::compose::Compose;
 use pontoon::environ::Environ;
+use pontoon::lifecycle;
 use pontoon::logfile::{LOG_SCAN_CHUNK_BYTES, log_contains};
 use pontoon::paths::getuid;
 use pontoon::project::Project;
@@ -148,6 +149,34 @@ impl Fixture {
         ps(&self.project, &[], getuid(), &mut out).unwrap();
         String::from_utf8(out).unwrap()
     }
+
+    fn running(&self) -> Vec<String> {
+        let all: Vec<String> = self
+            .project
+            .compose
+            .service_names()
+            .map(str::to_owned)
+            .collect();
+        self.project
+            .running_vms(&all)
+            .unwrap()
+            .into_iter()
+            .map(|(vm, _)| vm)
+            .collect()
+    }
+}
+
+fn names(names: &[&str]) -> Vec<String> {
+    names.iter().map(|&name| name.to_owned()).collect()
+}
+
+fn entries(dir: &Path) -> Vec<String> {
+    let mut found: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    found.sort();
+    found
 }
 
 #[test]
@@ -313,15 +342,126 @@ fn log_contains_finds_a_token_straddling_a_chunk_boundary() {
 }
 
 #[test]
-fn ps_reports_a_qemu_whose_runtime_directory_is_gone() {
+fn ps_reports_and_down_stops_a_qemu_whose_runtime_directory_is_gone() {
     let fx = Fixture::new("st-orphan", &["vm"]);
-    let orphan = Holder::orphan(&qemu_name("st-orphan", "vm"));
+    let mut orphan = Holder::orphan(&qemu_name("st-orphan", "vm"));
     let out = fx.ps();
     assert!(
         out.contains(&format!("[vm] orphaned pid={}", orphan.pid())),
         "{out}"
     );
+    let mut status = Vec::new();
+    lifecycle::down(&fx.project, &[], false, getuid(), &mut status).unwrap();
+    let status = String::from_utf8(status).unwrap();
+    assert!(status.contains("down: stopping 1 VMs..."), "{status}");
+    // SIGTERM ends it; it is a zombie until reaped here.
+    orphan.reap();
 }
+
+#[test]
+fn stop_keeps_the_runtime_directory_so_ps_shows_exited() {
+    let fx = Fixture::new("st-stop", &["a", "b"]);
+    let _a = fx.launch("a");
+    let _b = fx.launch("b");
+    let mut status = Vec::new();
+    lifecycle::stop(&fx.project, &names(&["a"]), &mut status).unwrap();
+    assert_eq!(
+        String::from_utf8(status).unwrap(),
+        "stop: stopping 1 VMs...\nstop: 1 VMs stopped\n"
+    );
+    assert_eq!(fx.state("a"), VmState::Exited);
+    assert_eq!(fx.running(), ["b"]);
+
+    let mut status = Vec::new();
+    lifecycle::stop(&fx.project, &names(&["a"]), &mut status).unwrap();
+    assert_eq!(String::from_utf8(status).unwrap(), "stop: no VMs to stop\n");
+}
+
+#[test]
+fn kill_sends_the_named_signal() {
+    let fx = Fixture::new("st-signal", &["vm"]);
+    let mut vm = fx.launch("vm");
+    let mut status = Vec::new();
+    lifecycle::kill(&fx.project, &[], "term", &mut status).unwrap();
+    assert_eq!(
+        String::from_utf8(status).unwrap(),
+        format!("kill: vm (pid={}) SIGTERM\n", vm.pid())
+    );
+    vm.reap();
+    assert!(lifecycle::kill(&fx.project, &[], "nope", &mut Vec::new()).is_err());
+}
+
+#[test]
+fn rm_refuses_a_running_vm_unless_told_to_stop_it() {
+    let fx = Fixture::new("st-rm", &["db", "web"]);
+    let _db = fx.launch("db");
+    let _web = fx.launch("web");
+    let error = lifecycle::rm(&fx.project, &names(&["web"]), false, &mut Vec::new()).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "web running; `pontoon rm -s web` stops them first"
+    );
+    assert!(fx.project.vm_dir("web").unwrap().exists());
+    lifecycle::rm(&fx.project, &names(&["web"]), true, &mut Vec::new()).unwrap();
+    assert!(!fx.project.vm_dir("web").unwrap().exists());
+    assert_eq!(fx.running(), ["db"]);
+}
+
+#[test]
+fn rm_of_every_vm_skips_the_running_ones() {
+    let fx = Fixture::new("st-rmall", &["db", "app", "web"]);
+    let _app = fx.launch("app");
+    let _web = fx.launch("web");
+    fx.vm_dir("db");
+    let mut status = Vec::new();
+    lifecycle::rm(&fx.project, &[], false, &mut status).unwrap();
+    assert_eq!(String::from_utf8(status).unwrap(), "rm: removed db\n");
+    assert_eq!(entries(fx.project.run_dir().unwrap()), ["app", "web"]);
+}
+
+#[test]
+fn down_of_named_vms_leaves_the_rest_of_the_project() {
+    let fx = Fixture::new("st-downvm", &["db", "app", "web"]);
+    let _db = fx.launch("db");
+    let _app = fx.launch("app");
+    let _web = fx.launch("web");
+    for vm in ["db", "app", "web"] {
+        fs::create_dir_all(fx.project.vm_state_dir(vm).unwrap()).unwrap();
+    }
+    fs::create_dir(fx.project.run_dir().unwrap().join("links")).unwrap();
+    lifecycle::down(
+        &fx.project,
+        &names(&["web"]),
+        true,
+        getuid(),
+        &mut Vec::new(),
+    )
+    .unwrap();
+    assert_eq!(fx.running(), ["db", "app"]);
+    assert_eq!(
+        entries(fx.project.run_dir().unwrap()),
+        ["app", "db", "links"]
+    );
+    assert_eq!(entries(fx.project.state_dir().unwrap()), ["app", "db"]);
+}
+
+#[test]
+fn down_removes_the_runtime_directory_and_keeps_logs_unless_purged() {
+    let fx = Fixture::new("st-downall", &["vm"]);
+    let _vm = fx.launch("vm");
+    write_console_log(&fx, "vm", 1, 1, true);
+    let mut status = Vec::new();
+    lifecycle::down(&fx.project, &[], false, getuid(), &mut status).unwrap();
+    let status = String::from_utf8(status).unwrap();
+    assert!(status.contains("down: all VMs stopped\n"), "{status}");
+    assert!(status.contains("logs and captures kept in"), "{status}");
+    assert!(!fx.project.run_dir().unwrap().exists());
+    assert!(fx.project.vm_log("vm").unwrap().exists());
+
+    lifecycle::down(&fx.project, &[], true, getuid(), &mut Vec::new()).unwrap();
+    assert!(!fx.project.state_dir().unwrap().exists());
+}
+
 #[test]
 fn another_compose_file_owning_the_running_project_is_refused() {
     let fx = Fixture::new("st-claim", &["vm"]);

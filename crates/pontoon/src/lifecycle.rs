@@ -1,0 +1,232 @@
+//! Stopping VMs: `stop`, `kill`, `rm` and `down`.
+//!
+//! Status lines go to `status` (stderr in the CLI); nothing here writes data.
+
+use std::io::Write;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, bail};
+
+use crate::project::Project;
+use crate::vmstate::{VmState, process_running};
+
+/// How long each of SIGTERM and SIGKILL is given to take effect.
+const KILL_TIMEOUT: Duration = Duration::from_secs(3);
+
+fn send(pid: i32, signal: i32) {
+    // SAFETY: kill has no memory preconditions; a pid that has gone only makes it fail.
+    unsafe { libc::kill(pid, signal) };
+}
+
+fn wait_gone(alive: &mut Vec<i32>, timeout: Duration, poll: Duration) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        alive.retain(|&pid| process_running(pid));
+        if alive.is_empty() || Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(poll);
+    }
+}
+
+/// SIGTERM every pid, wait for them to exit, then SIGKILL the stragglers and wait again.
+pub fn kill_parallel(pids: &[i32]) {
+    for &pid in pids {
+        send(pid, libc::SIGTERM);
+    }
+    let mut alive = pids.to_vec();
+    wait_gone(&mut alive, KILL_TIMEOUT, Duration::from_millis(100));
+    for &pid in &alive {
+        send(pid, libc::SIGKILL);
+    }
+    wait_gone(&mut alive, KILL_TIMEOUT, Duration::from_millis(50));
+}
+
+fn stop_running(running: &[(String, i32)], verb: &str, status: &mut impl Write) -> Result<()> {
+    if !running.is_empty() {
+        writeln!(status, "{verb}: stopping {} VMs...", running.len())?;
+        let pids: Vec<i32> = running.iter().map(|(_, pid)| *pid).collect();
+        kill_parallel(&pids);
+    }
+    Ok(())
+}
+
+fn remove_tree(path: &Path) -> Result<()> {
+    match std::fs::remove_dir_all(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            bail!("cannot remove {}: {error}", path.display())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// `pontoon stop`: stop VMs, keeping their runtime directories so `ps` shows them exited.
+///
+/// # Errors
+/// An unknown VM, no runtime directory, or `status` cannot be written.
+pub fn stop(project: &Project, vms: &[String], status: &mut impl Write) -> Result<()> {
+    let running = project.running_vms(&project.resolve_vm_names(vms)?)?;
+    if running.is_empty() {
+        writeln!(status, "stop: no VMs to stop")?;
+        return Ok(());
+    }
+    stop_running(&running, "stop", status)?;
+    writeln!(status, "stop: {} VMs stopped", running.len())?;
+    Ok(())
+}
+
+/// A signal by name, as `kill -s` takes it: `KILL`, `term`, `SIGHUP`.
+#[must_use]
+pub fn signal_number(name: &str) -> Option<(i32, String)> {
+    let upper = name.to_ascii_uppercase();
+    let bare = upper.strip_prefix("SIG").unwrap_or(&upper);
+    let number = match bare {
+        "HUP" => libc::SIGHUP,
+        "INT" => libc::SIGINT,
+        "QUIT" => libc::SIGQUIT,
+        "ILL" => libc::SIGILL,
+        "TRAP" => libc::SIGTRAP,
+        "ABRT" | "IOT" => libc::SIGABRT,
+        "BUS" => libc::SIGBUS,
+        "FPE" => libc::SIGFPE,
+        "KILL" => libc::SIGKILL,
+        "USR1" => libc::SIGUSR1,
+        "SEGV" => libc::SIGSEGV,
+        "USR2" => libc::SIGUSR2,
+        "PIPE" => libc::SIGPIPE,
+        "ALRM" => libc::SIGALRM,
+        "TERM" => libc::SIGTERM,
+        "STKFLT" => libc::SIGSTKFLT,
+        "CHLD" => libc::SIGCHLD,
+        "CONT" => libc::SIGCONT,
+        "STOP" => libc::SIGSTOP,
+        "TSTP" => libc::SIGTSTP,
+        "TTIN" => libc::SIGTTIN,
+        "TTOU" => libc::SIGTTOU,
+        "URG" => libc::SIGURG,
+        "XCPU" => libc::SIGXCPU,
+        "XFSZ" => libc::SIGXFSZ,
+        "VTALRM" => libc::SIGVTALRM,
+        "PROF" => libc::SIGPROF,
+        "WINCH" => libc::SIGWINCH,
+        "IO" | "POLL" => libc::SIGIO,
+        "PWR" => libc::SIGPWR,
+        "SYS" => libc::SIGSYS,
+        _ => return None,
+    };
+    Some((number, format!("SIG{bare}")))
+}
+
+/// `pontoon kill`: send a signal to the running VMs' QEMUs.
+///
+/// # Errors
+/// An unknown VM or signal, no runtime directory, or `status` cannot be written.
+pub fn kill(
+    project: &Project,
+    vms: &[String],
+    signal: &str,
+    status: &mut impl Write,
+) -> Result<()> {
+    let targets = project.resolve_vm_names(vms)?;
+    let Some((number, name)) = signal_number(signal) else {
+        bail!("unknown signal {}", crate::yaml::py_repr_str(signal));
+    };
+    for (vm, pid) in project.running_vms(&targets)? {
+        writeln!(status, "kill: {vm} (pid={pid}) {name}")?;
+        send(pid, number);
+    }
+    Ok(())
+}
+
+/// `pontoon rm`: remove stopped VMs' runtime directories; logs and captures stay.
+///
+/// A named VM that runs is refused unless `stop_first`; with no names, running VMs are left alone.
+///
+/// # Errors
+/// An unknown VM, a named VM running without `stop_first`, no runtime directory, or a directory that cannot be removed.
+pub fn rm(
+    project: &Project,
+    vms: &[String],
+    stop_first: bool,
+    status: &mut impl Write,
+) -> Result<()> {
+    let targets = project.resolve_vm_names(vms)?;
+    let running = project.running_vms(&targets)?;
+    if !running.is_empty() {
+        if stop_first {
+            stop_running(&running, "rm", status)?;
+        } else if !vms.is_empty() {
+            let names: Vec<&str> = running.iter().map(|(vm, _)| vm.as_str()).collect();
+            let names = names.join(" ");
+            bail!("{names} running; `pontoon rm -s {names}` stops them first");
+        }
+    }
+    let mut removed = Vec::new();
+    for vm in &targets {
+        if project.vm_state(vm)? == VmState::Exited {
+            remove_tree(&project.vm_dir(vm)?)?;
+            removed.push(vm.as_str());
+        }
+    }
+    if removed.is_empty() {
+        writeln!(status, "rm: no stopped VMs to remove")?;
+    } else {
+        writeln!(status, "rm: removed {}", removed.join(", "))?;
+    }
+    Ok(())
+}
+
+/// `pontoon down`: stop VMs, orphans included, and remove their runtime files; `purge` also removes logs and captures.
+///
+/// With no names the whole runtime directory goes. Naming VMs removes only
+/// theirs, leaving link sockets and the rest of the project in place.
+///
+/// # Errors
+/// An unknown VM, no runtime or state directory, or a directory that cannot be removed.
+pub fn down(
+    project: &Project,
+    vms: &[String],
+    purge: bool,
+    uid: u32,
+    status: &mut impl Write,
+) -> Result<()> {
+    let targets = project.resolve_vm_names(vms)?;
+    let mut to_kill: Vec<(String, i32)> = project
+        .orphaned_vms(uid)
+        .into_iter()
+        .filter(|(vm, _)| targets.contains(vm))
+        .collect();
+    to_kill.extend(project.running_vms(&targets)?);
+    stop_running(&to_kill, "down", status)?;
+
+    if !vms.is_empty() {
+        for vm in &targets {
+            remove_tree(&project.vm_dir(vm)?)?;
+            if purge {
+                remove_tree(&project.vm_state_dir(vm)?)?;
+            }
+        }
+        writeln!(status, "down: {} stopped and removed", targets.join(", "))?;
+        return Ok(());
+    }
+
+    remove_tree(project.run_dir()?)?;
+    writeln!(status, "down: all VMs stopped")?;
+    let state_dir = project.state_dir()?;
+    if purge {
+        remove_tree(state_dir)?;
+        writeln!(
+            status,
+            "down: removed logs and captures in {}",
+            state_dir.display()
+        )?;
+    } else if state_dir.is_dir() {
+        writeln!(
+            status,
+            "down: logs and captures kept in {} (`pontoon down --purge` removes them)",
+            state_dir.display()
+        )?;
+    }
+    Ok(())
+}
