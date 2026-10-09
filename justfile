@@ -1,56 +1,45 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-# The Rust port is one static binary, so it runs on hosts with no libc to match.
+# One static binary, so it runs on hosts with no libc to match.
 musl_target := arch() + "-unknown-linux-musl"
-rs_bin := justfile_directory() / "target" / musl_target / "release" / "pontoon"
+bin := justfile_directory() / "target" / musl_target / "release" / "pontoon"
+agent := "--manifest-path crates/pontoon-agent/Cargo.toml"
 
 # Show help
 default:
     @just --list
 
-# Run tests
+# Build the static release binary
+build:
+    cargo build -q --release --locked --target {{musl_target}}
+    @ls -l {{bin}}
+
+# Run both crates' tests
 test:
-    uv run pytest -v
+    cargo test -q --locked
+    cargo test -q --locked {{agent}}
+
+# Check formatting and lints in both crates
+lint:
+    cargo fmt --check
+    cargo fmt --check {{agent}}
+    cargo clippy -q --locked --all-targets -- -D warnings
+    cargo clippy -q --locked --all-targets {{agent}} -- -D warnings
+
+# Format both crates
+fmt:
+    cargo fmt
+    cargo fmt {{agent}}
 
 # Run example checks against real VMs, all or the named ones (needs KVM, docker, and each example's `network up` as root)
-examples *names:
+examples *names: build
     #!/usr/bin/env bash
     set -euo pipefail
     paths=()
     for n in {{names}}; do paths+=("examples/$n"); done
-    uv run pytest -v "${paths[@]:-examples}"
+    PONTOON_BIN={{bin}} uv run pytest -v "${paths[@]:-examples}"
 
-# Build the Rust port's static release binary
-build-rs:
-    cargo build -q --release --locked --target {{musl_target}}
-    @ls -l {{rs_bin}}
-
-# Run the Rust port's tests
-test-rs:
-    cargo test -q --locked
-
-# Run example checks with the Rust port taking the subcommands in `rs` (a comma list, or all), Python the rest
-examples-rs rs="config" *names: build-rs
-    PONTOON_BIN={{rs_bin}} PONTOON_RS={{rs}} just examples {{names}}
-
-# Re-record the Rust port's golden files from the Python implementation
+# Rewrite the golden files from what pontoon produces now, after an intended change
 goldens:
-    uv run python crates/pontoon/tests/golden/generate.py
-
-# Sync dev environment
-install:
-    uv sync --extra dev
-
-# Install pontoon as a global tool
-install-tool:
-    uv tool install --editable .
-
-# Lint and format check
-lint:
-    uvx ruff check .
-    uvx ruff format --check .
-
-# Apply formatter
-fmt:
-    uvx ruff format .
-    uvx ruff check --fix .
+    PONTOON_UPDATE_GOLDENS=1 cargo test -q --locked --test golden
+    git status --short crates/pontoon/tests/golden

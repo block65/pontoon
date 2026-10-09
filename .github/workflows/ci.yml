@@ -5,28 +5,41 @@ on:
     branches: [main]
   pull_request:
 
-jobs:
-  lint:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          submodules: recursive
-      - uses: astral-sh/ruff-action@v4.0.0
-      - run: ruff check .
-      - run: ruff format --check .
+env:
+  CARGO_TERM_COLOR: always
+  AGENT: --manifest-path crates/pontoon-agent/Cargo.toml
 
-  test:
+jobs:
+  check:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python-version: ["3.11", "3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - run: cargo fmt --check
+      - run: cargo fmt --check $AGENT
+      - run: cargo check -q --locked --all-targets
+      - run: cargo check -q --locked --all-targets $AGENT
+      - run: cargo clippy -q --locked --all-targets -- -D warnings
+      - run: cargo clippy -q --locked --all-targets $AGENT -- -D warnings
+      - run: cargo test -q --locked --all-targets
+      - run: cargo test -q --locked --all-targets $AGENT
+
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit
+      - run: cargo audit -f crates/pontoon-agent/Cargo.lock
+
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup target add x86_64-unknown-linux-musl
+      - run: cargo build -q --release --locked --target x86_64-unknown-linux-musl
+      - run: ls -l target/x86_64-unknown-linux-musl/release/pontoon
+      - uses: actions/upload-artifact@v7
         with:
-          submodules: recursive
-      - uses: astral-sh/setup-uv@v8.1.0
-        with:
-          python-version: ${{ matrix.python-version }}
-      - run: uv sync --extra dev
-      - run: uv run pytest -q
+          name: pontoon-x86_64-linux-musl
+          path: target/x86_64-unknown-linux-musl/release/pontoon
