@@ -53,7 +53,13 @@ pub fn getuid() -> u32 {
 /// The invoking user's uid and gid when running as root via sudo; QEMU then runs as that user.
 #[must_use]
 pub fn sudo_ids(env: &Environ) -> Option<(u32, u32)> {
-    if getuid() != 0 {
+    sudo_ids_as(env, getuid())
+}
+
+/// [`sudo_ids`] for a process running as `uid`.
+#[must_use]
+pub fn sudo_ids_as(env: &Environ, uid: u32) -> Option<(u32, u32)> {
+    if uid != 0 {
         return None;
     }
     let uid = env.non_empty("SUDO_UID")?.parse().ok()?;
@@ -67,7 +73,11 @@ pub fn sudo_ids(env: &Environ) -> Option<(u32, u32)> {
 /// The user whose files these are: the sudo caller under sudo, otherwise this process's user.
 #[must_use]
 pub fn owner_uid(env: &Environ) -> u32 {
-    sudo_ids(env).map_or_else(getuid, |(uid, _)| uid)
+    owner_uid_as(env, getuid())
+}
+
+fn owner_uid_as(env: &Environ, uid: u32) -> u32 {
+    sudo_ids_as(env, uid).map_or(uid, |(sudo_uid, _)| sudo_uid)
 }
 
 fn owned_dir(path: Option<&str>, uid: u32) -> bool {
@@ -90,10 +100,22 @@ pub fn runtime_root(env: &Environ) -> Result<PathBuf> {
 /// # Errors
 /// As [`runtime_root`].
 pub fn runtime_root_under(env: &Environ, user_runtime_base: &Path) -> Result<PathBuf> {
-    if getuid() == 0 && sudo_ids(env).is_none() {
+    runtime_root_as(env, getuid(), user_runtime_base)
+}
+
+/// [`runtime_root_under`] for a process running as `process_uid`.
+///
+/// # Errors
+/// As [`runtime_root`].
+pub fn runtime_root_as(
+    env: &Environ,
+    process_uid: u32,
+    user_runtime_base: &Path,
+) -> Result<PathBuf> {
+    if process_uid == 0 && sudo_ids_as(env, process_uid).is_none() {
         return Ok(PathBuf::from(ROOT_RUNTIME_ROOT));
     }
-    let uid = owner_uid(env);
+    let uid = owner_uid_as(env, process_uid);
     let xdg = env.get("XDG_RUNTIME_DIR");
     // sudo may pass on root's XDG_RUNTIME_DIR (/run/user/0); only the caller's own will do.
     if let Some(xdg) = xdg.filter(|xdg| owned_dir(Some(xdg), uid)) {
@@ -122,11 +144,19 @@ pub fn runtime_root_under(env: &Environ, user_runtime_base: &Path) -> Result<Pat
 /// # Errors
 /// No home directory can be found for the user.
 pub fn state_root(env: &Environ) -> Result<PathBuf> {
-    let sudo = sudo_ids(env);
-    if getuid() == 0 && sudo.is_none() {
+    state_root_as(env, getuid())
+}
+
+/// [`state_root`] for a process running as `process_uid`.
+///
+/// # Errors
+/// As [`state_root`].
+pub fn state_root_as(env: &Environ, process_uid: u32) -> Result<PathBuf> {
+    let sudo = sudo_ids_as(env, process_uid);
+    if process_uid == 0 && sudo.is_none() {
         return Ok(PathBuf::from(ROOT_STATE_ROOT));
     }
-    let uid = owner_uid(env);
+    let uid = owner_uid_as(env, process_uid);
     if let Some(xdg) = env.non_empty("XDG_STATE_HOME")
         && Path::new(xdg).is_absolute()
         && (sudo.is_none() || owned_dir(Some(xdg), uid))

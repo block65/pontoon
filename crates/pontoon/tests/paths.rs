@@ -3,7 +3,9 @@
 use std::path::Path;
 
 use pontoon::environ::Environ;
-use pontoon::paths::{getuid, resolve, runtime_root_under, state_root, valid_name};
+use pontoon::paths::{
+    getuid, resolve, runtime_root_as, runtime_root_under, state_root, state_root_as, valid_name,
+};
 
 fn env(pairs: &[(&str, &str)]) -> Environ {
     pairs.iter().copied().collect()
@@ -89,4 +91,44 @@ fn resolve_follows_symlinks_and_keeps_missing_components() {
         real.join("target/file")
     );
     assert_eq!(resolve(&real.join("missing/./x")), real.join("missing/x"));
+}
+
+#[test]
+fn sudo_resolves_the_callers_directories() {
+    let base = tempfile::tempdir().unwrap();
+    let me = getuid();
+    let user_dir = base.path().join(me.to_string());
+    std::fs::create_dir(&user_dir).unwrap();
+    // root's own runtime directory, which sudo may pass on, is not the caller's.
+    let sudo = env(&[
+        ("SUDO_UID", &me.to_string()),
+        ("XDG_RUNTIME_DIR", "/"),
+        ("XDG_STATE_HOME", "/"),
+        ("HOME", "/root"),
+    ]);
+    assert_eq!(
+        runtime_root_as(&sudo, 0, base.path()).unwrap(),
+        user_dir.join("pontoon")
+    );
+    // From the caller's passwd entry, not root's $HOME or XDG_STATE_HOME.
+    let state = state_root_as(&sudo, 0).unwrap();
+    assert!(
+        state.ends_with(".local/state/pontoon"),
+        "{}",
+        state.display()
+    );
+    assert!(!state.starts_with("/root"), "{}", state.display());
+}
+
+#[test]
+fn real_root_uses_system_directories() {
+    let root = env(&[("HOME", "/root")]);
+    assert_eq!(
+        runtime_root_as(&root, 0, Path::new("/nonexistent")).unwrap(),
+        Path::new("/run/pontoon")
+    );
+    assert_eq!(
+        state_root_as(&root, 0).unwrap(),
+        Path::new("/var/lib/pontoon")
+    );
 }
