@@ -46,6 +46,9 @@ def pontoon_argv(subcommand: str) -> list[str]:
     binary, rs = os.environ.get("PONTOON_BIN"), os.environ.get("PONTOON_RS", "all")
     if "PONTOON_RS" in os.environ and not binary:
         pytest.fail("PONTOON_RS is set but PONTOON_BIN is not", pytrace=False)
+    if "=" in rs:
+        # `just examples-rs rs=all` binds rs to "rs=all", which names no subcommand and runs everything on Python.
+        pytest.fail(f"PONTOON_RS={rs!r} names no subcommand; pass `just examples-rs all ...`", pytrace=False)
     if binary and (rs == "all" or subcommand in rs.split(",")):
         return [binary]
     return [sys.executable, "-m", "pontoon"]
