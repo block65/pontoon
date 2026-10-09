@@ -9,10 +9,12 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, anyhow, bail};
 
-use crate::commands;
+use crate::commands::{self, UsageError};
 use crate::compose::Compose;
 use crate::config::config_json;
 use crate::environ::Environ;
+use crate::hostnet;
+use crate::paths::owner_uid;
 use crate::project::Project;
 
 const USAGE: &str = "\
@@ -37,19 +39,12 @@ commands:
   kill [-s SIGNAL] [VM...]     send a signal to VMs (default: KILL)
   rm [-s] [VM...]              remove stopped VMs' runtime directories (-s: stop them first)
   down [VM...] [--purge]       stop VMs and remove their runtime files (--purge: logs too)
+  network up|down              create or remove the project's host bridges and TAPs (as root)
   version                      show pontoon's version
 ";
 
 /// Commands of the Python implementation this build does not have yet.
-const NOT_PORTED: [&str; 7] = [
-    "build",
-    "build-kernel",
-    "up",
-    "restart",
-    "start",
-    "network",
-    "mcp",
-];
+const NOT_PORTED: [&str; 6] = ["build", "build-kernel", "up", "restart", "start", "mcp"];
 
 /// Exit status for a command line pontoon cannot parse.
 pub const USAGE_ERROR: u8 = 2;
@@ -113,7 +108,7 @@ pub fn main() -> ExitCode {
         "cp" => return crate::cp::main(&args.rest, || load_project_warning(&args)),
         _ => {}
     }
-    if !args.rest.is_empty() && !commands::COMMANDS.contains(&command) {
+    if !args.rest.is_empty() && command != "network" && !commands::COMMANDS.contains(&command) {
         let extra: Vec<String> = args
             .rest
             .iter()
@@ -126,6 +121,7 @@ pub fn main() -> ExitCode {
     let result = match command {
         "version" => print_stdout(&format!("pontoon {}\n", env!("CARGO_PKG_VERSION"))),
         "config" => config(&args, &env, &mut warnings),
+        "network" => network(&args, &env, &mut warnings),
         name if commands::COMMANDS.contains(&name) => load_project(&args, &env, &mut warnings)
             .and_then(|project| commands::run(&project, name, args.rest.clone(), &env)),
         other if NOT_PORTED.contains(&other) => Err(anyhow!(
@@ -189,6 +185,29 @@ fn config(args: &Args, env: &Environ, warnings: &mut Vec<String>) -> Result<()> 
     let project = load_project(args, env, warnings)?;
     let json = serde_json::to_string_pretty(&config_json(&project))?;
     print_stdout(&format!("{json}\n"))
+}
+
+/// `pontoon network up` or `network down`; status goes to stderr.
+fn network(args: &Args, env: &Environ, warnings: &mut Vec<String>) -> Result<()> {
+    let words: Vec<_> = args.rest.iter().map(|arg| arg.to_string_lossy()).collect();
+    let up = match words.first().map(AsRef::as_ref) {
+        Some("up") => true,
+        Some("down") => false,
+        Some("tcpdump") => bail!("`pontoon network tcpdump` is not available in this build"),
+        Some(other) => return Err(UsageError(format!("network: unknown action {other:?}")).into()),
+        None => return Err(UsageError("network: up or down is required".to_owned()).into()),
+    };
+    if words.len() > 1 {
+        let extra = words[1..].join(" ");
+        return Err(UsageError(format!("unrecognized arguments: {extra}")).into());
+    }
+    let project = load_project(args, env, warnings)?;
+    let mut stderr = std::io::stderr().lock();
+    if up {
+        hostnet::up(&project, owner_uid(env), &mut stderr)
+    } else {
+        hostnet::down(&project, &mut stderr)
+    }
 }
 
 /// The nearest pontoon.yml in `dir` or a directory above it, as docker compose finds its file.
