@@ -103,7 +103,7 @@ def _host_listener() -> Iterator[tuple[int, str, list[tuple[str, str]]]]:
 
 def test_all_vms_running_and_healthy(pontoon_range):
     r = pontoon_range
-    ps = r.pontoon("ps").stdout
+    ps = r.report("ps")
     for vm in (CLIENT, ROUTER, INET):
         assert f"[{vm}] running" in ps, ps
         r.wait_healthy(vm)
@@ -279,7 +279,7 @@ def test_lan_bridge_gives_the_host_no_address_and_no_route(pontoon_range):
 
 
 def test_doctor_passes_at_configured_memory(pontoon_range):
-    out = pontoon_range.pontoon("doctor").stdout
+    out = pontoon_range.report("doctor")
     for vm in (CLIENT, ROUTER, INET):
         assert f"[ok] {vm}: 64m ram" in out, out
 

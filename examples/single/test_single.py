@@ -19,14 +19,14 @@ def _url(r, path: str = "/") -> str:
 
 def test_vm_is_running_and_healthy(pontoon_range):
     r = pontoon_range
-    ps = r.pontoon("ps").stdout
+    ps = r.report("ps")
     assert f"[{VM}] running" in ps, ps
     r.wait_healthy(VM)
 
 
 def test_doctor_passes_at_configured_memory(pontoon_range):
     # Guards the 64m sizing: doctor fails when the initrd leaves too little headroom.
-    out = pontoon_range.pontoon("doctor").stdout
+    out = pontoon_range.report("doctor")
     assert f"[ok] {VM}: 64m ram" in out, out
 
 

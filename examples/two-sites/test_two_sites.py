@@ -145,7 +145,7 @@ def _ss(*args: str) -> list[list[str]]:
 
 def test_all_vms_cold_booted_by_this_up_and_healthy(pontoon_range):
     r = pontoon_range
-    ps = r.pontoon("ps").stdout
+    ps = r.report("ps")
     for vm in VMS:
         # A fresh QEMU from this `up`, not one left running by an earlier run.
         assert f"[{vm}] launched (pid=" in r.up_output, r.up_output
@@ -389,7 +389,7 @@ def test_site_bridges_give_the_host_no_address(pontoon_range):
 
 
 def test_doctor_passes_at_configured_memory(pontoon_range):
-    out = pontoon_range.pontoon("doctor").stdout
+    out = pontoon_range.report("doctor")
     for vm in VMS:
         assert f"[ok] {vm}: {pontoon_range.cfg['services'][vm]['memory']} ram" in out, out
 

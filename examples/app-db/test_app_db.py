@@ -53,7 +53,7 @@ def _postgres_ready_at(r) -> datetime:
 
 def test_both_vms_running_and_healthy(pontoon_range):
     r = pontoon_range
-    ps = r.pontoon("ps").stdout
+    ps = r.report("ps")
     for vm in (DB, WEB):
         assert f"[{vm}] running" in ps, ps
         r.wait_healthy(vm)
@@ -130,7 +130,7 @@ def test_capture_on_db_sees_web_reach_db(pontoon_range):
 
 
 def test_doctor_passes_at_configured_memory(pontoon_range):
-    out = pontoon_range.pontoon("doctor").stdout
+    out = pontoon_range.report("doctor")
     assert f"[ok] {DB}: 128m ram" in out, out
     assert f"[ok] {WEB}: 64m ram" in out, out
 
@@ -189,13 +189,13 @@ def test_changed_environment_applies_on_up_and_restart_without_a_build(pontoon_r
     # Shell over .env, as compose: a stopped project comes up with the new value.
     second = secrets.token_hex(12)
     r.pontoon("stop")
-    up = r.pontoon("up", timeout=180, env={"DB_PASSWORD": second}).stdout
+    up = r.report("up", timeout=180, env={"DB_PASSWORD": second})
     assert "[db] healthy" in up, up
     _assert_runs_on(r, second, original)
 
     # Running VMs are not recreated by up for a changed value; it says how to apply it.
     third = secrets.token_hex(12)
-    up = r.pontoon("up", env={"DB_PASSWORD": third}).stdout
+    up = r.report("up", env={"DB_PASSWORD": third})
     assert "environment changed since launch for db web" in up, up
     assert "pontoon restart db web" in up, up
     # One at a time: restart does not order by depends_on, and web logs in once, at boot.
@@ -205,4 +205,4 @@ def test_changed_environment_applies_on_up_and_restart_without_a_build(pontoon_r
     _assert_runs_on(r, third, second)
 
     assert _initrd_mtimes(r) == built, "an initrd was rebuilt"
-    assert "up to date" in r.pontoon("up", env={"DB_PASSWORD": third}).stdout
+    assert "up to date" in r.report("up", env={"DB_PASSWORD": third})

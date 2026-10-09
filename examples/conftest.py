@@ -82,6 +82,11 @@ class Range:
             )
         return proc
 
+    def report(self, *args: str, **kwargs: Any) -> str:
+        """Everything a pontoon command printed, stdout then stderr: its status lines may go to either."""
+        proc = self.pontoon(*args, **kwargs)
+        return proc.stdout + proc.stderr
+
     def exec(self, vm: str, command: str, user: str = "root", expect_rc: int | None = 0, timeout: int = 10) -> str:
         """Run a command in the VM via `pontoon exec`, returning its output."""
         proc = self.pontoon("exec", "--user", user, "--timeout", str(timeout), vm, command, check=False)
@@ -128,7 +133,7 @@ class Range:
 
     def vm_ps_status(self, vm: str) -> str:
         """The first word `pontoon ps` reports for `vm`."""
-        out = self.pontoon("ps").stdout
+        out = self.report("ps")
         match = re.search(rf"\[{re.escape(vm)}\]\S* (\w+)", out)
         assert match, f"`pontoon ps` does not list {vm}:\n{out}"
         return match.group(1)
@@ -212,7 +217,7 @@ def pontoon_range(request: pytest.FixtureRequest):
     r.pontoon("build", timeout=BUILD_TIMEOUT_S)
     console_used: list[str] = []
     try:
-        r.up_output = r.pontoon("up", timeout=UP_TIMEOUT_S).stdout
+        r.up_output = r.report("up", timeout=UP_TIMEOUT_S)
         # Every exec in the checks must reach the guest agent: its shell's parent is the agent.
         for vm in r.cfg["services"]:
             assert r.exec(vm, "cat /proc/$PPID/comm") == "pontoon-agent", f"{vm}: exec did not go through the agent"

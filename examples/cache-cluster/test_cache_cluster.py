@@ -76,7 +76,7 @@ def _logged_at(line: str) -> datetime:
 
 def test_all_vms_running_and_healthy(pontoon_range):
     r = pontoon_range
-    ps = r.pontoon("ps").stdout
+    ps = r.report("ps")
     for vm in VMS:
         assert f"[{vm}] running" in ps, ps
     for vm in CACHES:
@@ -188,7 +188,7 @@ def test_capture_on_the_primary_sees_replication_to_each_replica(pontoon_range):
 
 
 def test_doctor_passes_at_configured_memory(pontoon_range):
-    out = pontoon_range.pontoon("doctor").stdout
+    out = pontoon_range.report("doctor")
     for vm in VMS:
         assert f"[ok] {vm}: {pontoon_range.cfg['services'][vm]['memory']} ram" in out, out
 
