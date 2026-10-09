@@ -1,0 +1,476 @@
+//! The tools `pontoon mcp` serves, and the audit log of their calls.
+//!
+//! Each call loads the project afresh, so an edit to pontoon.yml applies to
+//! the next call. A tool that fails reports its error as the call's result.
+
+use std::fmt::Write as _;
+use std::fs::OpenOptions;
+use std::io::Write as _;
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use serde_json::{Map, Value, json};
+
+use crate::agent_client::CappedOutput;
+use crate::config::config_json;
+use crate::cp::{Transfer, copy};
+use crate::environ::Environ;
+use crate::guest::{
+    Command, EXEC_OUTPUT_HEAD_BYTES, EXEC_OUTPUT_TAIL_BYTES, EXEC_TIMEOUT_S, Guest, Timeouts,
+};
+use crate::launch::Caller;
+use crate::logfile::read_log_tail;
+use crate::mcp::{INVALID_PARAMS, RpcError};
+use crate::paths::{owner_uid, sudo_ids};
+use crate::project::Project;
+use crate::term::{printable, printable_bytes};
+use crate::vmstate::VmState;
+use crate::yaml::py_repr_str;
+use crate::{launch, lifecycle, ps};
+
+/// Every tool, in the order `tools/list` gives them.
+pub const TOOL_NAMES: [&str; 10] = [
+    "helo",
+    "topology_get",
+    "range_up",
+    "range_down",
+    "range_status",
+    "vm_exec",
+    "vm_bulk_exec",
+    "vm_cp",
+    "vm_logs",
+    "vm_restart",
+];
+/// Most VMs `vm_bulk_exec` runs a command on at once; each holds up to
+/// [`EXEC_OUTPUT_HEAD_BYTES`] + [`EXEC_OUTPUT_TAIL_BYTES`] of output.
+pub const BULK_WORKERS: usize = 8;
+const LOG_LINES: u64 = 50;
+
+type Args = Map<String, Value>;
+
+/// The tools, each loading the project with `load` when called.
+pub struct Tools<'a> {
+    load: &'a dyn Fn() -> Result<Project>,
+}
+
+impl<'a> Tools<'a> {
+    /// Tools that load the project with `load`.
+    #[must_use]
+    pub fn new(load: &'a dyn Fn() -> Result<Project>) -> Self {
+        Self { load }
+    }
+
+    /// The tools as `tools/list` describes them.
+    #[must_use]
+    pub fn list(&self) -> Value {
+        let none = json!({"type": "object", "properties": {}});
+        let vm = json!({"type": "string", "description": "VM name or IPv4 address"});
+        let command =
+            json!({"type": "string", "description": "Shell command line run by /bin/sh in the VM"});
+        let timeout = json!({
+            "type": "integer",
+            "minimum": 1,
+            "default": EXEC_TIMEOUT_S,
+            "description": "Seconds the command may run before it is killed",
+        });
+        let user = json!({
+            "type": "string",
+            "default": "pontoon",
+            "description": "User to run the command as. Use root only for what needs it: interfaces, routes, firewall rules, tcpdump.",
+        });
+        json!([
+            {
+                "name": "helo",
+                "description": "Check the server answers; returns pontoon's version and how many VMs run.",
+                "inputSchema": none,
+            },
+            {
+                "name": "topology_get",
+                "description": "The resolved pontoon.yml as JSON, environment values blanked.",
+                "inputSchema": none,
+            },
+            {
+                "name": "range_up",
+                "description": "Launch every VM not running and wait for each to boot and pass its healthcheck. The host network must already be up.",
+                "inputSchema": none,
+            },
+            {
+                "name": "range_down",
+                "description": "Stop every VM and remove its runtime files. Logs are kept.",
+                "inputSchema": none,
+            },
+            {
+                "name": "range_status",
+                "description": "Each network's and VM's status.",
+                "inputSchema": none,
+            },
+            {
+                "name": "vm_exec",
+                "description": "Run a shell command in a VM, by default as the unprivileged 'pontoon' user. Returns stdout and stderr, with '[exit status N]' appended when it exits non-zero.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"vm": vm, "command": command, "timeout_s": timeout, "user": user},
+                    "required": ["vm", "command"],
+                },
+            },
+            {
+                "name": "vm_bulk_exec",
+                "description": "Run one shell command in several VMs at once. Returns a JSON object of each VM's output, as vm_exec gives it.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "vms": {"type": "array", "items": vm, "minItems": 1},
+                        "command": command,
+                        "timeout_s": timeout,
+                        "user": user,
+                    },
+                    "required": ["vms", "command"],
+                },
+            },
+            {
+                "name": "vm_cp",
+                "description": "Copy a file from the project directory into a VM, keeping its permission bits.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "vm": vm,
+                        "src": {"type": "string", "description": "File in the project directory, relative to it or absolute"},
+                        "dst": {"type": "string", "description": "Path in the VM; a directory receives the file under its own name"},
+                    },
+                    "required": ["vm", "src", "dst"],
+                },
+            },
+            {
+                "name": "vm_logs",
+                "description": "The last lines of a VM's console log, read on the host.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "vm": vm,
+                        "lines": {"type": "integer", "minimum": 0, "default": LOG_LINES},
+                    },
+                    "required": ["vm"],
+                },
+            },
+            {
+                "name": "vm_restart",
+                "description": "Stop a VM and launch it again, waiting for it to boot and pass its healthcheck. Its filesystem starts fresh.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"vm": vm},
+                    "required": ["vm"],
+                },
+            },
+        ])
+    }
+
+    /// Run the tool `name`: its result, `isError` when it failed.
+    ///
+    /// # Errors
+    /// There is no tool `name`.
+    pub fn call(&self, name: &str, args: &Args) -> Result<Value, RpcError> {
+        if !TOOL_NAMES.contains(&name) {
+            return Err(RpcError::new(
+                INVALID_PARAMS,
+                format!("unknown tool: {name}"),
+            ));
+        }
+        let outcome = (self.load)().and_then(|project| {
+            let request = serde_json::to_string(args).unwrap_or_default();
+            audit(&project, &format!("REQ {name} {request}"));
+            let outcome = run(&project, name, args);
+            let entry = match &outcome {
+                Ok(text) => format!("RES {name} ok {text}"),
+                Err(error) => format!("RES {name} error {error:#}"),
+            };
+            audit(&project, &entry);
+            outcome
+        });
+        Ok(match outcome {
+            Ok(text) => json!({"content": [{"type": "text", "text": text}], "isError": false}),
+            Err(error) => json!({
+                "content": [{"type": "text", "text": format!("error: {error:#}")}],
+                "isError": true,
+            }),
+        })
+    }
+}
+
+fn run(project: &Project, name: &str, args: &Args) -> Result<String> {
+    if !matches!(name, "helo" | "topology_get") {
+        project.check_claim()?;
+    }
+    let env = Environ::from_process();
+    let caller = Caller {
+        owner: sudo_ids(&env),
+        uid: owner_uid(&env),
+    };
+    match name {
+        "helo" => helo(project),
+        "topology_get" => Ok(serde_json::to_string_pretty(&topology(project))?),
+        "range_up" => reported(|status| launch::up(project, &[], &caller, status)),
+        "range_down" => reported(|status| lifecycle::down(project, &[], false, caller.uid, status)),
+        "range_status" => reported(|out| ps::ps(project, &[], caller.uid, out)),
+        "vm_exec" => {
+            let vm = find_vm(project, args)?;
+            exec(project, vm, &ExecArgs::parse(args)?)
+        }
+        "vm_bulk_exec" => bulk_exec(project, args),
+        "vm_cp" => cp(project, args, caller.owner),
+        "vm_logs" => logs(project, args),
+        "vm_restart" => {
+            let vm = find_vm(project, args)?.to_owned();
+            reported(|status| launch::restart(project, &[vm], &caller, status))
+        }
+        other => bail!("unknown tool {other}"),
+    }
+}
+
+/// What `run` wrote to `out`; when it failed, its error with that output after it.
+fn reported(run: impl FnOnce(&mut Vec<u8>) -> Result<()>) -> Result<String> {
+    let mut out = Vec::new();
+    let result = run(&mut out);
+    let text = printable_bytes(&out);
+    match result {
+        Ok(()) => Ok(text),
+        Err(error) if text.is_empty() => Err(error),
+        Err(error) => Err(anyhow!("{error:#}\n{text}")),
+    }
+}
+
+fn helo(project: &Project) -> Result<String> {
+    let all: Vec<String> = project.compose.service_names().map(str::to_owned).collect();
+    let running = project.running_vms(&all)?.len();
+    Ok(json!({
+        "status": "ok",
+        "version": env!("CARGO_PKG_VERSION"),
+        "vms": format!("{running}/{} running", all.len()),
+    })
+    .to_string())
+}
+
+/// The resolved topology with each service's environment values blanked and its `env_file` dropped.
+#[must_use]
+pub fn topology(project: &Project) -> Value {
+    let mut config = config_json(project);
+    if let Some(services) = config.get_mut("services").and_then(Value::as_object_mut) {
+        for svc in services.values_mut().filter_map(Value::as_object_mut) {
+            svc.remove("env_file");
+            match svc.get_mut("environment") {
+                Some(Value::Object(vars)) => vars.values_mut().for_each(|value| *value = json!("")),
+                Some(Value::Array(entries)) => {
+                    for entry in entries.iter_mut() {
+                        let name = entry
+                            .as_str()
+                            .and_then(|text| text.split('=').next())
+                            .unwrap_or_default();
+                        *entry = json!(format!("{name}="));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    config
+}
+
+fn str_arg<'a>(args: &'a Args, key: &str) -> Result<&'a str> {
+    match args.get(key) {
+        Some(Value::String(text)) if !text.is_empty() => Ok(text),
+        Some(Value::String(_)) => bail!("{key} must not be empty"),
+        None | Some(Value::Null) => bail!("{key} is required"),
+        Some(_) => bail!("{key} must be a string"),
+    }
+}
+
+fn int_arg(args: &Args, key: &str, default: u64, min: u64) -> Result<u64> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(value) => match value.as_u64() {
+            Some(number) if number >= min => Ok(number),
+            _ => bail!("{key} must be an integer of at least {min}"),
+        },
+    }
+}
+
+/// The VM `name_or_ip` names, by service name or address.
+fn resolve<'p>(project: &'p Project, name_or_ip: &str) -> Result<&'p str> {
+    project
+        .compose
+        .find_vm(name_or_ip)
+        .ok_or_else(|| anyhow!("unknown VM or IP {}", py_repr_str(name_or_ip)))
+}
+
+fn find_vm<'p>(project: &'p Project, args: &Args) -> Result<&'p str> {
+    resolve(project, str_arg(args, "vm")?)
+}
+
+/// The command, user and timeout of `vm_exec` and `vm_bulk_exec`.
+struct ExecArgs {
+    line: Vec<u8>,
+    user: Vec<u8>,
+    timeout: Duration,
+}
+
+impl ExecArgs {
+    fn parse(args: &Args) -> Result<Self> {
+        let timeout_s = int_arg(args, "timeout_s", u64::from(EXEC_TIMEOUT_S), 1)?;
+        if timeout_s > u64::from(u32::MAX) / 1000 {
+            bail!("timeout_s {timeout_s} is too long");
+        }
+        let user = match args.get("user") {
+            None | Some(Value::Null) => "pontoon",
+            Some(_) => str_arg(args, "user")?,
+        };
+        Ok(Self {
+            line: str_arg(args, "command")?.as_bytes().to_vec(),
+            user: user.as_bytes().to_vec(),
+            timeout: Duration::from_secs(timeout_s),
+        })
+    }
+}
+
+/// The command's output, escaped, with its status after it when not 0.
+fn exec(project: &Project, vm: &str, args: &ExecArgs) -> Result<String> {
+    let guest = Guest::of(project, vm)?;
+    let command = Command {
+        line: &args.line,
+        user: &args.user,
+        timeout: args.timeout,
+    };
+    let mut output = CappedOutput::new(EXEC_OUTPUT_HEAD_BYTES, EXEC_OUTPUT_TAIL_BYTES);
+    let status = guest.exec(&command, &mut output, &Timeouts::default())?;
+    let mut text = printable_bytes(&output.bytes());
+    if status != 0 {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        let _ = write!(text, "[exit status {status}]");
+    }
+    Ok(text)
+}
+
+fn bulk_exec(project: &Project, args: &Args) -> Result<String> {
+    let names = match args.get("vms") {
+        Some(Value::Array(names)) if !names.is_empty() => names,
+        _ => bail!("vms must be a non-empty array of VM names or addresses"),
+    };
+    let mut targets = Vec::with_capacity(names.len());
+    for name in names {
+        let name = name
+            .as_str()
+            .context("vms must hold VM names or addresses")?;
+        targets.push((name, resolve(project, name)?));
+    }
+    let exec_args = ExecArgs::parse(args)?;
+    let next = AtomicUsize::new(0);
+    let results: Mutex<Vec<Option<String>>> = Mutex::new(vec![None; targets.len()]);
+    std::thread::scope(|scope| {
+        for _ in 0..targets.len().min(BULK_WORKERS) {
+            scope.spawn(|| {
+                loop {
+                    let at = next.fetch_add(1, Ordering::Relaxed);
+                    let Some((_, vm)) = targets.get(at) else {
+                        break;
+                    };
+                    let text = exec(project, vm, &exec_args)
+                        .unwrap_or_else(|error| format!("error: {error:#}"));
+                    if let Ok(mut results) = results.lock() {
+                        results[at] = Some(text);
+                    }
+                }
+            });
+        }
+    });
+    let results = results
+        .into_inner()
+        .map_err(|_| anyhow!("a vm_bulk_exec worker panicked"))?;
+    let mut out = Map::new();
+    for ((name, _), text) in targets.iter().zip(results) {
+        out.insert((*name).to_owned(), json!(text.unwrap_or_default()));
+    }
+    Ok(serde_json::to_string_pretty(&out)?)
+}
+
+/// Copy a file of the project directory into a VM, as `pontoon cp` does.
+fn cp(project: &Project, args: &Args, owner: Option<(u32, u32)>) -> Result<String> {
+    let vm = find_vm(project, args)?;
+    let src_arg = str_arg(args, "src")?;
+    let dst = str_arg(args, "dst")?;
+    let base = project
+        .compose
+        .base
+        .canonicalize()
+        .with_context(|| format!("cannot resolve {}", project.compose.base.display()))?;
+    let src = base
+        .join(src_arg)
+        .canonicalize()
+        .with_context(|| format!("cannot resolve {src_arg} in {}", base.display()))?;
+    if !src.starts_with(&base) {
+        bail!(
+            "{src_arg} is outside the project directory {}",
+            base.display()
+        );
+    }
+    if !matches!(project.vm_state(vm)?, VmState::Running(_)) {
+        bail!("{vm} is not running");
+    }
+    let guest = Guest::of(project, vm)?;
+    let transfer = Transfer::Into {
+        src,
+        dest: dst.as_bytes().to_vec(),
+    };
+    copy(&guest, &transfer, owner, &Timeouts::default())?;
+    Ok(format!("copied {src_arg} to {vm}:{dst}"))
+}
+
+fn logs(project: &Project, args: &Args) -> Result<String> {
+    let vm = find_vm(project, args)?;
+    let lines = usize::try_from(int_arg(args, "lines", LOG_LINES, 0)?).unwrap_or(usize::MAX);
+    let path = project.vm_log(vm)?;
+    if !path.exists() {
+        return Ok(format!("no log for {vm} at {}", path.display()));
+    }
+    let tail =
+        read_log_tail(&path, lines).with_context(|| format!("cannot read {}", path.display()))?;
+    Ok(printable(&tail))
+}
+
+/// Append one entry to the project's MCP audit log, as one line with its controls and newlines escaped.
+fn audit(project: &Project, entry: &str) {
+    let Ok(path) = project.audit_log() else {
+        return;
+    };
+    let line = format!("[{}] {}\n", clock(), printable(entry).replace('\n', "\\n"));
+    let written = path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| {
+            OpenOptions::new()
+                .append(true)
+                .create(true)
+                .mode(0o600)
+                .open(&path)
+        })
+        .and_then(|mut file| file.write_all(line.as_bytes()));
+    if let Err(error) = written {
+        eprintln!("warning: cannot write {}: {error}", path.display());
+    }
+}
+
+/// The local time of day as HH:MM:SS.
+fn clock() -> String {
+    // SAFETY: time accepts a null pointer and tm is plain data that localtime_r fills in.
+    let tm = unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&raw const now, &raw mut tm).is_null() {
+            return "??:??:??".to_owned();
+        }
+        tm
+    };
+    format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec)
+}

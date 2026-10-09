@@ -7,7 +7,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 
 use crate::commands::{self, UsageError};
 use crate::compose::Compose;
@@ -45,11 +45,9 @@ commands:
   rm [-s] [VM...]              remove stopped VMs' runtime directories (-s: stop them first)
   down [VM...] [--purge]       stop VMs and remove their runtime files (--purge: logs too)
   network up|down              create or remove the project's host bridges and TAPs (as root)
+  mcp                          serve the project's VMs to an MCP client on stdin and stdout
   version                      show pontoon's version
 ";
-
-/// Commands of the Python implementation this build does not have yet.
-const NOT_PORTED: [&str; 1] = ["mcp"];
 
 /// Exit status for a command line pontoon cannot parse.
 pub const USAGE_ERROR: u8 = 2;
@@ -111,6 +109,7 @@ pub fn main() -> ExitCode {
     match command {
         "exec" => return crate::exec::main(&args.rest, || load_project_warning(&args)),
         "cp" => return crate::cp::main(&args.rest, || load_project_warning(&args)),
+        "mcp" => return crate::mcp::main(&args.rest, &|| load_project_warning(&args)),
         _ => {}
     }
     if !args.rest.is_empty() && command != "network" && !commands::COMMANDS.contains(&command) {
@@ -129,9 +128,6 @@ pub fn main() -> ExitCode {
         "network" => network(&args, &env, &mut warnings),
         name if commands::COMMANDS.contains(&name) => load_project(&args, &env, &mut warnings)
             .and_then(|project| commands::run(&project, name, args.rest.clone(), &env)),
-        other if NOT_PORTED.contains(&other) => Err(anyhow!(
-            "`pontoon {other}` is not available in this build yet"
-        )),
         other => return usage_error(&format!("unknown command {other:?}")),
     };
     for warning in &warnings {

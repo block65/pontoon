@@ -28,6 +28,8 @@ pub mod layers;
 pub mod lifecycle;
 pub mod logfile;
 pub mod logs;
+pub mod mcp;
+pub mod mcp_tools;
 pub mod netlink;
 pub mod network;
 pub mod paths;

@@ -200,6 +200,26 @@ impl Compose {
             .str_keys()
             .filter(|net| self.link(net).is_none())
     }
+
+    /// The service named `name_or_ip`, else the one with that `ipv4_address` on any of its networks.
+    #[must_use]
+    pub fn find_vm(&self, name_or_ip: &str) -> Option<&str> {
+        let mut services = self.services();
+        if let Some(index) = self.service_index(name_or_ip) {
+            return services.nth(index).map(|(vm, _)| vm);
+        }
+        services
+            .find(|(_, svc)| {
+                attachments(svc).any(|(_, attachment)| {
+                    attachment
+                        .as_map()
+                        .and_then(|attachment| attachment.get("ipv4_address"))
+                        .and_then(Node::scalar_text)
+                        == Some(name_or_ip)
+                })
+            })
+            .map(|(vm, _)| vm)
+    }
 }
 
 /// The networks a service attaches to, in the order its interfaces are numbered.
