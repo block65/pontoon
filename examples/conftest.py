@@ -90,6 +90,23 @@ class Range:
         proc = self.pontoon(*args, **kwargs)
         return proc.stdout + proc.stderr
 
+    def mcp(self, *messages: dict[str, Any], timeout: float = 120) -> dict[Any, dict[str, Any]]:
+        """Send `messages` to `pontoon mcp`, one per line, close its stdin, and return its replies by id."""
+        proc = subprocess.run(
+            [*pontoon_argv("mcp"), "-p", self.project, "mcp"],
+            cwd=self.dir,
+            env=self.env,
+            input="".join(json.dumps(m) + "\n" for m in messages),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+        if proc.returncode != 0:
+            pytest.fail(f"`pontoon mcp` exited {proc.returncode}\n--- stderr ---\n{proc.stderr}", pytrace=False)
+        # stdout carries protocol only: every line must be a JSON-RPC message.
+        replies = [json.loads(line) for line in proc.stdout.splitlines()]
+        return {reply["id"]: reply for reply in replies}
+
     def exec(self, vm: str, command: str, user: str = "root", expect_rc: int | None = 0, timeout: int = 10) -> str:
         """Run a command in the VM via `pontoon exec`, returning its output."""
         proc = self.pontoon("exec", "--user", user, "--timeout", str(timeout), vm, command, check=False)

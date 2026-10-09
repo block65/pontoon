@@ -112,3 +112,59 @@ def test_ps_reports_a_killed_qemu_exited_and_start_brings_it_back(pontoon_range)
     assert r.vm_ps_status(VM) == "running"
     assert r.pid(VM) != pid
     r.wait_healthy(VM)
+
+
+def _tool(i: int, name: str, **arguments) -> dict:
+    return {"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
+
+
+def _text(replies: dict, i: int, is_error: bool) -> str:
+    result = replies[i]["result"]
+    assert result.get("isError", False) is is_error, result
+    return result["content"][0]["text"]
+
+
+def test_mcp_drives_the_vm(pontoon_range):
+    r = pontoon_range
+    token = secrets.token_hex(16)
+    staged = r.dir / "vm" / "build" / f"mcp-cp-{token}.sh"
+    staged.write_text(f"{token}\n")
+    staged.chmod(0o750)
+    addr = r.cfg["services"][VM]["networks"][NET]["ipv4_address"]
+    try:
+        replies = r.mcp(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": {"name": "check", "version": "0"},
+                },
+            },
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+            _tool(3, "vm_exec", vm=VM, command=f"echo {token}; id -un"),
+            _tool(4, "vm_exec", vm=addr, command="exit 4", user="root"),
+            _tool(5, "vm_cp", vm=VM, src=str(staged.relative_to(r.dir)), dst="/tmp/"),
+            _tool(6, "vm_exec", vm=VM, command=f"cat /tmp/{staged.name}; stat -c %a /tmp/{staged.name}", user="root"),
+            _tool(7, "range_status"),
+            _tool(8, "vm_exec", vm="no-such-vm", command="true"),
+            _tool(9, "vm_cp", vm=VM, src="/etc/hostname", dst="/tmp/x"),
+        )
+    finally:
+        staged.unlink()
+
+    assert set(replies) == set(range(1, 10)), replies
+    assert replies[1]["result"]["protocolVersion"] == "2025-11-25"
+    tools = {t["name"] for t in replies[2]["result"]["tools"]}
+    assert {"vm_exec", "vm_cp", "range_status"} <= tools, tools
+    assert _text(replies, 3, False).splitlines() == [token, "pontoon"]
+    # A failing command is a result, not a tool error; addressing by IP reaches the same VM.
+    assert _text(replies, 4, False).strip() == "[exit status 4]"
+    _text(replies, 5, False)
+    assert _text(replies, 6, False).splitlines() == [token, "750"]
+    assert f"[{VM}] running" in _text(replies, 7, False)
+    assert "no-such-vm" in _text(replies, 8, True)
+    assert "outside the project directory" in _text(replies, 9, True)
