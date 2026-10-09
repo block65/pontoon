@@ -33,7 +33,7 @@ from pontoon.cli import EXEC_FAILED_STATUS
 from pontoon.compose import parse_compose
 from pontoon.network import cfg_bridge, cfg_tap, foreign_ifaces, iface_exists
 from pontoon.project import ENV_PROJECT_NAME, apply_project, normalize_name
-from pontoon.qemu import pid_file, qemu_log, vm_log, vm_pid
+from pontoon.qemu import mcp_sock, pid_file, qemu_log, vm_log, vm_pid
 
 # Healthy-path budgets. These are the slack a ~1 s microVM boot gets; a step
 # that needs longer has found a problem.
@@ -183,10 +183,17 @@ def pontoon_range(request: pytest.FixtureRequest):
     if not Path(r.cfg["defaults"]["kernel"]).exists():
         r.pontoon("build-kernel", timeout=BUILD_TIMEOUT_S)
     r.pontoon("build", timeout=BUILD_TIMEOUT_S)
+    console_used: list[str] = []
     try:
         r.up_output = r.pontoon("up", timeout=UP_TIMEOUT_S).stdout
+        # Every exec in the checks must reach the guest agent: its shell's parent is the agent.
+        for vm in r.cfg["services"]:
+            assert r.exec(vm, "cat /proc/$PPID/comm") == "pontoon-agent", f"{vm}: exec did not go through the agent"
         yield r
     finally:
+        # The console's lock file appears the first time anything falls back to the console.
+        console_used = [vm for vm in r.cfg["services"] if os.path.exists(mcp_sock(vm) + ".lock")]
         logs = r.save_logs()
         r.pontoon("down", check=False)
         print(f"\nVM logs kept in {logs}")
+    assert not console_used, f"exec fell back to the serial console on {console_used}"

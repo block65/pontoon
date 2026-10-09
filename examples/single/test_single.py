@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import secrets
 import signal
 import time
@@ -56,7 +57,7 @@ def test_exec_round_trips(pontoon_range):
     assert r.exec(VM, f"echo {token}", user="pontoon").strip() == token
     assert r.exec(VM, "id -un", user="root").strip() == "root"
     assert r.exec(VM, "id -un", user="pontoon").strip() == "pontoon"
-    # Quoting survives the serial line and `su -c`.
+    # Quoting survives the trip into the guest shell.
     payload = f"a b  '{token}' \"$HOME\""
     assert r.exec(VM, f"printf '%s\\n' {payload}", user="pontoon").splitlines() == [
         "a",
@@ -65,6 +66,20 @@ def test_exec_round_trips(pontoon_range):
         "/home/pontoon",
     ]
     r.exec(VM, "false", expect_rc=1)
+
+
+def test_exec_streams_20mb_through_the_agent_without_oom(pontoon_range):
+    # 20 MB is more than this 64 MB VM has free; an agent that buffered it would be OOM-killed.
+    r = pontoon_range
+    size = 20 * 1024 * 1024
+    agent_pid = r.exec(VM, "echo $PPID")
+    out = r.exec(VM, f"yes 0123456789abcdef | head -c {size}; grep VmHWM /proc/$PPID/status", timeout=60)
+    dropped = int(re.search(r"\[pontoon: (\d+) bytes of output truncated\]", out).group(1))
+    assert dropped > size - 64 * 1024, f"only {dropped} bytes streamed past the host's cap"
+    peak_kb = int(re.search(r"VmHWM:\s+(\d+) kB", out).group(1))
+    assert peak_kb < 2048, f"agent peak RSS {peak_kb} kB while streaming"
+    # The same agent answers: it was not OOM-killed and respawned by init.
+    assert r.exec(VM, "echo $PPID") == agent_pid
 
 
 def test_restart_returns_healthy(pontoon_range):
