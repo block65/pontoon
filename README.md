@@ -305,7 +305,7 @@ Commands follow `docker compose` conventions where applicable. Global options: `
 |---|---|
 | `pontoon ps` | Show VM status (running, exited, not created) and other projects with running VMs. |
 | `pontoon top [vm ...]` | Show processes running inside VMs. |
-| `pontoon logs [vm] [--lines N]` | Stream VM console logs. All VMs if none specified. |
+| `pontoon logs [vm] [--lines N]` | Stream VM console logs. All VMs if none specified. Control characters are shown as `\xNN`. |
 | `pontoon check [vm ...]` | Test serial connectivity to VMs. |
 | `pontoon config` | Dump parsed configuration as JSON. |
 | `pontoon doctor` | Check prerequisites, build state, and memory sizing. |
@@ -315,8 +315,8 @@ Commands follow `docker compose` conventions where applicable. Global options: `
 
 | Command | Description |
 |---|---|
-| `pontoon exec VM COMMAND [-u USER] [--timeout N]` | Run a command inside a VM via serial (default timeout 30s). Exits with the command's exit status, or 255 if the console could not be reached or the command timed out. |
-| `pontoon console VM` | Interactive serial console (Ctrl-] to exit). |
+| `pontoon exec VM COMMAND [-u USER] [--timeout N]` | Run a command inside a VM via serial (default timeout 30s). Exits with the command's exit status, or 255 if the console could not be reached or the command timed out. Output to a terminal shows control characters as `\xNN`. |
+| `pontoon console VM` | Interactive serial console (Ctrl-] to exit). The guest's OSC, DCS, APC, PM and SOS strings (window title, clipboard, terminal queries) are dropped. |
 | `pontoon watch` | Open a tmux dashboard (session `pontoon-<project>`) with all VM consoles. |
 
 ### Network

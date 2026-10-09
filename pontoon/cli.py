@@ -160,6 +160,7 @@ def _dispatch(args: argparse.Namespace, cfg: dict, compose_path: str) -> None:
     )
     from pontoon.mcp import serve_mcp
     from pontoon.serial import EXEC_TIMEOUT_S, serial_exec
+    from pontoon.term import printable
 
     if args.cmd == "doctor":
         cmd_doctor(cfg)
@@ -201,7 +202,8 @@ def _dispatch(args: argparse.Namespace, cfg: dict, compose_path: str) -> None:
         except Exception as e:
             print(f"error: {e}", file=sys.stderr)
             raise SystemExit(EXEC_FAILED_STATUS) from e
-        print(output)
+        # Raw into a pipe; escaped on a terminal, which guest output could otherwise drive.
+        print(printable(output) if sys.stdout.isatty() else output)
         if status:
             raise SystemExit(status)
     elif args.cmd == "watch":

@@ -47,6 +47,7 @@ from pontoon.qemu import (
     vm_status,
 )
 from pontoon.serial import BOOT_TOKEN, mcp_disconnect, mcp_disconnect_all, wait_healthy, wait_ready
+from pontoon.term import ConsoleFilter, printable
 
 
 def _cleanup_stale_processes(cfg: dict[str, Any]) -> None:
@@ -450,7 +451,7 @@ def cmd_top(cfg: dict[str, Any], vm_names: list[str] | None = None) -> None:
         print(bold(vm), flush=True)
         try:
             output = serial_send_recv(vm, "ps -o pid,user,vsz,comm,args", timeout_s=5, user="root")
-            print(output, flush=True)
+            print(printable(output), flush=True)
         except Exception as e:
             print(f"  error: {e}", flush=True)
         print(flush=True)
@@ -635,7 +636,7 @@ def _exit_reason(vm: str, lines: int = 3) -> list[str]:
         except OSError:
             continue
         if tail:
-            return [f"{os.path.basename(path)}: {line}" for line in tail.splitlines()]
+            return [f"{os.path.basename(path)}: {printable(line)}" for line in tail.splitlines()]
     return []
 
 
@@ -706,7 +707,7 @@ def cmd_logs(cfg: dict[str, Any], vm_name: str | None = None, lines: int = 50) -
         if not os.path.exists(log_path):
             print(f"no log found for {vm_name} at {log_path}", file=sys.stderr)
             return
-        print(read_log_tail(log_path, lines), end="")
+        print(printable(read_log_tail(log_path, lines)), end="")
     else:
         targets = {vm: vm_log(vm) for vm in cfg["services"]}
         audit = audit_log()
@@ -733,11 +734,11 @@ def cmd_logs(cfg: dict[str, Any], vm_name: str | None = None, lines: int = 50) -
                 f.seek(max(0, size - chunk))
                 initial = f.read().splitlines()[-lines:]
                 for line in initial:
-                    print(f"{prefix} {line}", flush=True)
+                    print(f"{prefix} {printable(line)}", flush=True)
                 while True:
                     line = f.readline()
                     if line:
-                        print(f"{prefix} {line}", end="", flush=True)
+                        print(f"{prefix} {printable(line)}", end="", flush=True)
                     else:
                         time.sleep(0.1)
 
@@ -886,6 +887,7 @@ def cmd_console(vm_name: str) -> None:
         raise SystemExit(1) from e
 
     print(f"Connected to {vm_name}. Ctrl-] to exit.", flush=True)
+    guest_output = ConsoleFilter()
     fd = sys.stdin.fileno()
     old_tty = termios.tcgetattr(fd)
     try:
@@ -898,7 +900,7 @@ def cmd_console(vm_name: str) -> None:
                     data = s.recv(4096)
                     if not data:
                         break
-                    os.write(sys.stdout.fileno(), data)
+                    os.write(sys.stdout.fileno(), guest_output.feed(data))
                 except OSError:
                     break
             if fd in r:

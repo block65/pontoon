@@ -14,6 +14,7 @@ from typing import Any
 
 from pontoon.color import err, good, hi, warn
 from pontoon.qemu import audit_log, console_sock, mcp_sock, qemu_log, read_log_tail, scan_log, vm_log, vm_pid
+from pontoon.term import printable
 
 BOOT_TOKEN = "BOOT_COMPLETE_V2"
 
@@ -161,7 +162,7 @@ def _audit_log(vm_name: str, direction: str, content: str) -> None:
     timestamp = time.strftime("%H:%M:%S")
     try:
         with open(audit_log(), "a") as f:
-            f.write(f"[{timestamp}] [{vm_name}] {direction} {content.strip()}\n")
+            f.write(f"[{timestamp}] [{vm_name}] {direction} {printable(content.strip())}\n")
     except (OSError, RuntimeError):
         pass
 
