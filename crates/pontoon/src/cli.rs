@@ -27,12 +27,13 @@ options:
 
 commands:
   config    validate and show the resolved configuration
+  cp        copy a file between the host and a VM (VM:PATH on one side)
   exec      run a command in a VM
   version   show pontoon's version
 ";
 
 /// Commands of the Python implementation this build does not have yet.
-const NOT_PORTED: [&str; 15] = [
+const NOT_PORTED: [&str; 14] = [
     "doctor",
     "build",
     "build-kernel",
@@ -46,7 +47,6 @@ const NOT_PORTED: [&str; 15] = [
     "ps",
     "network",
     "logs",
-    "cp",
     "mcp",
 ];
 
@@ -107,8 +107,10 @@ pub fn main() -> ExitCode {
     let Some(command) = args.command.as_deref() else {
         return usage_error("a command is required");
     };
-    if command == "exec" {
-        return crate::exec::main(&args.rest, || load_project_warning(&args));
+    match command {
+        "exec" => return crate::exec::main(&args.rest, || load_project_warning(&args)),
+        "cp" => return crate::cp::main(&args.rest, || load_project_warning(&args)),
+        _ => {}
     }
     if !args.rest.is_empty() {
         let extra: Vec<String> = args

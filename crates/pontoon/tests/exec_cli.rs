@@ -1,4 +1,4 @@
-//! `pontoon exec` as a user runs it: arguments, exit statuses, and what reaches stdout and stderr.
+//! `pontoon exec` and `pontoon cp` as a user runs them: arguments, exit statuses, and what reaches stdout and stderr.
 
 #[path = "support/fake_agent.rs"]
 mod fake_agent;
@@ -124,4 +124,25 @@ fn exec_without_a_command_is_a_usage_error() {
     let output = Fixture::new().pontoon(&["exec", "vm"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(stderr(&output).contains("usage: pontoon exec"));
+}
+
+#[test]
+fn cp_needs_exactly_one_vm_side_a_known_vm_and_a_running_vm() {
+    let fixture = Fixture::new();
+    for (args, message) in [
+        (["cp", "a", "b"], "exactly one of SRC and DEST"),
+        (["cp", "vm:/a", "vm:/b"], "exactly one of SRC and DEST"),
+        (["cp", "nope:/a", "b"], "unknown VM 'nope'"),
+        (["cp", "vm:/etc/hosts", "b"], "vm is not running"),
+    ] {
+        let output = fixture.pontoon(&args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(
+            stderr(&output).contains(message),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+    }
+    let output = fixture.pontoon(&["cp", "only-one"]);
+    assert_eq!(output.status.code(), Some(2));
 }
