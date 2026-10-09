@@ -31,6 +31,8 @@ commands:
   doctor                       check prerequisites, build state and memory sizing
   ps [VM...]                   show VM status
   logs [VM...] [--lines N]     print one VM's console log, or follow several interleaved
+  exec VM COMMAND [ARG...]     run a command in a VM
+  cp SRC DEST                  copy a file between the host and a VM (VM:PATH on one side)
   stop [VM...]                 stop VMs, keeping their runtime directories
   kill [-s SIGNAL] [VM...]     send a signal to VMs (default: KILL)
   rm [-s] [VM...]              remove stopped VMs' runtime directories (-s: stop them first)
@@ -39,20 +41,18 @@ commands:
 ";
 
 /// Commands of the Python implementation this build does not have yet.
-const NOT_PORTED: [&str; 9] = [
+const NOT_PORTED: [&str; 7] = [
     "build",
     "build-kernel",
     "up",
     "restart",
     "start",
     "network",
-    "exec",
-    "cp",
     "mcp",
 ];
 
 /// Exit status for a command line pontoon cannot parse.
-const USAGE_ERROR: u8 = 2;
+pub const USAGE_ERROR: u8 = 2;
 
 /// Global options and the command they precede.
 #[derive(Debug, Default, PartialEq)]
@@ -108,6 +108,11 @@ pub fn main() -> ExitCode {
     let Some(command) = args.command.as_deref() else {
         return usage_error("a command is required");
     };
+    match command {
+        "exec" => return crate::exec::main(&args.rest, || load_project_warning(&args)),
+        "cp" => return crate::cp::main(&args.rest, || load_project_warning(&args)),
+        _ => {}
+    }
     if !args.rest.is_empty() && !commands::COMMANDS.contains(&command) {
         let extra: Vec<String> = args
             .rest
@@ -168,6 +173,16 @@ fn load_project(args: &Args, env: &Environ, warnings: &mut Vec<String>) -> Resul
     };
     let compose = Compose::load(&path, env, warnings)?;
     Project::new(compose, args.project_name.as_deref(), env)
+}
+
+/// [`load_project`] from this process's environment, printing compose warnings as they arise.
+fn load_project_warning(args: &Args) -> Result<Project> {
+    let mut warnings = Vec::new();
+    let project = load_project(args, &Environ::from_process(), &mut warnings);
+    for warning in &warnings {
+        eprintln!("warning: {warning}");
+    }
+    project
 }
 
 fn config(args: &Args, env: &Environ, warnings: &mut Vec<String>) -> Result<()> {

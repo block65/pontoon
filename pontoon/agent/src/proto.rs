@@ -1,6 +1,10 @@
-//! Wire format shared with pontoon/agent_client.py.
+//! Wire format between the guest agent and the host, compiled into both
+//! (the host's Rust port includes this file) and mirrored by `pontoon/agent_client.py`.
 //!
 //! Every frame is `kind: u8, len: u32 BE, payload[len]`, in both directions.
+
+// REASON: each side uses its own half; the agent never encodes a request, the host never parses one.
+#![allow(dead_code)]
 
 /// Host → agent: a nonce to echo. Agent → host: `VERSION` then the nonce.
 pub const HELLO: u8 = 1;
@@ -13,6 +17,8 @@ pub const STDERR: u8 = 4;
 /// Agent → host: `kind: u8, value: i32 BE, message`; the last frame of an exec.
 pub const EXIT: u8 = 5;
 
+/// EXIT kinds: the command exited with a status, was killed by a signal,
+/// was killed at its timeout, or never started (the message says why).
 pub const EXIT_CODE: u8 = 0;
 pub const EXIT_SIGNAL: u8 = 1;
 pub const EXIT_TIMEOUT: u8 = 2;
@@ -24,26 +30,51 @@ pub const HEADER_LEN: usize = 5;
 pub const MAX_REQUEST: usize = 128 * 1024;
 /// Largest output payload the agent sends; the host rejects frames much past this.
 pub const MAX_CHUNK: usize = 16 * 1024;
+/// Largest frame the host accepts from the agent: `MAX_CHUNK` with room to spare.
+pub const MAX_REPLY: usize = 64 * 1024;
 pub const MAX_NONCE: usize = 64;
+
+/// Frame kinds the agent takes from the host.
+pub const REQUEST_KINDS: &[u8] = &[HELLO, EXEC];
+/// Frame kinds the host takes from the agent once it has greeted.
+pub const REPLY_KINDS: &[u8] = &[STDOUT, STDERR, EXIT];
 
 /// Append one frame to `out`.
 pub fn push_frame(out: &mut Vec<u8>, kind: u8, payload: &[u8]) {
     out.push(kind);
     // INVARIANT: payloads are bounded by MAX_REQUEST or MAX_CHUNK, far below u32::MAX.
+    #[allow(clippy::cast_possible_truncation)]
     out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
     out.extend_from_slice(payload);
 }
 
+/// A frame header that cannot start a frame: an unexpected kind or an oversized length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BadFrame {
+    pub kind: u8,
+    pub len: usize,
+}
+
+/// Split one whole frame the agent accepts off the front of `buf`; see [`take_frame_of`].
+pub fn take_frame(buf: &mut Vec<u8>) -> Option<Result<(u8, Vec<u8>), BadFrame>> {
+    take_frame_of(buf, REQUEST_KINDS, MAX_REQUEST)
+}
+
 /// Split one whole frame off the front of `buf`: `Some(Ok((kind, payload)))`,
-/// `None` when more bytes are needed, `Some(Err(()))` when the bytes cannot be a frame.
-pub fn take_frame(buf: &mut Vec<u8>) -> Option<Result<(u8, Vec<u8>), ()>> {
+/// `None` when more bytes are needed, `Some(Err(_))` as soon as the header shows
+/// a kind outside `kinds` or a length past `max_len`, before any payload is buffered.
+pub fn take_frame_of(
+    buf: &mut Vec<u8>,
+    kinds: &[u8],
+    max_len: usize,
+) -> Option<Result<(u8, Vec<u8>), BadFrame>> {
     if buf.len() < HEADER_LEN {
         return None;
     }
     let kind = buf[0];
     let len = u32::from_be_bytes([buf[1], buf[2], buf[3], buf[4]]) as usize;
-    if !matches!(kind, HELLO | EXEC) || len > MAX_REQUEST {
-        return Some(Err(()));
+    if !kinds.contains(&kind) || len > max_len {
+        return Some(Err(BadFrame { kind, len }));
     }
     if buf.len() < HEADER_LEN + len {
         return None;
@@ -55,7 +86,7 @@ pub fn take_frame(buf: &mut Vec<u8>) -> Option<Result<(u8, Vec<u8>), ()>> {
 
 /// A command to run: `timeout_ms: u32, user, command, env_count: u32, env...`,
 /// each string a `u32 BE` length and its bytes.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ExecRequest {
     pub timeout_ms: u32,
     pub user: Vec<u8>,
@@ -84,6 +115,28 @@ impl<'a> Reader<'a> {
 }
 
 impl ExecRequest {
+    /// The EXEC payload for this request.
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        fn push_bytes(out: &mut Vec<u8>, field: &[u8]) {
+            // INVARIANT: callers bound requests by MAX_REQUEST, far below u32::MAX.
+            #[allow(clippy::cast_possible_truncation)]
+            out.extend_from_slice(&(field.len() as u32).to_be_bytes());
+            out.extend_from_slice(field);
+        }
+        let mut out = self.timeout_ms.to_be_bytes().to_vec();
+        push_bytes(&mut out, &self.user);
+        push_bytes(&mut out, &self.command);
+        #[allow(clippy::cast_possible_truncation)]
+        out.extend_from_slice(&(self.env.len() as u32).to_be_bytes());
+        for entry in &self.env {
+            push_bytes(&mut out, entry);
+        }
+        out
+    }
+
+    /// The request in an EXEC payload, or `None` when the payload is not exactly one.
+    #[must_use]
     pub fn parse(payload: &[u8]) -> Option<Self> {
         let mut reader = Reader { rest: payload };
         let timeout_ms = reader.u32()?;
@@ -107,20 +160,6 @@ impl ExecRequest {
 mod tests {
     use super::*;
 
-    fn encode(req: &ExecRequest) -> Vec<u8> {
-        let mut out = req.timeout_ms.to_be_bytes().to_vec();
-        for field in [&req.user, &req.command] {
-            out.extend_from_slice(&(field.len() as u32).to_be_bytes());
-            out.extend_from_slice(field);
-        }
-        out.extend_from_slice(&(req.env.len() as u32).to_be_bytes());
-        for entry in &req.env {
-            out.extend_from_slice(&(entry.len() as u32).to_be_bytes());
-            out.extend_from_slice(entry);
-        }
-        out
-    }
-
     #[test]
     fn exec_request_round_trips() {
         let req = ExecRequest {
@@ -129,15 +168,16 @@ mod tests {
             command: b"echo 'a b'".to_vec(),
             env: vec![b"PAGER=cat".to_vec(), b"TERM=dumb".to_vec()],
         };
-        assert_eq!(ExecRequest::parse(&encode(&req)), Some(req));
+        assert_eq!(ExecRequest::parse(&req.encode()), Some(req));
     }
 
     #[test]
     fn exec_request_rejects_lengths_past_the_payload() {
-        let mut bytes = encode(&ExecRequest {
+        let mut bytes = ExecRequest {
             user: b"root".to_vec(),
             ..Default::default()
-        });
+        }
+        .encode();
         bytes[4..8].copy_from_slice(&u32::MAX.to_be_bytes());
         assert_eq!(ExecRequest::parse(&bytes), None);
         assert_eq!(ExecRequest::parse(&bytes[..6]), None);
@@ -145,7 +185,7 @@ mod tests {
 
     #[test]
     fn exec_request_rejects_trailing_bytes() {
-        let mut bytes = encode(&ExecRequest::default());
+        let mut bytes = ExecRequest::default().encode();
         bytes.push(0);
         assert_eq!(ExecRequest::parse(&bytes), None);
     }
@@ -160,9 +200,45 @@ mod tests {
         assert!(buf.is_empty());
 
         let mut oversized = vec![EXEC];
-        oversized.extend_from_slice(&((MAX_REQUEST + 1) as u32).to_be_bytes());
-        assert_eq!(take_frame(&mut oversized), Some(Err(())));
+        oversized.extend_from_slice(&(u32::try_from(MAX_REQUEST + 1).unwrap()).to_be_bytes());
+        assert_eq!(
+            take_frame(&mut oversized),
+            Some(Err(BadFrame {
+                kind: EXEC,
+                len: MAX_REQUEST + 1
+            }))
+        );
         let mut unknown = vec![STDOUT, 0, 0, 0, 0];
-        assert_eq!(take_frame(&mut unknown), Some(Err(())));
+        assert_eq!(
+            take_frame(&mut unknown),
+            Some(Err(BadFrame {
+                kind: STDOUT,
+                len: 0
+            }))
+        );
+    }
+
+    #[test]
+    fn take_frame_of_takes_the_kinds_and_sizes_it_is_given() {
+        let mut buf = Vec::new();
+        push_frame(&mut buf, STDOUT, b"out");
+        push_frame(&mut buf, HELLO, b"");
+        assert_eq!(
+            take_frame_of(&mut buf, REPLY_KINDS, MAX_REPLY),
+            Some(Ok((STDOUT, b"out".to_vec())))
+        );
+        assert_eq!(
+            take_frame_of(&mut buf, REPLY_KINDS, MAX_REPLY),
+            Some(Err(BadFrame {
+                kind: HELLO,
+                len: 0
+            }))
+        );
+        let mut huge = vec![STDERR];
+        huge.extend_from_slice(&u32::MAX.to_be_bytes());
+        assert!(matches!(
+            take_frame_of(&mut huge, REPLY_KINDS, MAX_REPLY),
+            Some(Err(BadFrame { kind: STDERR, .. }))
+        ));
     }
 }

@@ -16,7 +16,7 @@ fn printable_escapes_what_a_terminal_would_act_on() {
     // C1 controls are escaped once decoded: U+009B is a one-character CSI.
     assert_eq!(printable("csi\u{9b}2J"), "csi\\x9b2J");
     assert_eq!(printable("lone\rcr"), "lone\\x0dcr");
-    assert_eq!(printable_bytes(b"bad \xff byte"), "bad \u{fffd} byte");
+    assert_eq!(printable_bytes(b"bad \xff byte"), "bad \\xff byte");
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 use anyhow::{Result, bail};
 
-use crate::shell::shell_quote;
+use crate::shell;
 use crate::yaml::{Kind, Map, Node, Scalar};
 
 /// Seconds in a duration: `5s`, `1m`, `1m30s`, or a plain number of seconds; never negative.
@@ -93,11 +93,10 @@ fn test_command(vm: &str, test: &Node) -> Result<Option<String>> {
                 .collect::<Option<Vec<_>>>()
                 .ok_or_else(malformed)?;
             match words.split_first() {
+                // Quoting valid UTF-8 adds only ASCII, so the lossy decode loses nothing.
                 Some((&"CMD", argv)) if !argv.is_empty() => Ok(Some(
-                    argv.iter()
-                        .map(|word| shell_quote(word))
-                        .collect::<Vec<_>>()
-                        .join(" "),
+                    String::from_utf8_lossy(&shell::join(argv.iter().map(|word| word.as_bytes())))
+                        .into_owned(),
                 )),
                 Some((&"CMD-SHELL", [command])) => Ok(Some((*command).to_owned())),
                 Some((&"NONE", [])) => Ok(None),
