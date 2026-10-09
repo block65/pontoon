@@ -59,7 +59,7 @@ sys.path.insert(0, str(REPO))
 
 from pontoon import layers, qemu  # noqa: E402
 from pontoon.commands import cmd_config  # noqa: E402
-from pontoon.compose import parse_compose  # noqa: E402
+from pontoon.compose import parse_compose, parse_duration  # noqa: E402
 from pontoon.environment import render_guest_env  # noqa: E402
 from pontoon.network import cfg_bridge, cfg_mac, cfg_tap  # noqa: E402
 from pontoon.project import apply_project  # noqa: E402
@@ -116,6 +116,22 @@ def _compose_healthcheck_tests(config: dict[str, Any], source: Path) -> None:
             config["services"][vm]["healthcheck"]["test"] = test[1]
         elif test[:1] == ["CMD"]:
             config["services"][vm]["healthcheck"]["test"] = shlex.join(test[1:])
+
+
+def _name_bad_durations(error: str, source: Path) -> str:
+    """DECIDED: an invalid healthcheck duration's error names the VM and the field it is in."""
+    raw = yaml.safe_load(source.read_text()) or {}
+    for vm, svc in (raw.get("services") or {}).items():
+        hc = (svc or {}).get("healthcheck") or {}
+        for key in ("interval", "timeout", "start_period"):
+            if key not in hc:
+                continue
+            try:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    parse_duration(hc[key])
+            except SystemExit:
+                return f"error: {vm}: healthcheck {key} {hc[key]!r} is not a duration like 30s, 2m or 1m30s\n"
+    return error
 
 
 def _argv(vm: str, svc: dict[str, Any], cfg: dict[str, Any]) -> list[str]:
@@ -217,7 +233,10 @@ def run_case(case_dir: Path, out: Path, runtime_home: str) -> None:
     if cfg is None:
         # DECIDED: without the console exec fallback a VM has no mcp.sock;
         # its agent.sock is the other socket a long path can push past the limit.
-        _write(out / "error.txt", norm(err.getvalue()).replace("/mcp.sock exceeds", "/agent.sock exceeds"))
+        error = err.getvalue().replace("/mcp.sock exceeds", "/agent.sock exceeds")
+        if error.startswith("error: invalid duration"):
+            error = _name_bad_durations(error, source)
+        _write(out / "error.txt", norm(error))
         return
     if err.getvalue():
         _write(out / "stderr.txt", norm(err.getvalue()))

@@ -235,8 +235,9 @@ fn parse_duration_forms() {
     assert_eq!(seconds("1m30s"), 90.0);
     assert_eq!(seconds("1.5"), 1.5);
     assert_eq!(parse_duration(&Node::int(10)).unwrap(), 10.0);
-    for bad in ["1h", "", "m", "s", "1m30"] {
-        assert!(parse_duration(&Node::string(bad)).is_err(), "{bad}");
+    assert_eq!(parse_duration(&Node::number(1.5)), Some(1.5));
+    for bad in ["1h", "", "m", "s", "1m30", "-5", "inf", "nan"] {
+        assert!(parse_duration(&Node::string(bad)).is_none(), "{bad}");
     }
 }
 
@@ -396,6 +397,36 @@ fn healthcheck_list_must_say_how_it_runs() {
             "{bad}: {error}"
         );
     }
+}
+
+#[test]
+fn healthcheck_durations_are_whole_seconds_however_written() {
+    let compose = load(
+        "services:\n  db: {healthcheck: {test: pg_isready, interval: 5, timeout: 5s, start_period: \"5\"}}\n",
+    )
+    .unwrap();
+    let hc = &service(&compose, "db")["healthcheck"];
+    for key in ["interval", "timeout", "start_period"] {
+        assert_eq!(hc[key], json!(5), "{key}");
+    }
+    let compose =
+        load("services:\n  db: {healthcheck: {test: pg_isready, interval: 1.5}}\n").unwrap();
+    assert_eq!(
+        service(&compose, "db")["healthcheck"]["interval"],
+        json!(1.5)
+    );
+}
+
+#[test]
+fn bad_healthcheck_duration_names_the_vm_and_field() {
+    assert_eq!(
+        error("services:\n  vm: {healthcheck: {test: \"true\", timeout: 1h}}\n"),
+        "vm: healthcheck timeout '1h' is not a duration like 30s, 2m or 1m30s"
+    );
+    assert_eq!(
+        error("services:\n  vm: {healthcheck: {test: \"true\", interval: true}}\n"),
+        "vm: healthcheck interval True is not a duration like 30s, 2m or 1m30s"
+    );
 }
 
 #[test]

@@ -5,29 +5,30 @@ use anyhow::{Result, bail};
 use crate::shell::shell_quote;
 use crate::yaml::{Kind, Map, Node, Scalar};
 
-/// Seconds in a duration: `5s`, `1m`, `1m30s`, or a plain number of seconds.
-///
-/// # Errors
-/// Anything else.
-pub fn parse_duration(value: &Node) -> Result<f64> {
-    let invalid = || anyhow::anyhow!("invalid duration {}", value.py_repr());
+/// Seconds in a duration: `5s`, `1m`, `1m30s`, or a plain number of seconds; never negative.
+#[must_use]
+pub fn parse_duration(value: &Node) -> Option<f64> {
     let Node::Scalar(scalar) = value else {
-        return Err(invalid());
+        return None;
     };
-    match scalar.kind {
+    let seconds = match scalar.kind {
         // REASON: durations are seconds; any i64 a person writes fits an f64 exactly enough.
         #[allow(clippy::cast_precision_loss)]
-        Kind::Int(seconds) => return Ok(seconds as f64),
-        Kind::Float(seconds) => return Ok(seconds),
-        Kind::Bool(flag) => return Ok(f64::from(u8::from(flag))),
-        Kind::Null => return Err(invalid()),
-        Kind::Str => {}
-    }
-    let text = scalar.text.trim().to_lowercase();
-    if let Some(seconds) = minutes_seconds(&text) {
-        return Ok(seconds);
-    }
-    text.parse::<f64>().map_err(|_| invalid())
+        Kind::Int(seconds) => seconds as f64,
+        Kind::Float(seconds) => seconds,
+        Kind::Bool(_) | Kind::Null => return None,
+        Kind::Str => {
+            let text = scalar.text.trim().to_lowercase();
+            match minutes_seconds(&text) {
+                Some(seconds) => seconds,
+                None if text.bytes().all(|b| b.is_ascii_digit() || b == b'.') => {
+                    text.parse().ok()?
+                }
+                None => return None,
+            }
+        }
+    };
+    (seconds.is_finite() && seconds >= 0.0).then_some(seconds)
 }
 
 /// `(\d+m)?(\d+s)?` with at least one part.
@@ -107,6 +108,22 @@ fn test_command(vm: &str, test: &Node) -> Result<Option<String>> {
     }
 }
 
+/// `hc[key]`, or `default` when it is absent, as seconds.
+fn set_duration(vm: &str, hc: &mut Map, key: &str, default: &str) -> Result<()> {
+    let value = hc
+        .get(key)
+        .cloned()
+        .unwrap_or_else(|| Node::string(default));
+    let Some(seconds) = parse_duration(&value) else {
+        bail!(
+            "{vm}: healthcheck {key} {} is not a duration like 30s, 2m or 1m30s",
+            value.py_repr()
+        );
+    };
+    hc.set(key, Node::number(seconds));
+    Ok(())
+}
+
 /// Normalise every healthcheck: `test` to one command, durations to seconds, defaults filled in.
 ///
 /// # Errors
@@ -136,8 +153,7 @@ pub fn normalize_healthchecks(services: &mut Map) -> Result<()> {
         };
         hc.set("test", Node::string(test));
         for (key, default) in [("interval", "10s"), ("timeout", "5s")] {
-            let seconds = parse_duration(hc.get(key).unwrap_or(&Node::string(default)))?;
-            hc.set(key, Node::number(seconds));
+            set_duration(&vm, hc, key, default)?;
         }
         let retries = match hc.get("retries") {
             None => 3,
@@ -149,8 +165,7 @@ pub fn normalize_healthchecks(services: &mut Map) -> Result<()> {
             })?,
         };
         hc.set("retries", Node::int(retries));
-        let seconds = parse_duration(hc.get("start_period").unwrap_or(&Node::string("0s")))?;
-        hc.set("start_period", Node::number(seconds));
+        set_duration(&vm, hc, "start_period", "0s")?;
     }
     Ok(())
 }
