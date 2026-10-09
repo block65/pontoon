@@ -94,6 +94,12 @@ if [ -f /mnt/share/.pontoon-env ]; then
     rm -f /mnt/share/.pontoon-env
 fi
 
+# The exec agent pontoon prefers to the console, with this environment. It
+# exits 0 only when QEMU gave the VM no agent port; otherwise it is respawned.
+if [ -x /sbin/pontoon-agent ]; then
+    ( while ! /sbin/pontoon-agent; do sleep 1; done ) < /dev/null &
+fi
+
 # Pre-start scripts run to completion before any daemon, so a policy such as an
 # egress filter is in force before anything can use the network. A
 # long-running daemon here would block boot; those belong in svc.start.

@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -123,6 +124,22 @@ def _pack_initrd(rootfs_dir: Path, initrd_path: Path) -> None:
                 raise subprocess.CalledProcessError(proc.returncode, proc.args)
 
 
+# Where every layered initrd carries the guest exec agent; the stdlib init starts it.
+AGENT_GUEST_PATH = "/sbin/pontoon-agent"
+
+
+def build_agent(build_dir: Path) -> Path:
+    """Build the guest exec agent from the package's Rust source into build_dir. Docker caches it after once."""
+    import pontoon as _pkg
+
+    agent_ctx = Path(_pkg.__file__).parent / "agent"
+    out = build_dir / "pontoon-agent"
+    with tempfile.TemporaryDirectory(dir=build_dir, prefix=".build-agent-") as out_dir:
+        subprocess.run(["docker", "build", "-q", "--output", f"type=local,dest={out_dir}", str(agent_ctx)], check=True)
+        os.replace(Path(out_dir) / "pontoon-agent", out)
+    return out
+
+
 def build_layers(cfg: dict[str, Any], base_dir: Path, only: str | None = None) -> None:
     """Build per-VM initrds from layer definitions.
 
@@ -139,6 +156,7 @@ def build_layers(cfg: dict[str, Any], base_dir: Path, only: str | None = None) -
     build_dir = base_dir / "vm" / "build"
     build_dir.mkdir(parents=True, exist_ok=True)
     alpine_tag = cfg.get("defaults", {}).get("alpine", "3.21")
+    agent_bin: Path | None = None
 
     for vm_name, svc in cfg["services"].items():
         if only and vm_name != only:
@@ -179,6 +197,12 @@ def build_layers(cfg: dict[str, Any], base_dir: Path, only: str | None = None) -
         shutil.copy2(init_src, ctx_dir / "init")
         file_copies.append(("init", "/init"))
         chmod_paths.append("/init")
+
+        if agent_bin is None:
+            agent_bin = build_agent(build_dir)
+        shutil.copy2(agent_bin, ctx_dir / "pontoon-agent")
+        file_copies.append(("pontoon-agent", AGENT_GUEST_PATH))
+        chmod_paths.append(AGENT_GUEST_PATH)
 
         # Process layers in order — later layer wins for same dest (config override)
         seen: dict[str, str] = {}  # img_dest → ctx_rel_src
