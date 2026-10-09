@@ -205,12 +205,7 @@ fn undeclared_network_is_rejected() {
 
 #[test]
 fn service_named_like_a_runtime_dir_entry_is_rejected() {
-    for reserved in ["compose", "links"] {
-        assert!(
-            error(&format!("services:\n  {reserved}: {{}}\n"))
-                .contains(&format!("service name '{reserved}' is reserved"))
-        );
-    }
+    assert!(error("services:\n  compose: {}\n").contains("service name 'compose' is reserved"));
 }
 
 #[test]

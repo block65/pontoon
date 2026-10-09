@@ -252,26 +252,6 @@ fn overlong_socket_path_is_rejected() {
     );
 }
 
-#[test]
-fn overlong_link_socket_path_is_rejected() {
-    let roots = Roots::new();
-    let dir = tempfile::tempdir().unwrap();
-    let net = "w".repeat(100);
-    let path = dir.path().join("pontoon.yml");
-    fs::write(
-        &path,
-        format!("networks:\n  {net}: {{link: true}}\nservices:\n  a: {{layers: [base], networks: {{{net}: {{}}}}}}\n  b: {{layers: [base], networks: {{{net}: {{}}}}}}\n"),
-    )
-    .unwrap();
-    let error = project(&path, Some("p"), &roots.env())
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.contains(&format!("links/{net}.sock exceeds")),
-        "{error}"
-    );
-}
-
 fn pontoon(args: &[&str], cwd: &Path, env: &[(&str, &str)]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_pontoon"))
         .args(args)

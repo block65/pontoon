@@ -14,14 +14,14 @@ use crate::paths::resolve;
 use crate::validate;
 use crate::yaml::{self, Map, Node};
 
-/// A link network: a socket between exactly two VMs instead of a bridge.
+/// A link network: a socketpair between exactly two VMs instead of a bridge.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Link {
     /// The network's name.
     pub network: String,
-    /// The VM whose QEMU listens: the first in services order.
+    /// Its first VM in services order.
     pub listener: String,
-    /// The VM whose QEMU connects.
+    /// Its second VM in services order.
     pub connector: String,
 }
 

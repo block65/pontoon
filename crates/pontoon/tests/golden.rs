@@ -8,7 +8,7 @@ use pontoon::config::config_json;
 use pontoon::environ::Environ;
 use pontoon::environment::{env_digest, render_guest_env};
 use pontoon::project::Project;
-use pontoon::qemu::kernel_cmdline;
+use pontoon::qemu::{argv, kernel_cmdline};
 use serde_json::{Value, json};
 
 const STATE_HOME: &str = "/golden-state";
@@ -223,6 +223,23 @@ fn check(case: &Path, runtime_home: &Path) -> Vec<String> {
             let pretty = |value: &Value| serde_json::to_string_pretty(value).expect("JSON");
             compare_text(file, &pretty(&got), &pretty(&want));
         }
+    }
+    let argvs: serde_json::Map<String, Value> = project
+        .compose
+        .services()
+        .map(|(vm, _)| {
+            let got = argv(&project, vm, &|_| Some("{fd}".to_owned())).map_or_else(
+                |error| json!(format!("error: {error:#}")),
+                |argv| json!(argv),
+            );
+            (vm.to_owned(), got)
+        })
+        .collect();
+    let got = normalised(Value::Object(argvs));
+    let want = read_json(&expected.join("qemu.json"));
+    if got != want {
+        let pretty = |value: &Value| serde_json::to_string_pretty(value).expect("JSON");
+        compare_text("qemu.json", &pretty(&got), &pretty(&want));
     }
     for (vm, svc) in project.compose.services() {
         let want = fs::read_to_string(expected.join("env").join(vm)).unwrap_or_default();

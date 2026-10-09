@@ -15,7 +15,7 @@
     "-smp",
     "1",
     "-kernel",
-    "",
+    "{base}/vm/build/vmlinuz",
     "-initrd",
     "{base}/vm/build/initrd-vm.gz",
     "-nographic",

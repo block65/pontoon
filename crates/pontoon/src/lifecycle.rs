@@ -180,7 +180,7 @@ pub fn rm(
 /// `pontoon down`: stop VMs, orphans included, and remove their runtime files; `purge` also removes logs and captures.
 ///
 /// With no names the whole runtime directory goes. Naming VMs removes only
-/// theirs, leaving link sockets and the rest of the project in place.
+/// theirs, leaving the rest of the project in place.
 ///
 /// # Errors
 /// An unknown VM, no runtime or state directory, or a directory that cannot be removed.

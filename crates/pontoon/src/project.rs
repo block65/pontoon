@@ -11,7 +11,7 @@ use anyhow::{Result, bail};
 use crate::compose::{Compose, attachments};
 use crate::environ::Environ;
 use crate::network;
-use crate::paths::{LINKS_DIR_NAME, resolve, runtime_root, state_root, valid_name};
+use crate::paths::{resolve, runtime_root, state_root, valid_name};
 use crate::yaml::{Kind, Node, Scalar, py_repr_str};
 
 /// The variable naming the project when `-p` does not.
@@ -260,19 +260,6 @@ impl Project {
                             path.display()
                         ));
                     }
-                }
-            }
-        }
-        if let Some(run_dir) = run_dir {
-            for link in &self.compose.links {
-                let path = run_dir
-                    .join(LINKS_DIR_NAME)
-                    .join(format!("{}.sock", link.network));
-                if path.as_os_str().len() > UNIX_PATH_MAX {
-                    problems.push(format!(
-                        "socket path {} exceeds {UNIX_PATH_MAX} bytes — use a shorter project or network name",
-                        path.display()
-                    ));
                 }
             }
         }

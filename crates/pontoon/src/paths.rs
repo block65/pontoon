@@ -27,10 +27,8 @@ pub const USER_RUNTIME_BASE: &str = "/run/user";
 
 /// The entry in a project's runtime directory naming the compose file that owns it.
 pub const OWNER_LINK: &str = "compose";
-/// The directory in a project's runtime directory holding link network sockets.
-pub const LINKS_DIR_NAME: &str = "links";
 /// Entries of a project's runtime directory beside its VMs' own, so no VM may take these names.
-pub const RESERVED_NAMES: [&str; 2] = [OWNER_LINK, LINKS_DIR_NAME];
+pub const RESERVED_NAMES: [&str; 1] = [OWNER_LINK];
 
 /// Whether `name` may name a project, service or network: each becomes a path
 /// component, and some a shell word. `[a-z0-9][a-z0-9_-]*`.

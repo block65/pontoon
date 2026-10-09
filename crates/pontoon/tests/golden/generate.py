@@ -31,8 +31,8 @@ Outputs go to the case's expected/ directory (examples/<name>/expected/):
 Paths are written as placeholders: {run_root} and {state_root} for the
 user's pontoon runtime and state directories (each project has its own
 directory in them), {base} for the directory holding pontoon.yml,
-{repo} for the repository root, {fd} for the listening socket a link
-network's first VM inherits.
+{repo} for the repository root, {fd} for the end of a link network's
+socketpair a VM inherits.
 
 Where the port decided to differ from Python, the Rust expectation is
 recorded instead, by the rewrites marked DECIDED below.
@@ -139,6 +139,18 @@ def _argv(vm: str, svc: dict[str, Any], cfg: dict[str, Any]) -> list[str]:
     # DECIDED: defaults.initrd and per-service initrd are gone, so every VM
     # boots the initrd `pontoon build` makes for it, built yet or not.
     argv[argv.index("-initrd") + 1] = f"{cfg['_base']}/vm/build/initrd-{vm}.gz"
+    # DECIDED: with no defaults.kernel a VM boots vm/build/vmlinuz, where
+    # `pontoon build-kernel` puts it, rather than an empty -kernel.
+    if not argv[argv.index("-kernel") + 1]:
+        argv[argv.index("-kernel") + 1] = f"{cfg['_base']}/vm/build/vmlinuz"
+    # DECIDED: a link network is a socketpair pontoon makes and hands one end
+    # to each QEMU, so neither listens and no socket file exists to connect to.
+    argv = [
+        f"stream,id={arg.split(',')[1].split('=')[1]},server=off,addr.type=fd,addr.str={{fd}}"
+        if arg.startswith("stream,")
+        else arg
+        for arg in argv
+    ]
     # DECIDED: the console exec fallback is not ported, so its virtconsole
     # (hvc0) and the socket behind it go.
     out: list[str] = []
@@ -234,6 +246,8 @@ def run_case(case_dir: Path, out: Path, runtime_home: str) -> None:
         # DECIDED: without the console exec fallback a VM has no mcp.sock;
         # its agent.sock is the other socket a long path can push past the limit.
         error = err.getvalue().replace("/mcp.sock exceeds", "/agent.sock exceeds")
+        # DECIDED: link networks need no links/ directory, so `links` names a service freely.
+        error = "".join(line for line in error.splitlines(keepends=True) if "'links' is reserved" not in line)
         if error.startswith("error: invalid duration"):
             error = _name_bad_durations(error, source)
         _write(out / "error.txt", norm(error))
