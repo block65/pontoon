@@ -2,7 +2,7 @@
 
 use anyhow::{Result, bail};
 
-use crate::yaml::{Map, Node, py_repr_str};
+use crate::yaml::{Map, Node, repr_str};
 
 const STARTED: &str = "service_started";
 const HEALTHY: &str = "service_healthy";
@@ -24,7 +24,7 @@ pub fn normalize_depends_on(services: &mut Map) -> Result<()> {
         })
         .collect();
     for (vm, svc) in services.iter_mut() {
-        let vm = vm.py_str();
+        let vm = vm.to_text();
         let Some(deps) = svc.as_map_mut().and_then(|svc| svc.get_mut("depends_on")) else {
             continue;
         };
@@ -43,17 +43,14 @@ pub fn normalize_depends_on(services: &mut Map) -> Result<()> {
         let Some(deps) = deps.as_map_mut() else {
             bail!(
                 "{vm}: depends_on must be a list of services or a mapping, got {}",
-                deps.py_repr()
+                deps.repr()
             );
         };
         for (dep, dep_cfg) in deps.iter_mut() {
             let Some((_, dep_healthcheck)) =
                 has_healthcheck.iter().find(|(name, _)| name.same_key(dep))
             else {
-                bail!(
-                    "{vm}: depends_on references unknown service {}",
-                    dep.py_repr()
-                );
+                bail!("{vm}: depends_on references unknown service {}", dep.repr());
             };
             if dep_cfg.is_null() {
                 *dep_cfg = Node::Map(Map::new());
@@ -61,18 +58,18 @@ pub fn normalize_depends_on(services: &mut Map) -> Result<()> {
             let Some(dep_cfg) = dep_cfg.as_map_mut() else {
                 bail!(
                     "{vm}: depends_on {} must be a mapping, got {}",
-                    dep.py_repr(),
-                    dep_cfg.py_repr()
+                    dep.repr(),
+                    dep_cfg.repr()
                 );
             };
             let condition = match dep_cfg.get("condition") {
                 None => STARTED.to_owned(),
-                Some(condition) => condition.py_str(),
+                Some(condition) => condition.to_text(),
             };
             match condition.as_str() {
                 HEALTHY if !dep_healthcheck => bail!(
                     "{vm}: depends_on {dep} with condition '{HEALTHY}' but {dep} has no healthcheck",
-                    dep = dep.py_repr()
+                    dep = dep.repr()
                 ),
                 STARTED | HEALTHY => {}
                 COMPLETED => {
@@ -80,8 +77,8 @@ pub fn normalize_depends_on(services: &mut Map) -> Result<()> {
                 }
                 other => bail!(
                     "{vm}: depends_on {} has unknown condition {}: use {STARTED} or {HEALTHY}",
-                    dep.py_repr(),
-                    py_repr_str(other)
+                    dep.repr(),
+                    repr_str(other)
                 ),
             }
             dep_cfg.set("condition", Node::string(condition));

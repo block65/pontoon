@@ -30,13 +30,15 @@ pub fn argv(
         .services
         .get(vm)
         .and_then(Node::as_map)
-        .ok_or_else(|| anyhow!("unknown VM {}", crate::yaml::py_repr_str(vm)))?;
+        .ok_or_else(|| anyhow!("unknown VM {}", crate::yaml::repr_str(vm)))?;
     let memory = svc
         .get("memory")
-        .map_or_else(|| "256m".to_owned(), Node::py_str);
+        .map_or_else(|| "256m".to_owned(), Node::to_text);
     let memory_mb =
         parse_memory(&memory).with_context(|| format!("{vm}: memory {memory} does not parse"))?;
-    let cpus = svc.get("cpus").map_or_else(|| "1".to_owned(), Node::py_str);
+    let cpus = svc
+        .get("cpus")
+        .map_or_else(|| "1".to_owned(), Node::to_text);
     let dir = project.vm_dir(vm)?;
     let state = project.vm_state_dir(vm)?;
     let path = |name: &str| dir.join(name).display().to_string();
@@ -143,7 +145,7 @@ fn netdev_args(
                 file.display()
             );
             if let Some(snaplen) = capture.get("snaplen").filter(|snaplen| snaplen.truthy()) {
-                dump = format!("{dump},maxlen={}", snaplen.py_str());
+                dump = format!("{dump},maxlen={}", snaplen.to_text());
             }
             netdevs.extend(["-object".to_owned(), dump]);
         }
@@ -169,10 +171,10 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Option<String> {
             .get(net)
             .and_then(Node::as_map)
             .and_then(|cfg| cfg.get("subnet"));
-        let subnet = subnet.map(Node::py_str).unwrap_or_default();
+        let subnet = subnet.map(Node::to_text).unwrap_or_default();
         let prefix = subnet.split('/').nth(1).unwrap_or("24");
         if let Some(addr) = field("ipv4_address").filter(|addr| addr.truthy()) {
-            addresses.push(format!("eth{iface}:{}/{prefix}", addr.py_str()));
+            addresses.push(format!("eth{iface}:{}/{prefix}", addr.to_text()));
         }
         if let Some(gw) = field("gateway") {
             gateway = Some(gw);
@@ -187,12 +189,12 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Option<String> {
         parts.push(format!("net.ip={}", addresses.join(",")));
     }
     if let Some(gateway) = gateway.filter(|gw| gw.truthy()) {
-        parts.push(format!("net.gw={}", gateway.py_str()));
+        parts.push(format!("net.gw={}", gateway.to_text()));
     }
     if let Some(args) = svc.get("kernel_args").and_then(Node::as_map) {
         parts.extend(
             args.iter()
-                .map(|(key, value)| format!("{}={}", key.py_str(), value.py_str())),
+                .map(|(key, value)| format!("{}={}", key.to_text(), value.to_text())),
         );
     }
     Some(parts.join(" "))

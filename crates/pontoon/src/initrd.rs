@@ -13,7 +13,7 @@ use crate::compose::Compose;
 use crate::environ::Environ;
 use crate::interpolate::interpolate;
 use crate::layers::{Layer, LayerSource};
-use crate::yaml::{Node, py_repr_str};
+use crate::yaml::{Node, repr_str};
 
 /// Where every initrd carries the guest exec agent; the stdlib init starts it.
 pub const AGENT_GUEST_PATH: &str = "/sbin/pontoon-agent";
@@ -147,7 +147,7 @@ fn split_binary(binary: &str) -> Result<(&str, &str)> {
     let shape = || {
         anyhow!(
             "binary must be `HOST_PATH -> /GUEST/PATH`, got {}",
-            py_repr_str(binary)
+            repr_str(binary)
         )
     };
     let (src, dest) = binary.split_once("->").ok_or_else(shape)?;
@@ -173,9 +173,9 @@ pub fn plan(compose: &Compose, vm: &str, env: &Environ, agent: &Path) -> Result<
         .services
         .get(vm)
         .and_then(Node::as_map)
-        .ok_or_else(|| anyhow!("unknown VM {}", py_repr_str(vm)))?;
+        .ok_or_else(|| anyhow!("unknown VM {}", repr_str(vm)))?;
     let names: Vec<String> = match svc.get("layers") {
-        Some(Node::Seq(layers)) => layers.iter().map(Node::py_str).collect(),
+        Some(Node::Seq(layers)) => layers.iter().map(Node::to_text).collect(),
         _ => Vec::new(),
     };
     let build_env = compose
@@ -492,7 +492,7 @@ pub fn build(
             .and_then(Node::as_map)
             .and_then(|svc| svc.get("layers"))
             .and_then(|layers| match layers {
-                Node::Seq(items) => Some(items.iter().map(Node::py_str).collect()),
+                Node::Seq(items) => Some(items.iter().map(Node::to_text).collect()),
                 _ => None,
             })
             .unwrap_or_default();

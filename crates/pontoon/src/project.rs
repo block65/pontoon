@@ -12,7 +12,7 @@ use crate::compose::{Compose, attachments};
 use crate::environ::Environ;
 use crate::network;
 use crate::paths::{resolve, runtime_root, state_root, valid_name};
-use crate::yaml::{Kind, Node, Scalar, py_repr_str};
+use crate::yaml::{Kind, Node, Scalar, repr_str};
 
 /// The variable naming the project when `-p` does not.
 pub const ENV_PROJECT_NAME: &str = "PONTOON_PROJECT_NAME";
@@ -68,7 +68,7 @@ pub fn resolve_project_name(
         match value {
             None | Some("") => {}
             Some(name) if valid_name(name) => return Ok(name.to_owned()),
-            Some(name) => return Err(invalid(py_repr_str(name), source)),
+            Some(name) => return Err(invalid(repr_str(name), source)),
         }
     }
     match yml {
@@ -76,7 +76,7 @@ pub fn resolve_project_name(
         Some(node) if node.is_null() || node.as_str() == Some("") => {}
         Some(node) => match node.as_str() {
             Some(name) if valid_name(name) => return Ok(name.to_owned()),
-            _ => return Err(invalid(node.py_repr(), "name:")),
+            _ => return Err(invalid(node.repr(), "name:")),
         },
     }
     let resolved = resolve(compose_path);
@@ -89,7 +89,7 @@ pub fn resolve_project_name(
     if name.is_empty() {
         bail!(
             "cannot derive a project name from directory {} — pass -p",
-            py_repr_str(&directory)
+            repr_str(&directory)
         );
     }
     Ok(name)
@@ -102,8 +102,8 @@ pub fn resolve_project_name(
 pub fn resolve_cid_base(env: Option<&str>, vsock: &Node) -> Result<i64> {
     let configured = vsock.as_map().and_then(|vsock| vsock.get("cid_base"));
     let (base, shown) = match (env.filter(|value| !value.is_empty()), configured) {
-        (Some(value), _) => (parse_int(value), py_repr_str(value)),
-        (None, Some(node)) => (node_int(node), node.py_repr()),
+        (Some(value), _) => (parse_int(value), repr_str(value)),
+        (None, Some(node)) => (node_int(node), node.repr()),
         (None, None) => (Some(VSOCK_CID_BASE), String::new()),
     };
     match base {
@@ -112,7 +112,7 @@ pub fn resolve_cid_base(env: Option<&str>, vsock: &Node) -> Result<i64> {
     }
 }
 
-/// An integer as Python's `int()` reads a string: surrounding whitespace, a sign, `_` between digits.
+/// An integer written as a string: surrounding whitespace, a sign, `_` between digits.
 fn parse_int(text: &str) -> Option<i64> {
     let text = text.trim();
     let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
@@ -133,7 +133,7 @@ fn node_int(node: &Node) -> Option<i64> {
             kind: Kind::Int(value),
             ..
         }) => Some(*value),
-        // REASON: int() truncates a float toward zero.
+        // REASON: a fractional value drops its fraction, toward zero.
         #[allow(clippy::cast_possible_truncation)]
         Node::Scalar(Scalar {
             kind: Kind::Float(value),

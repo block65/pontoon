@@ -4,7 +4,7 @@ use anyhow::{Result, bail};
 
 use crate::compose::{Link, attachments};
 use crate::paths::{RESERVED_NAMES, valid_name};
-use crate::yaml::{Kind, Map, Node, Scalar, py_repr_str};
+use crate::yaml::{Kind, Map, Node, Scalar, repr_str};
 
 const BOOT_FROM_LAYERS: &str = "each VM boots the initrd `pontoon build` makes from its layers";
 
@@ -26,13 +26,13 @@ pub fn reject_removed(defaults: &Map, services: &Map) -> Result<()> {
         if svc.contains("kernel") {
             bail!(
                 "{}: kernel is no longer supported: every VM boots defaults.kernel",
-                vm.py_str()
+                vm.to_text()
             );
         }
         if svc.contains("initrd") {
             bail!(
                 "{}: initrd is no longer supported: {BOOT_FROM_LAYERS}",
-                vm.py_str()
+                vm.to_text()
             );
         }
     }
@@ -49,8 +49,8 @@ pub fn shapes(networks: &mut Map, services: &mut Map) -> Result<()> {
         if !(net_cfg.is_null() || net_cfg.as_map().is_some()) {
             bail!(
                 "networks.{} must be a mapping, got {}",
-                net.py_str(),
-                net_cfg.py_repr()
+                net.to_text(),
+                net_cfg.repr()
             );
         }
     }
@@ -61,8 +61,8 @@ pub fn shapes(networks: &mut Map, services: &mut Map) -> Result<()> {
         let Some(svc) = svc.as_map_mut() else {
             bail!(
                 "{}: a service must be a mapping, got {}",
-                vm.py_str(),
-                svc.py_repr()
+                vm.to_text(),
+                svc.repr()
             );
         };
         match svc.get("networks") {
@@ -73,17 +73,17 @@ pub fn shapes(networks: &mut Map, services: &mut Map) -> Result<()> {
                     if !(attachment.is_null() || attachment.as_map().is_some()) {
                         bail!(
                             "{}: networks.{} must be a mapping, got {}",
-                            vm.py_str(),
-                            net.py_str(),
-                            attachment.py_repr()
+                            vm.to_text(),
+                            net.to_text(),
+                            attachment.repr()
                         );
                     }
                 }
             }
             Some(other) => bail!(
                 "{}: networks must be a mapping, got {}",
-                vm.py_str(),
-                other.py_repr()
+                vm.to_text(),
+                other.repr()
             ),
         }
     }
@@ -104,17 +104,14 @@ pub fn layers(services: &Map) -> Result<()> {
             Some(Node::Seq(layers)) if !layers.is_empty() => layers,
             Some(other) => bail!(
                 "{vm}: layers must be a non-empty list of layer names, got {}",
-                other.py_repr()
+                other.repr()
             ),
         };
         for layer in layers {
             match layer.as_str() {
                 Some(name)
                     if !name.is_empty() && !name.contains('/') && name != "." && name != ".." => {}
-                _ => bail!(
-                    "{vm}: layer {} is not a layer directory name",
-                    layer.py_repr()
-                ),
+                _ => bail!("{vm}: layer {} is not a layer directory name", layer.repr()),
             }
         }
     }
@@ -143,7 +140,7 @@ pub fn names(networks: &Map, services: &Map) -> Result<()> {
         if vm.as_str().is_some_and(|vm| RESERVED_NAMES.contains(&vm)) {
             problems.push(format!(
                 "service name {} is reserved for pontoon's runtime files — rename the service",
-                vm.py_repr()
+                vm.repr()
             ));
         }
     }
@@ -155,7 +152,7 @@ pub fn names(networks: &Map, services: &Map) -> Result<()> {
             if !name.as_str().is_some_and(valid_name) {
                 problems.push(format!(
                     "invalid {kind} name {}: must be lowercase letters, digits, '-' or '_', starting with a letter or digit",
-                    name.py_repr()
+                    name.repr()
                 ));
             }
         }
@@ -214,10 +211,10 @@ pub fn links(networks: &Map, services: &Map) -> Result<Vec<Link>> {
                 connector: connector.to_owned(),
             });
         } else {
-            let listed: Vec<String> = users.iter().map(|vm| py_repr_str(vm)).collect();
+            let listed: Vec<String> = users.iter().map(|vm| repr_str(vm)).collect();
             bail!(
                 "link network {} must connect exactly 2 services, got {}: [{}]",
-                py_repr_str(net),
+                repr_str(net),
                 users.len(),
                 listed.join(", ")
             );
@@ -255,7 +252,7 @@ pub fn reject_masquerade(services: &Map) -> Result<()> {
 /// A capture that is not true, false or `{snaplen}`, or a snaplen that is not a positive integer.
 pub fn captures(services: &mut Map) -> Result<()> {
     for (vm, svc) in services.iter_mut() {
-        let vm = vm.py_str();
+        let vm = vm.to_text();
         let Some(nets) = svc
             .as_map_mut()
             .and_then(|svc| svc.get_mut("networks"))
@@ -270,7 +267,7 @@ pub fn captures(services: &mut Map) -> Result<()> {
             let Some(capture) = cfg.get("capture") else {
                 continue;
             };
-            let place = format!("{vm}: networks.{}.capture", net.py_str());
+            let place = format!("{vm}: networks.{}.capture", net.to_text());
             if capture.is_null() || capture.as_bool() == Some(false) {
                 cfg.remove("capture");
                 continue;
@@ -290,7 +287,7 @@ pub fn captures(services: &mut Map) -> Result<()> {
                 })) if *bytes >= 1 => Node::int(*bytes),
                 Some(other) => bail!(
                     "{place}.snaplen must be a positive number of bytes, got {}",
-                    other.py_repr()
+                    other.repr()
                 ),
             };
             let mut normalized = Map::new();
@@ -320,7 +317,7 @@ pub fn addresses(services: &Map) -> Result<()> {
             {
                 bail!(
                     "{vm}: networks.{net}.ipv4_address {} is already {owner}'s",
-                    addr.py_str()
+                    addr.to_text()
                 );
             }
             seen.push((net, addr, vm));
@@ -336,7 +333,7 @@ pub fn addresses(services: &Map) -> Result<()> {
 pub fn vsock(services: &Map) -> Result<()> {
     for (vm, svc) in services_of(services) {
         if let Some(vsock) = svc.get("vsock").filter(|vsock| vsock.as_bool().is_none()) {
-            bail!("{vm}: vsock must be true or false, got {}", vsock.py_repr());
+            bail!("{vm}: vsock must be true or false, got {}", vsock.repr());
         }
     }
     Ok(())
@@ -363,7 +360,7 @@ pub fn parse_memory(size: &str) -> Option<u64> {
 /// A memory size that does not parse, or a kernel argument that is not a scalar.
 pub fn scalars(services: &mut Map) -> Result<()> {
     for (vm, svc) in services.iter_mut() {
-        let vm = vm.py_str();
+        let vm = vm.to_text();
         let Some(svc) = svc.as_map_mut() else {
             continue;
         };
@@ -372,7 +369,7 @@ pub fn scalars(services: &mut Map) -> Result<()> {
                 Some(text) if parse_memory(text).is_some() => *memory = Node::string(text),
                 _ => bail!(
                     "{vm}: memory {} is not a size like 256m or 1g",
-                    memory.py_repr()
+                    memory.repr()
                 ),
             }
         }
@@ -392,18 +389,15 @@ pub fn scalars(services: &mut Map) -> Result<()> {
                         other => {
                             bail!(
                                 "{vm}: kernel_args.{} must be a string, number or boolean, got {}",
-                                key.py_str(),
-                                other.py_repr()
+                                key.to_text(),
+                                other.repr()
                             );
                         }
                     }
                 }
             }
             Some(args) if args.is_null() => {}
-            Some(other) => bail!(
-                "{vm}: kernel_args must be a mapping, got {}",
-                other.py_repr()
-            ),
+            Some(other) => bail!("{vm}: kernel_args must be a mapping, got {}", other.repr()),
         }
     }
     Ok(())

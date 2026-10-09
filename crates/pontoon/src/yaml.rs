@@ -4,8 +4,8 @@
 //! and every scalar keeps its source text: a field pontoon reads as a string
 //! (`alpine: 3.20`, an environment value) takes what was written, not the
 //! number it would resolve to. Mapping order is the file's order: service
-//! order numbers MACs, TAPs and vsock CIDs. Merge keys (`<<`) apply as `PyYAML`
-//! and compose apply them.
+//! order numbers MACs, TAPs and vsock CIDs. A merge key (`<<`) brings in the
+//! entries of the mappings it names; the mapping's own entries override them.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -167,7 +167,7 @@ impl Node {
         }
     }
 
-    /// Python truthiness: null, false, zero and empty are false.
+    /// Whether the node counts as set: null, false, zero and empty are not.
     #[must_use]
     pub fn truthy(&self) -> bool {
         match self {
@@ -190,7 +190,7 @@ impl Node {
             (Node::Scalar(left), Node::Scalar(right)) => match (left.kind, right.kind) {
                 (Kind::Str, Kind::Str) => left.text == right.text,
                 (Kind::Str, _) | (_, Kind::Str) => false,
-                // REASON: keys are equal only when the same value, as Python compares them.
+                // REASON: two float keys are the same key only when exactly equal.
                 #[allow(clippy::float_cmp)]
                 (Kind::Float(left), Kind::Float(right)) => left == right,
                 (left, right) => left == right,
@@ -199,18 +199,19 @@ impl Node {
         }
     }
 
-    /// The node as Python's `str()` shows it: a string as is, anything else as its `repr()`.
+    /// The node as text: a string as is, anything else as [`Node::repr`] shows it.
     #[must_use]
-    pub fn py_str(&self) -> String {
+    pub fn to_text(&self) -> String {
         match self.as_str() {
             Some(text) => text.to_owned(),
-            None => self.py_repr(),
+            None => self.repr(),
         }
     }
 
-    /// The node as Python's `repr()` shows the value `PyYAML` would load, for messages.
+    /// The node as messages quote it: strings quoted, `None`, `True` and `False` for null and
+    /// booleans, `[...]` and `{...}` for collections.
     #[must_use]
-    pub fn py_repr(&self) -> String {
+    pub fn repr(&self) -> String {
         let mut out = String::new();
         self.write_repr(&mut out);
         out
@@ -225,8 +226,8 @@ impl Node {
                 Kind::Int(value) => {
                     let _ = write!(out, "{value}");
                 }
-                Kind::Float(value) => out.push_str(&py_float(value)),
-                Kind::Str => out.push_str(&py_repr_str(&scalar.text)),
+                Kind::Float(value) => out.push_str(&repr_float(value)),
+                Kind::Str => out.push_str(&repr_str(&scalar.text)),
             },
             Node::Seq(items) => {
                 out.push('[');
@@ -253,7 +254,7 @@ impl Node {
         }
     }
 
-    /// The node as JSON, keys as Python's `json` module writes them.
+    /// The node as JSON, mapping keys as [`Map::to_json`] writes them.
     #[must_use]
     pub fn to_json(&self) -> serde_json::Value {
         use serde_json::Value;
@@ -278,10 +279,10 @@ impl Node {
                 Kind::Null => "null".to_owned(),
                 Kind::Bool(value) => value.to_string(),
                 Kind::Int(value) => value.to_string(),
-                Kind::Float(value) => py_float(value),
+                Kind::Float(value) => repr_float(value),
                 Kind::Str => scalar.text.clone(),
             },
-            other => other.py_repr(),
+            other => other.repr(),
         }
     }
 }
@@ -375,7 +376,8 @@ impl Map {
         self.insert(Node::string(key), value);
     }
 
-    /// The mapping as a JSON object, keys as Python's `json` module writes them.
+    /// The mapping as a JSON object. A non-string key becomes its text: `null`, `true`,
+    /// `false`, the number as written by [`Node::repr`], a collection quoted whole.
     #[must_use]
     pub fn to_json(&self) -> serde_json::Value {
         serde_json::Value::Object(
@@ -402,9 +404,10 @@ impl FromIterator<(Node, Node)> for Map {
     }
 }
 
-/// Python's `repr()` of a string.
+/// A string quoted for a message: in single quotes, or double quotes when it holds a single
+/// quote and no double one, with backslashes, the quote and control characters escaped.
 #[must_use]
-pub fn py_repr_str(text: &str) -> String {
+pub fn repr_str(text: &str) -> String {
     let quote = if text.contains('\'') && !text.contains('"') {
         '"'
     } else {
@@ -432,8 +435,8 @@ pub fn py_repr_str(text: &str) -> String {
     out
 }
 
-/// Python's `repr()` of a float.
-fn py_float(value: f64) -> String {
+/// A float for a message: whole values keep a `.0`, and `nan`, `inf` and `-inf` are spelled out.
+fn repr_float(value: f64) -> String {
     if value.is_nan() {
         "nan".to_owned()
     } else if value.is_infinite() {
@@ -532,11 +535,11 @@ fn tagged_kind(tag: &Tag, text: &str) -> Result<Kind> {
         "null" => Kind::Null,
         "bool" => match resolve_plain(text) {
             Kind::Bool(value) => Kind::Bool(value),
-            _ => bail!("{} is not a !!bool", py_repr_str(text)),
+            _ => bail!("{} is not a !!bool", repr_str(text)),
         },
         "int" => match resolve_int(text) {
             Some(Kind::Int(value)) => Kind::Int(value),
-            _ => bail!("{} is not an !!int", py_repr_str(text)),
+            _ => bail!("{} is not an !!int", repr_str(text)),
         },
         "float" => match resolve_plain(text) {
             Kind::Float(value) => Kind::Float(value),
@@ -545,7 +548,7 @@ fn tagged_kind(tag: &Tag, text: &str) -> Result<Kind> {
                 #[allow(clippy::cast_precision_loss)]
                 Kind::Float(value as f64)
             }
-            _ => bail!("{} is not a !!float", py_repr_str(text)),
+            _ => bail!("{} is not a !!float", repr_str(text)),
         },
         other => bail!("unsupported tag !!{other} on a scalar"),
     };
@@ -664,14 +667,14 @@ impl<'input> Loader<'input> {
                     "{}:{}: duplicate key {}",
                     span.start.line(),
                     span.start.col() + 1,
-                    key.py_repr()
+                    key.repr()
                 );
             }
             own.push((key, value));
         }
-        // As PyYAML: merged entries first, each source overriding the ones
-        // before it (merge_sources orders them so the earliest written wins),
-        // then the mapping's own.
+        // Merged entries first, each source overriding the ones before it
+        // (merge_sources orders them so the earliest written wins), then the
+        // mapping's own.
         let mut map = Map::new();
         for source in merges {
             for (key, value) in source.entries {
@@ -798,11 +801,11 @@ mod tests {
     }
 
     #[test]
-    fn py_repr_matches_python() {
-        assert_eq!(py_repr_str("it's"), "\"it's\"");
-        assert_eq!(py_repr_str("web\n"), "'web\\n'");
+    fn repr_quotes_strings_and_spells_out_constants() {
+        assert_eq!(repr_str("it's"), "\"it's\"");
+        assert_eq!(repr_str("web\n"), "'web\\n'");
         assert_eq!(
-            load("{a: [1, 2.0, null, true, x]}").py_repr(),
+            load("{a: [1, 2.0, null, true, x]}").repr(),
             "{'a': [1, 2.0, None, True, 'x']}"
         );
     }

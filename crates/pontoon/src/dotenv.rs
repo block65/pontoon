@@ -3,7 +3,7 @@
 use anyhow::{Result, anyhow, bail};
 
 use crate::interpolate::{Lookup, interpolate};
-use crate::yaml::py_repr_str;
+use crate::yaml::repr_str;
 
 /// Variables in the order a dotenv file first sets them.
 pub type Vars = Vec<(String, String)>;
@@ -52,7 +52,7 @@ pub fn parse_dotenv(text: &str, lookup: Lookup<'_>, source: &str) -> Result<Vars
         if key.is_empty() || key.chars().any(char::is_whitespace) {
             bail!(
                 "{source}:{lineno}: expected KEY=VALUE, got {}",
-                py_repr_str(lines[lineno - 1])
+                repr_str(lines[lineno - 1])
             );
         }
         let Some(rest) = rest else {
@@ -88,7 +88,7 @@ pub fn parse_dotenv(text: &str, lookup: Lookup<'_>, source: &str) -> Result<Vars
                 if !trailing.is_empty() && !trailing.starts_with('#') {
                     bail!(
                         "{source}:{lineno}: unexpected {} after closing quote",
-                        py_repr_str(trailing)
+                        repr_str(trailing)
                     );
                 }
                 let raw = &body[..end];
@@ -113,7 +113,7 @@ pub fn parse_dotenv(text: &str, lookup: Lookup<'_>, source: &str) -> Result<Vars
     Ok(values)
 }
 
-/// Lines as Python's `str.splitlines` splits them.
+/// `text` split into lines at `\n`, `\r\n`, `\r` and the other Unicode line breaks, which are dropped.
 fn split_lines(text: &str) -> Vec<&str> {
     let mut lines = Vec::new();
     let mut start = 0;

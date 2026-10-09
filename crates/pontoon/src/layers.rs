@@ -6,7 +6,7 @@ use anyhow::{Context, Result, anyhow, bail};
 
 use crate::assets::{self, Asset, STDLIB_LAYERS};
 use crate::validate::parse_memory;
-use crate::yaml::{self, Map, Node, py_repr_str};
+use crate::yaml::{self, Map, Node, repr_str};
 
 /// The keys a layer.yml may hold.
 pub const LAYER_KEYS: [&str; 6] = [
@@ -59,7 +59,7 @@ impl LayerSource {
         }
         bail!(
             "layer {}: no directory {} and no stdlib layer of that name",
-            py_repr_str(name),
+            repr_str(name),
             local.display()
         )
     }
@@ -111,7 +111,7 @@ impl Layer {
         let root = match yaml::parse(text)? {
             None => return Ok(Self::default()),
             Some(Node::Map(root)) => root,
-            Some(other) => bail!("a layer must be a mapping, got {}", other.py_repr()),
+            Some(other) => bail!("a layer must be a mapping, got {}", other.repr()),
         };
         if let Some(unknown) = root
             .keys()
@@ -119,20 +119,20 @@ impl Layer {
         {
             bail!(
                 "unknown key {}; a layer takes {}",
-                unknown.py_repr(),
+                unknown.repr(),
                 LAYER_KEYS.join(", ")
             );
         }
         let configs = strings(&root, "configs")?;
         for conf in &configs {
-            check_relative(conf).with_context(|| format!("configs: {}", py_repr_str(conf)))?;
+            check_relative(conf).with_context(|| format!("configs: {}", repr_str(conf)))?;
         }
         let runtime_memory = match root.get("runtime_memory") {
             None => None,
-            Some(size) => Some(parse_memory(&size.py_str()).ok_or_else(|| {
+            Some(size) => Some(parse_memory(&size.to_text()).ok_or_else(|| {
                 anyhow!(
                     "runtime_memory must be a size like 50m, got {}",
-                    size.py_repr()
+                    size.repr()
                 )
             })?),
         };
@@ -158,10 +158,10 @@ fn strings(root: &Map, key: &str) -> Result<Vec<String>> {
                 item.scalar_text()
                     .filter(|_| !item.is_null())
                     .map(str::to_owned)
-                    .ok_or_else(|| anyhow!("{key}: {} is not a string", item.py_repr()))
+                    .ok_or_else(|| anyhow!("{key}: {} is not a string", item.repr()))
             })
             .collect(),
-        Some(other) => bail!("{key} must be a list, got {}", other.py_repr()),
+        Some(other) => bail!("{key} must be a list, got {}", other.repr()),
     }
 }
 
@@ -173,7 +173,7 @@ fn text_value(root: &Map, key: &str) -> Result<Option<String>> {
         Some(node) => match node.as_str() {
             Some("") => Ok(None),
             Some(text) => Ok(Some(text.to_owned())),
-            None => bail!("{key} must be a string, got {}", node.py_repr()),
+            None => bail!("{key} must be a string, got {}", node.repr()),
         },
     }
 }
@@ -201,7 +201,7 @@ pub fn started_layers(svc: &Map) -> Vec<String> {
         .filter_map(|key| kernel_args?.get(key))
         .flat_map(|value| {
             value
-                .py_str()
+                .to_text()
                 .split(',')
                 .map(|name| name.trim().to_owned())
                 .collect::<Vec<_>>()
@@ -213,7 +213,7 @@ pub fn started_layers(svc: &Map) -> Vec<String> {
     };
     layers
         .iter()
-        .map(Node::py_str)
+        .map(Node::to_text)
         .filter(|layer| named.contains(layer))
         .collect()
 }

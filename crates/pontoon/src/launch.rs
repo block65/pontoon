@@ -26,7 +26,7 @@ use crate::readiness::{BOOT_TIMEOUT, HEALTH_TIMEOUT, wait_healthy, wait_ready};
 use crate::runtime::{CONSOLE_LOG, QEMU_LOG};
 use crate::spawn::{RunAs, await_pidfile, spawn};
 use crate::vmstate::{VmState, qemu_processes};
-use crate::yaml::{Node, py_repr_str};
+use crate::yaml::{Node, repr_str};
 
 /// Earlier logs a launch keeps, as `<log>.1`, for a post-mortem of the run before.
 const ROTATED_SUFFIX: &str = ".1";
@@ -255,7 +255,7 @@ pub fn check_links(project: &Project, launching: &[String], verb: &str) -> Resul
             &link.listener
         };
         let both = format!("{} {}", link.listener, link.connector);
-        let net = py_repr_str(&link.network);
+        let net = repr_str(&link.network);
         if matches!(project.vm_state(other)?, VmState::Running(_)) {
             bail!(
                 "link network {net} would be split — {other} running, {one} starting — \
@@ -492,7 +492,7 @@ fn launch_vm(
     run_as: &RunAs,
 ) -> Result<i32> {
     if let VmState::Running(pid) = project.vm_state(vm)? {
-        bail!("VM {} is already running (pid={pid})", py_repr_str(vm));
+        bail!("VM {} is already running (pid={pid})", repr_str(vm));
     }
     let dir = project.vm_dir(vm)?;
     let state = project.vm_state_dir(vm)?;

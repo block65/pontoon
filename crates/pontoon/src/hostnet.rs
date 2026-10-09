@@ -14,7 +14,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use crate::compose::attachments;
 use crate::netlink::{self, Netlink, Request};
 use crate::project::Project;
-use crate::yaml::{Node, py_repr_str};
+use crate::yaml::{Node, repr_str};
 
 /// Where the kernel lists the host's interfaces.
 pub const SYS_CLASS_NET: &str = "/sys/class/net";
@@ -179,7 +179,7 @@ fn bridges(project: &Project) -> Vec<Bridge> {
                 network: network.to_owned(),
                 name: project.bridge(network),
                 internal: field("internal").is_some(),
-                subnet: field("subnet").map(Node::py_str),
+                subnet: field("subnet").map(Node::to_text),
             }
         })
         .collect()
@@ -228,7 +228,7 @@ fn foreign(project: &Project, sys: &Path) -> Option<anyhow::Error> {
         if iface.alias.is_empty() {
             format!("  {}: no pontoon alias", iface.name)
         } else {
-            format!("  {}: alias {}", iface.name, py_repr_str(&iface.alias))
+            format!("  {}: alias {}", iface.name, repr_str(&iface.alias))
         }
     }));
     lines.push("  use a different project name (-p) or remove them".to_owned());
@@ -377,7 +377,7 @@ pub fn plan_up(
 
 /// The host's address on a new, non-internal bridge, refusing a subnet routed elsewhere on the host.
 fn host_address(bridge: &Bridge, subnet: &str, addresses: &[(String, Cidr)]) -> Result<Cidr> {
-    let network = py_repr_str(&bridge.network);
+    let network = repr_str(&bridge.network);
     let cidr = Cidr::parse(subnet).ok_or_else(|| {
         anyhow!("network {network} subnet {subnet} is not an IPv4 ADDRESS/PREFIX")
     })?;

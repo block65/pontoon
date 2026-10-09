@@ -69,7 +69,7 @@ pub fn wait_ready(
                 }
                 bail!(
                     "VM {} QEMU process exited unexpectedly — check {}",
-                    crate::yaml::py_repr_str(vm),
+                    crate::yaml::repr_str(vm),
                     qemu_log.display()
                 );
             }
@@ -139,7 +139,7 @@ impl Healthcheck {
     pub fn of(svc: &Map) -> Option<Self> {
         let hc = svc.get("healthcheck")?.as_map()?;
         let seconds = |key: &str| {
-            let value = hc.get(key).map(Node::py_str).unwrap_or_default();
+            let value = hc.get(key).map(Node::to_text).unwrap_or_default();
             Duration::from_secs_f64(value.parse::<f64>().unwrap_or(0.0).max(0.0))
         };
         Some(Self {
@@ -148,7 +148,7 @@ impl Healthcheck {
             timeout: seconds("timeout"),
             retries: hc
                 .get("retries")
-                .and_then(|retries| retries.py_str().parse().ok())
+                .and_then(|retries| retries.to_text().parse().ok())
                 .unwrap_or(3),
             start_period: seconds("start_period"),
         })

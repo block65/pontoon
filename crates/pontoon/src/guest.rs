@@ -12,7 +12,7 @@ use anyhow::{Context as _, Result, bail};
 use crate::agent_client::{AgentConnection, AgentExit, OutputSink};
 use crate::agent_proto::ExecRequest;
 use crate::project::Project;
-use crate::yaml::py_repr_str;
+use crate::yaml::repr_str;
 
 /// Seconds a command may run when the caller gives no timeout.
 pub const EXEC_TIMEOUT_S: u32 = 30;
@@ -76,7 +76,7 @@ impl Guest {
     /// `vm` is not one of the project's services, or the project has no runtime directory.
     pub fn of(project: &Project, vm: &str) -> Result<Self> {
         if project.compose.service_index(vm).is_none() {
-            bail!("unknown VM {}", py_repr_str(vm));
+            bail!("unknown VM {}", repr_str(vm));
         }
         Ok(Self {
             name: vm.to_owned(),

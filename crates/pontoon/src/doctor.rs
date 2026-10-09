@@ -220,7 +220,7 @@ impl<W: Write> Report<'_, W> {
 
     fn build(&mut self, compose: &Compose) -> Result<()> {
         self.heading("doctor: build")?;
-        let kernel = compose.defaults.get("kernel").map(Node::py_str);
+        let kernel = compose.defaults.get("kernel").map(Node::to_text);
         self.check(
             "kernel built",
             kernel.is_some_and(|kernel| !kernel.is_empty() && Path::new(&kernel).exists()),
@@ -249,7 +249,7 @@ impl<W: Write> Report<'_, W> {
         for (vm, svc) in compose.services() {
             let memory = svc
                 .get("memory")
-                .map_or_else(|| "256m".to_owned(), Node::py_str);
+                .map_or_else(|| "256m".to_owned(), Node::to_text);
             let Some(mem_mb) = parse_memory(&memory) else {
                 bail!("{vm}: memory {memory:?} is not a size");
             };

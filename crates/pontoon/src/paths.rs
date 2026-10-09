@@ -127,7 +127,7 @@ pub fn runtime_root_as(
         None | Some("") => "unset".to_owned(),
         Some(xdg) => format!(
             "{} (not a directory owned by this user)",
-            crate::yaml::py_repr_str(xdg)
+            crate::yaml::repr_str(xdg)
         ),
     };
     bail!(
@@ -201,8 +201,8 @@ fn home_dir(uid: u32) -> Option<PathBuf> {
     }
 }
 
-/// `path` made absolute with symlinks resolved, as Python's non-strict `Path.resolve()`:
-/// components that do not exist are kept as written, `..` taken lexically past them.
+/// `path` made absolute with symlinks resolved. Components that do not exist are
+/// kept as written, and `..` past them is taken lexically.
 #[must_use]
 pub fn resolve(path: &Path) -> PathBuf {
     let absolute = if path.is_absolute() {

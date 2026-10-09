@@ -56,14 +56,15 @@ fn minutes_seconds(text: &str) -> Option<f64> {
     Some(number(minutes)? * 60.0 + number(seconds)?)
 }
 
-/// A whole number, as Python's `int()` takes one.
+/// A whole number: an integer, a float truncated toward zero, a boolean as 0 or 1, or a
+/// string of digits with surrounding whitespace.
 fn parse_count(value: &Node) -> Option<i64> {
     let Node::Scalar(scalar) = value else {
         return None;
     };
     match scalar.kind {
         Kind::Int(count) => Some(count),
-        // REASON: int() truncates a float toward zero.
+        // REASON: a fractional count drops its fraction, toward zero.
         #[allow(clippy::cast_possible_truncation)]
         Kind::Float(count) if count.is_finite() => Some(count.trunc() as i64),
         Kind::Bool(flag) => Some(i64::from(flag)),
@@ -81,7 +82,7 @@ fn test_command(vm: &str, test: &Node) -> Result<Option<String>> {
         anyhow::anyhow!(
             "{vm}: healthcheck test must be a shell command, [\"CMD\", program, args...], \
              [\"CMD-SHELL\", command] or [\"NONE\"], got {}",
-            test.py_repr()
+            test.repr()
         )
     };
     match test {
@@ -116,7 +117,7 @@ fn set_duration(vm: &str, hc: &mut Map, key: &str, default: &str) -> Result<()> 
     let Some(seconds) = parse_duration(&value) else {
         bail!(
             "{vm}: healthcheck {key} {} is not a duration like 30s, 2m or 1m30s",
-            value.py_repr()
+            value.repr()
         );
     };
     hc.set(key, Node::number(seconds));
@@ -129,7 +130,7 @@ fn set_duration(vm: &str, hc: &mut Map, key: &str, default: &str) -> Result<()> 
 /// A healthcheck without `test`, or a duration or retry count that does not parse.
 pub fn normalize_healthchecks(services: &mut Map) -> Result<()> {
     for (vm, svc) in services.iter_mut() {
-        let vm = vm.py_str();
+        let vm = vm.to_text();
         let Some(svc) = svc.as_map_mut() else {
             continue;
         };
@@ -140,7 +141,7 @@ pub fn normalize_healthchecks(services: &mut Map) -> Result<()> {
             continue;
         }
         let Some(hc) = hc.as_map_mut() else {
-            bail!("{vm}: healthcheck must be a mapping, got {}", hc.py_repr());
+            bail!("{vm}: healthcheck must be a mapping, got {}", hc.repr());
         };
         let Some(test) = hc.get("test") else {
             bail!("{vm}: healthcheck requires 'test'");
@@ -159,7 +160,7 @@ pub fn normalize_healthchecks(services: &mut Map) -> Result<()> {
             Some(retries) => parse_count(retries).ok_or_else(|| {
                 anyhow::anyhow!(
                     "{vm}: healthcheck retries must be a whole number, got {}",
-                    retries.py_repr()
+                    retries.repr()
                 )
             })?,
         };

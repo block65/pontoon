@@ -78,7 +78,7 @@ fn env_files(spec: Option<&Node>, place: &str) -> Result<Vec<(String, bool)>> {
             }
             bail!(
                 "{place}: each entry must be a path or {{path, required}}, got {}",
-                item.py_repr()
+                item.repr()
             )
         })
         .collect()
@@ -90,7 +90,7 @@ fn scalar_value(value: &Node, place: &str) -> Result<String> {
         Node::Scalar(scalar) if scalar.kind != Kind::Null => Ok(scalar.text.clone()),
         _ => bail!(
             "{place}: value must be a string, number or boolean, got {}",
-            value.py_repr()
+            value.repr()
         ),
     }
 }
@@ -134,7 +134,7 @@ pub fn service_environment(svc: &Map, base: &Path, vars: &ProjectVars, vm: &str)
         None => {}
         Some(Node::Map(map)) => {
             for (key, value) in map.iter() {
-                let key = key.py_str();
+                let key = key.to_text();
                 let value = if value.is_null() {
                     None
                 } else {
@@ -148,7 +148,7 @@ pub fn service_environment(svc: &Map, base: &Path, vars: &ProjectVars, vm: &str)
                 let Some(item) = item.as_str() else {
                     bail!(
                         "{vm}.environment: list entries must be KEY=VALUE, got {}",
-                        item.py_repr()
+                        item.repr()
                     );
                 };
                 pairs.push(match item.split_once('=') {

@@ -130,7 +130,7 @@ impl Compose {
     fn normalize_defaults(&mut self) -> Result<()> {
         if let Some(kernel) = self.defaults.get_mut("kernel") {
             let Some(rel) = kernel.as_str() else {
-                bail!("defaults.kernel must be a path, got {}", kernel.py_repr());
+                bail!("defaults.kernel must be a path, got {}", kernel.repr());
             };
             *kernel = Node::string(resolve(&self.base.join(rel)).to_string_lossy());
         }
@@ -139,7 +139,7 @@ impl Compose {
                 Some(text) => *alpine = Node::string(text),
                 None => bail!(
                     "defaults.alpine must be an Alpine release, got {}",
-                    alpine.py_repr()
+                    alpine.repr()
                 ),
             }
         }
@@ -149,7 +149,7 @@ impl Compose {
     /// Replace each service's `environment` and `env_file` with the one environment its VM gets.
     fn resolve_environments(&mut self, vars: &ProjectVars) -> Result<()> {
         for (vm, svc) in self.services.iter_mut() {
-            let vm = vm.py_str();
+            let vm = vm.to_text();
             let svc = svc
                 .as_map_mut()
                 .ok_or_else(|| anyhow!("{vm}: a service must be a mapping"))?;
@@ -237,6 +237,6 @@ fn section(root: &mut Map, key: &str) -> Result<Map> {
         None => Ok(Map::new()),
         Some(Node::Map(map)) => Ok(map),
         Some(node) if node.is_null() => Ok(Map::new()),
-        Some(node) => bail!("{key} must be a mapping, got {}", node.py_repr()),
+        Some(node) => bail!("{key} must be a mapping, got {}", node.repr()),
     }
 }

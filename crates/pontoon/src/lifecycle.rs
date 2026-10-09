@@ -138,7 +138,7 @@ pub fn kill(
 ) -> Result<()> {
     let targets = project.resolve_vm_names(vms)?;
     let Some((number, name)) = signal_number(signal) else {
-        bail!("unknown signal {}", crate::yaml::py_repr_str(signal));
+        bail!("unknown signal {}", crate::yaml::repr_str(signal));
     };
     for (vm, pid) in project.running_vms(&targets)? {
         writeln!(status, "kill: {vm} (pid={pid}) {name}")?;

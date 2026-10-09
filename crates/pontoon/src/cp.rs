@@ -23,7 +23,7 @@ use crate::project::Project;
 use crate::shell::quote;
 use crate::term::printable_bytes;
 use crate::vmstate::VmState;
-use crate::yaml::py_repr_str;
+use crate::yaml::repr_str;
 use crate::{random, share};
 
 const USAGE: &str = "\
@@ -70,7 +70,7 @@ pub fn endpoint<'a>(project: &Project, arg: &'a OsStr) -> Result<(Option<&'a str
     }
     match std::str::from_utf8(vm) {
         Ok(vm) if project.compose.service_index(vm).is_some() => Ok((Some(vm), path)),
-        _ => bail!("unknown VM {}", py_repr_str(&String::from_utf8_lossy(vm))),
+        _ => bail!("unknown VM {}", repr_str(&String::from_utf8_lossy(vm))),
     }
 }
 

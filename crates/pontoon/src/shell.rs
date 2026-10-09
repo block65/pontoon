@@ -1,4 +1,4 @@
-//! POSIX shell quoting for command lines run in the guest, as Python's `shlex`.
+//! POSIX shell quoting for command lines run in the guest.
 
 use std::borrow::Cow;
 

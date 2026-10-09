@@ -28,7 +28,7 @@ use crate::paths::{owner_uid, sudo_ids};
 use crate::project::Project;
 use crate::term::{printable, printable_bytes};
 use crate::vmstate::VmState;
-use crate::yaml::py_repr_str;
+use crate::yaml::repr_str;
 use crate::{launch, lifecycle, ps};
 
 /// Every tool, in the order `tools/list` gives them.
@@ -301,7 +301,7 @@ fn resolve<'p>(project: &'p Project, name_or_ip: &str) -> Result<&'p str> {
     project
         .compose
         .find_vm(name_or_ip)
-        .ok_or_else(|| anyhow!("unknown VM or IP {}", py_repr_str(name_or_ip)))
+        .ok_or_else(|| anyhow!("unknown VM or IP {}", repr_str(name_or_ip)))
 }
 
 fn find_vm<'p>(project: &'p Project, args: &Args) -> Result<&'p str> {

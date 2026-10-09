@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use anyhow::{Result, bail};
 
-use crate::yaml::{Kind, Map, Node, py_repr_str};
+use crate::yaml::{Kind, Map, Node, repr_str};
 
 /// Where interpolation reads variables from.
 pub type Lookup<'a> = &'a dyn Fn(&str) -> Option<String>;
@@ -103,7 +103,7 @@ impl Expander<'_> {
                     let Some((name, end)) = self.name_at(i + 1) else {
                         bail!(
                             "invalid interpolation format in {}: escape a literal $ as $$",
-                            py_repr_str(self.text)
+                            repr_str(self.text)
                         );
                     };
                     out.push_str(&self.get(&name, unset.as_deref_mut()));
@@ -112,7 +112,7 @@ impl Expander<'_> {
             }
         }
         if braced {
-            bail!("unterminated ${{ in {}", py_repr_str(self.text));
+            bail!("unterminated ${{ in {}", repr_str(self.text));
         }
         Ok((out, i))
     }
@@ -125,7 +125,7 @@ impl Expander<'_> {
         let Some((name, i)) = self.name_at(i) else {
             bail!(
                 "invalid interpolation format in {}: bad variable name after ${{",
-                py_repr_str(self.text)
+                repr_str(self.text)
             );
         };
         if self.chars.get(i) == Some(&'}') {
@@ -139,8 +139,8 @@ impl Expander<'_> {
             let unexpected: String = self.chars.get(i).map(char::to_string).unwrap_or_default();
             bail!(
                 "invalid interpolation format in {}: unexpected {} in ${{{name}",
-                py_repr_str(self.text),
-                py_repr_str(&unexpected)
+                repr_str(self.text),
+                repr_str(&unexpected)
             );
         };
         // The operand is expanded whichever branch is taken, so a malformed one is
@@ -206,7 +206,7 @@ pub fn interpolate_map(
     place: &str,
 ) -> Result<()> {
     for (key, value) in map.iter_mut() {
-        let key = key.py_str();
+        let key = key.to_text();
         let place = if place.is_empty() {
             key
         } else {

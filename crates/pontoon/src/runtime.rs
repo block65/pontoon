@@ -7,7 +7,7 @@ use anyhow::{Result, anyhow, bail};
 use crate::paths::{OWNER_LINK, ensure_dir, give_to_owner};
 use crate::project::Project;
 use crate::vmstate::{VmState, named_holder, named_qemus};
-use crate::yaml::py_repr_str;
+use crate::yaml::repr_str;
 
 /// The guest's console output since the VM's last launch, in its state directory.
 pub const CONSOLE_LOG: &str = "console.log";
@@ -210,7 +210,7 @@ impl Project {
         if live > 0 {
             bail!(
                 "project {} is in use by {owner} ({live} VMs running) — pass -p with another name",
-                py_repr_str(&self.name)
+                repr_str(&self.name)
             );
         }
         Ok(())
@@ -228,7 +228,7 @@ impl Project {
             .iter()
             .find(|name| self.compose.service_index(name).is_none())
         {
-            bail!("unknown VM {}", py_repr_str(unknown));
+            bail!("unknown VM {}", repr_str(unknown));
         }
         Ok(names.to_vec())
     }
