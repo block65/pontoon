@@ -27,11 +27,12 @@ options:
 
 commands:
   config    validate and show the resolved configuration
+  exec      run a command in a VM
   version   show pontoon's version
 ";
 
 /// Commands of the Python implementation this build does not have yet.
-const NOT_PORTED: [&str; 16] = [
+const NOT_PORTED: [&str; 15] = [
     "doctor",
     "build",
     "build-kernel",
@@ -45,13 +46,12 @@ const NOT_PORTED: [&str; 16] = [
     "ps",
     "network",
     "logs",
-    "exec",
     "cp",
     "mcp",
 ];
 
 /// Exit status for a command line pontoon cannot parse.
-const USAGE_ERROR: u8 = 2;
+pub const USAGE_ERROR: u8 = 2;
 
 /// Global options and the command they precede.
 #[derive(Debug, Default, PartialEq)]
@@ -107,6 +107,9 @@ pub fn main() -> ExitCode {
     let Some(command) = args.command.as_deref() else {
         return usage_error("a command is required");
     };
+    if command == "exec" {
+        return crate::exec::main(&args.rest, || load_project_warning(&args));
+    }
     if !args.rest.is_empty() {
         let extra: Vec<String> = args
             .rest
@@ -163,6 +166,16 @@ fn load_project(args: &Args, env: &Environ, warnings: &mut Vec<String>) -> Resul
     };
     let compose = Compose::load(&path, env, warnings)?;
     Project::new(compose, args.project_name.as_deref(), env)
+}
+
+/// [`load_project`] from this process's environment, printing compose warnings as they arise.
+fn load_project_warning(args: &Args) -> Result<Project> {
+    let mut warnings = Vec::new();
+    let project = load_project(args, &Environ::from_process(), &mut warnings);
+    for warning in &warnings {
+        eprintln!("warning: {warning}");
+    }
+    project
 }
 
 fn config(args: &Args, env: &Environ, warnings: &mut Vec<String>) -> Result<()> {
