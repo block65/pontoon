@@ -9,6 +9,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, anyhow, bail};
 
+use crate::commands;
 use crate::compose::Compose;
 use crate::config::config_json;
 use crate::environ::Environ;
@@ -26,13 +27,15 @@ options:
   -h, --help                   show this help
 
 commands:
-  config    validate and show the resolved configuration
-  version   show pontoon's version
+  config                       validate and show the resolved configuration
+  doctor                       check prerequisites, build state and memory sizing
+  ps [VM...]                   show VM status
+  logs [VM...] [--lines N]     print one VM's console log, or follow several interleaved
+  version                      show pontoon's version
 ";
 
 /// Commands of the Python implementation this build does not have yet.
-const NOT_PORTED: [&str; 16] = [
-    "doctor",
+const NOT_PORTED: [&str; 13] = [
     "build",
     "build-kernel",
     "up",
@@ -42,9 +45,7 @@ const NOT_PORTED: [&str; 16] = [
     "start",
     "kill",
     "rm",
-    "ps",
     "network",
-    "logs",
     "exec",
     "cp",
     "mcp",
@@ -107,7 +108,7 @@ pub fn main() -> ExitCode {
     let Some(command) = args.command.as_deref() else {
         return usage_error("a command is required");
     };
-    if !args.rest.is_empty() {
+    if !args.rest.is_empty() && !commands::COMMANDS.contains(&command) {
         let extra: Vec<String> = args
             .rest
             .iter()
@@ -120,6 +121,8 @@ pub fn main() -> ExitCode {
     let result = match command {
         "version" => print_stdout(&format!("pontoon {}\n", env!("CARGO_PKG_VERSION"))),
         "config" => config(&args, &env, &mut warnings),
+        name if commands::COMMANDS.contains(&name) => load_project(&args, &env, &mut warnings)
+            .and_then(|project| commands::run(&project, name, args.rest.clone(), &env)),
         other if NOT_PORTED.contains(&other) => Err(anyhow!(
             "`pontoon {other}` is not available in this build yet"
         )),
@@ -130,6 +133,8 @@ pub fn main() -> ExitCode {
     }
     match result {
         Ok(()) => ExitCode::SUCCESS,
+        Err(error) if error.is::<commands::Silent>() => ExitCode::FAILURE,
+        Err(error) if error.is::<commands::UsageError>() => usage_error(&error.to_string()),
         Err(error) => {
             for line in format!("{error:#}").lines() {
                 eprintln!("error: {line}");
