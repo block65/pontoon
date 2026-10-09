@@ -23,10 +23,3 @@ VM count. Options worth investigating:
 
 - Documenting a QEMU build without `CONFIG_LINUX_IO_URING` as the escape hatch
   for locked-down router deployments, including how to detect such a build.
-
-### `vm_bulk_exec` naming one VM twice
-
-`vm_bulk_exec` runs one thread per listed VM without removing duplicates, so a
-VM named twice runs the command twice, one after the other on the agent lock.
-When the first run takes longer than the 5 s lock wait, the second fails as
-"agent busy" with the session's own pid as the holder.

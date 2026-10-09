@@ -358,22 +358,30 @@ fn bulk_exec(project: &Project, args: &Args) -> Result<String> {
         Some(Value::Array(names)) if !names.is_empty() => names,
         _ => bail!("vms must be a non-empty array of VM names or addresses"),
     };
+    // A VM named twice, or by name and address, runs once: a second run
+    // would wait on the first for the agent lock and could fail as busy.
+    let mut vms: Vec<&str> = Vec::new();
     let mut targets = Vec::with_capacity(names.len());
     for name in names {
         let name = name
             .as_str()
             .context("vms must hold VM names or addresses")?;
-        targets.push((name, resolve(project, name)?));
+        let vm = resolve(project, name)?;
+        let at = vms.iter().position(|seen| *seen == vm).unwrap_or_else(|| {
+            vms.push(vm);
+            vms.len() - 1
+        });
+        targets.push((name, at));
     }
     let exec_args = ExecArgs::parse(args)?;
     let next = AtomicUsize::new(0);
-    let results: Mutex<Vec<Option<String>>> = Mutex::new(vec![None; targets.len()]);
+    let results: Mutex<Vec<Option<String>>> = Mutex::new(vec![None; vms.len()]);
     std::thread::scope(|scope| {
-        for _ in 0..targets.len().min(BULK_WORKERS) {
+        for _ in 0..vms.len().min(BULK_WORKERS) {
             scope.spawn(|| {
                 loop {
                     let at = next.fetch_add(1, Ordering::Relaxed);
-                    let Some((_, vm)) = targets.get(at) else {
+                    let Some(vm) = vms.get(at) else {
                         break;
                     };
                     let text = exec(project, vm, &exec_args)
@@ -389,8 +397,11 @@ fn bulk_exec(project: &Project, args: &Args) -> Result<String> {
         .into_inner()
         .map_err(|_| anyhow!("a vm_bulk_exec worker panicked"))?;
     let mut out = Map::new();
-    for ((name, _), text) in targets.iter().zip(results) {
-        out.insert((*name).to_owned(), json!(text.unwrap_or_default()));
+    for (name, at) in targets {
+        out.insert(
+            name.to_owned(),
+            json!(results[at].clone().unwrap_or_default()),
+        );
     }
     Ok(serde_json::to_string_pretty(&out)?)
 }

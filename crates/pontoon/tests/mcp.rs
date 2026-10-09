@@ -285,6 +285,27 @@ fn vm_bulk_exec_answers_for_each_vm_as_the_caller_named_it() {
 }
 
 #[test]
+fn vm_bulk_exec_runs_a_vm_named_more_than_once_once() {
+    let fixture = Fixture::new();
+    let agent = FakeAgent::start(
+        &fixture.agent_sock("a"),
+        Box::new(|conn, _, _| {
+            let mut reply = frame(STDOUT, b"from a\n");
+            reply.extend(exit(EXIT_CODE, 0, b""));
+            conn.write_all(&reply).unwrap();
+        }),
+    );
+    let session = fixture.session(&[call(
+        1,
+        "vm_bulk_exec",
+        json!({"vms": ["a", "10.10.0.10", "a"], "command": "hostname"}),
+    )]);
+    let results: Value = serde_json::from_str(&session.text(1, false)).unwrap();
+    assert_eq!(results, json!({"a": "from a\n", "10.10.0.10": "from a\n"}));
+    assert_eq!(agent.requests.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn vm_cp_refuses_files_outside_the_project_and_vms_not_running() {
     let fixture = Fixture::new();
     let outside = tempfile::NamedTempFile::new().unwrap();
