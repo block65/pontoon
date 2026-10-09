@@ -8,10 +8,11 @@ QEMU microVM orchestrator. Define VMs, networks, and layers in a `pontoon.yml` f
 - QEMU (`qemu-system-x86_64`)
 - Docker (for building VM images and the kernel)
 
-Install with [uv](https://docs.astral.sh/uv/):
+Pontoon is one static binary with no runtime dependencies beyond these; it configures host bridges and TAPs over netlink, so `iproute2` is not needed. Each CI run publishes the x86_64 build as the `pontoon-x86_64-linux-musl` artifact. To build it from source, with Rust and the `x86_64-unknown-linux-musl` target installed:
 
 ```
-uv tool install --editable .
+just build    # cargo build --release --locked --target x86_64-unknown-linux-musl
+install -m 0755 target/x86_64-unknown-linux-musl/release/pontoon ~/.local/bin/
 ```
 
 ## Quick Start
@@ -121,9 +122,10 @@ $XDG_RUNTIME_DIR/pontoon/            /run/user/<uid>/pontoon unless set
     <vm>/                            exists from the VM's first launch until `down`
       pid                            QEMU's -pidfile, holding its pid, locked while QEMU runs
       booted                         initrd mtime and environment digest of this boot
-      console.sock  mcp.sock         serial consoles, 0600
-      *.sock.lock                    a channel's client lock, left once taken
-      share/                         9p share (vm_cp, .pontoon-env)
+      console.sock                   serial console, 0600
+      agent.sock                     exec agent port, 0600
+      agent.sock.lock                queues pontoon processes for the agent, left once taken
+      share/                         9p share (cp, vm_cp, .pontoon-env)
 $XDG_STATE_HOME/pontoon/             ~/.local/state/pontoon unless set
   <project>/
     mcp-audit.log
@@ -148,7 +150,7 @@ logind removes `/run/user/<uid>` when the user's last session ends, unless linge
 
 ### Services
 
-Each service is a QEMU microVM. Service and network names, like project names, are lowercase letters, digits, `-` and `_`, starting with a letter or digit. `compose` and `links` are taken by the project's runtime directory and cannot name a service. Fields:
+Each service is a QEMU microVM. Service and network names, like project names, are lowercase letters, digits, `-` and `_`, starting with a letter or digit. `compose` is taken by the project's runtime directory and cannot name a service. Fields:
 
 | Field | Description |
 |---|---|
@@ -163,7 +165,7 @@ Each service is a QEMU microVM. Service and network names, like project names, a
 
 ### Environment
 
-As in docker compose, an image takes configuration it was not built with from its environment at run time. A service's `environment` and `env_file` reach every service its init starts (`svc.pre`, `svc.start`), both console shells, `pontoon exec` and healthchecks:
+As in docker compose, an image takes configuration it was not built with from its environment at run time. A service's `environment` and `env_file` reach every service its init starts (`svc.pre`, `svc.start`), the console shell, `pontoon exec` and healthchecks:
 
 ```yaml
 services:
@@ -310,9 +312,7 @@ Commands follow `docker compose` conventions where applicable. Global options: `
 | Command | Description |
 |---|---|
 | `pontoon ps [vm ...]` | Show VM status (running, exited, not created) and other projects with running VMs. |
-| `pontoon top [vm ...]` | Show processes running inside VMs. |
 | `pontoon logs [vm ...] [--lines N]` | Print one VM's console log, or stream several interleaved (all VMs and the MCP audit log if none specified). Control characters are shown as `\xNN`. |
-| `pontoon check [vm ...]` | Test serial connectivity to VMs. |
 | `pontoon config` | Dump parsed configuration as JSON. |
 | `pontoon doctor` | Check prerequisites, build state, and memory sizing. |
 | `pontoon version` | Print pontoon version. |
@@ -321,10 +321,16 @@ Commands follow `docker compose` conventions where applicable. Global options: `
 
 | Command | Description |
 |---|---|
-| `pontoon exec [-u USER] [--timeout N] VM COMMAND [ARG ...]` | Run a command inside a VM through its exec agent, or the serial console without one (default timeout 30s). Options go before `VM`; everything after it is the command. Several words reach the guest as separate arguments; a single word is run as a shell command line, so `pontoon exec web 'ls \| wc -l'` pipes. Exits with the command's exit status, or 255 if the console could not be reached or the command timed out. Output to a terminal shows control characters as `\xNN`. |
+| `pontoon exec [-u USER] [--timeout N] VM COMMAND [ARG ...]` | Run a command inside a VM through its exec agent (default timeout 30s). Options go before `VM`; everything after it is the command. Several words reach the guest as separate arguments; a single word is run as a shell command line, so `pontoon exec web 'ls \| wc -l'` pipes. Exits with the command's exit status, 128+N if signal N ended it, or 255 if the agent could not be reached, the command did not start, or it outlived its timeout. Output to a terminal shows control characters as `\xNN`. |
 | `pontoon cp SRC DEST` | Copy a file between the host and a VM through its 9p share; one side is `VM:PATH`. Copies into a directory keep the file's name. Runs as root in the guest; links the guest leaves in the share are refused, not followed. |
-| `pontoon console VM` | Interactive serial console (Ctrl-] to exit). The guest's OSC, DCS, APC, PM and SOS strings (window title, clipboard, terminal queries) are dropped. |
-| `pontoon watch` | Open a tmux dashboard (session `pontoon-<project>`) with all VM consoles. |
+
+The serial console is a Unix socket a terminal client attaches to directly, such as socat with Ctrl-] to detach:
+
+```sh
+socat -,raw,echo=0,escape=0x1d UNIX-CONNECT:$XDG_RUNTIME_DIR/pontoon/<project>/<vm>/console.sock
+```
+
+Everything the console prints is also in the VM's `console.log`, which `pontoon logs` reads.
 
 ### Network
 
@@ -332,7 +338,6 @@ Commands follow `docker compose` conventions where applicable. Global options: `
 |---|---|
 | `sudo pontoon network up` | Create host bridges and TAPs. |
 | `sudo pontoon network down` | Remove host bridges and TAPs. |
-| `pontoon network tcpdump NETWORK [FILTER...]` | Capture traffic on a network's bridge, by network name (runs `sudo tcpdump`). |
 
 ### MCP Server
 
@@ -365,14 +370,12 @@ An MCP client has root in every guest: it chooses the user `vm_exec` runs as, an
 
 Each VM runs as a QEMU `microvm` process with KVM acceleration. No BIOS, no PCI, no ACPI. Boot time is under 1 second for most VMs.
 
-The rootfs is packed as a gzip-compressed cpio archive (initramfs). The kernel decompresses it into tmpfs at boot. An init script runs as PID 1, configures networking from kernel command line parameters, exports the service environment from the 9p share, and starts the services named in `svc.start`. Pontoon ships a stdlib init (`pontoon/profiles/stdlib/init.sh`); a project overrides it with `vm/init.sh` or `init.sh` next to its `pontoon.yml`.
+The rootfs is packed as a gzip-compressed cpio archive (initramfs). The kernel decompresses it into tmpfs at boot. An init script runs as PID 1, configures networking from kernel command line parameters, exports the service environment from the 9p share, and starts the services named in `svc.start`. Pontoon carries a stdlib init in its binary (source: `crates/pontoon/assets/profiles/stdlib/init.sh`); a project overrides it with `vm/init.sh` or `init.sh` next to its `pontoon.yml`. A project init must start `/sbin/pontoon-agent` for `exec`, `cp` and healthchecks to reach the VM.
 
-Communication with VMs uses three virtio and serial channels, each a Unix socket in the VM's runtime directory that only its user can reach:
-- **ttyS0** (console): interactive shell, log capture
-- **pontoon.agent** (virtio-serial port, `agent.sock`): the exec agent, a ~450 KB static binary (`pontoon/agent`) the stdlib init starts. `pontoon exec`, `pontoon cp`, healthchecks and the MCP exec tools send it framed requests; it runs each command as the requested user in its own process group, streams stdout and stderr back with bounded buffers, and reports an exit code, a signal or a timeout. `pontoon build` compiles it in a pinned `rust:alpine` stage and puts it in every layered initrd.
-- **hvc0** (MCP console): a shell used only when the agent does not answer, such as under a project's own init
-
-Each channel serves one client at a time, so a pontoon process holds a lock file beside its socket (`agent.sock.lock`, `mcp.sock.lock`) while it uses it. The file stays until `down`, so `mcp.sock.lock` existing means something has used the MCP console since the VM's first launch. A console connection is kept open between commands; an agent connection lasts one command.
+Communication with VMs uses two channels, each a Unix socket in the VM's runtime directory that only its user can reach:
+- **ttyS0** (serial console, `console.sock`): an interactive shell; everything it prints goes to `console.log`
+- **pontoon.agent** (virtio-serial port, `agent.sock`): the exec agent, a ~450 KB static binary (`crates/pontoon-agent`) the stdlib init starts. `pontoon exec`, `pontoon cp`, healthchecks and the MCP exec tools send it framed requests; it runs each command as the requested user in its own process group, streams stdout and stderr back with bounded buffers, and reports an exit code, a signal or a timeout. `pontoon build` compiles it in a pinned `rust:alpine` stage and puts it in every layered initrd.
+The agent port serves one connection at a time, and a connection lasts one command, so pontoon processes queue for it on a lock file beside its socket (`agent.sock.lock`).
 
 ### Memory Sizing
 
@@ -380,12 +383,11 @@ Each channel serves one client at a time, so a pontoon process holds a lock file
 
 ```
 doctor: memory
-  [ok] router: 128m ram, 6.4m initrd → ~43m peak, 85m free
-  [FAIL] agent: 64m ram, 9.5m initrd → ~53m peak, 11m free
-         → increase memory to at least 69m
+  [ok] db: 128m ram, 37.9m rootfs → ~52m free at boot, ~18m once serving (kernel + rootfs + 50m postgres)
+  [ok] web: 64m ram, 12.9m rootfs → ~23m free at boot, ~29m once serving (kernel + rootfs)
 ```
 
-The peak includes the kernel (~22 MB), the compressed initrd in memory during decompression, and the decompressed rootfs in tmpfs. VMs need at least 15 MB of headroom above this peak to boot and run services.
+At boot the kernel (~22 MB), the compressed initrd held during decompression and the decompressed rootfs in tmpfs are all in memory; once serving, the compressed initrd is freed and each started layer's `runtime_memory` is taken. A VM needs at least 15 MB free at both points, and doctor names the memory that gives it.
 
 ## Troubleshooting
 
@@ -419,17 +421,15 @@ The change lasts for the life of that shell. To apply it at every login, add a `
 
 ### Exec errors and timeouts
 
-`pontoon exec` and the MCP exec tools report which of these happened:
+`pontoon exec`, `pontoon cp`, healthchecks and the MCP exec tools report which of these happened:
 
 | Error | Meaning |
 |---|---|
-| `console busy: ... (lock held by pid N ...)` | Another pontoon process (often a running `pontoon mcp`) holds that VM's console. It is released when that process disconnects or exits. |
-| `console unresponsive: ...` | The connection opened but nothing answered: a non-pontoon client holds the console, or the guest shell is not running. |
-| `vm_exec timeout ...: command still running, interrupted` | The command outlived `--timeout` and was interrupted. Raise `--timeout` or use `vm_exec_bg`. |
-| `vm_exec timeout ...: guest still writing after interrupt ...` | The guest kept writing to the console after the interrupt and the shell did not answer. |
-| `vm_exec timeout ...: console unresponsive ...` | The shell stopped answering during the command. The next call reconnects. |
-
-Set `PONTOON_DEBUG=1` to log each phase (lock wait, connect, sentinel wait, post-timeout drain) with elapsed time and byte counts to stderr.
+| `no agent port at ...; is VM running?` | The VM has no `agent.sock`: it is not running. |
+| `agent busy: pid N has held ... for over Ns` | Another pontoon process (often a running `pontoon mcp`) is still using that VM's agent. |
+| `agent did not answer ...` | The port is open but no agent greeted: the guest has not started it yet, or a project init does not start it. |
+| `command killed at its Ns timeout` | The command outlived `--timeout` and the agent killed its process group. |
+| `command did not start: ...` | The agent could not start it, such as for an unknown user. |
 
 ## Docker Compose Comparison
 
@@ -442,18 +442,14 @@ Set `PONTOON_DEBUG=1` to log each phase (lock wait, connect, sentinel wait, post
 | `docker compose start` | `pontoon start` | |
 | `docker compose kill` | `pontoon kill` | |
 | `docker compose ps` | `pontoon ps` | Read from pidfile locks and `/proc` |
-| `docker compose top` | `pontoon top` | |
 | `docker compose logs` | `pontoon logs` | |
-| `docker compose exec` | `pontoon exec` | Via serial, not docker exec |
+| `docker compose exec` | `pontoon exec` | Via the guest exec agent |
 | `docker compose cp` | `pontoon cp` | Single files, via the 9p share |
 | `docker compose rm` | `pontoon rm` | Removes runtime directories; no prompt |
 | `docker compose build` | `pontoon build` | Builds initrds, not images |
 | `docker compose config` | `pontoon config` | Interpolated, with each service's resolved environment |
 | `docker compose version` | `pontoon version` | |
 | — | `pontoon doctor` | Prerequisite and memory checks |
-| — | `pontoon check` | Serial connectivity test |
-| — | `pontoon console` | Interactive serial console |
-| — | `pontoon watch` | tmux dashboard |
 | — | `pontoon mcp` | MCP server for AI agents |
 | — | `pontoon network up/down` | Host bridge management |
 
