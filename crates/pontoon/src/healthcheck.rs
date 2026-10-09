@@ -2,6 +2,7 @@
 
 use anyhow::{Result, bail};
 
+use crate::shell::shell_quote;
 use crate::yaml::{Kind, Map, Node, Scalar};
 
 /// Seconds in a duration: `5s`, `1m`, `1m30s`, or a plain number of seconds.
@@ -70,25 +71,39 @@ fn parse_count(value: &Node) -> Option<i64> {
     }
 }
 
-/// The shell command a healthcheck's `test` runs: a string as is; a list's words joined, `CMD` dropped.
-fn test_command(vm: &str, test: &Node) -> Result<String> {
+/// The shell command a healthcheck's `test` runs, as compose reads it, or `None` for `["NONE"]`.
+///
+/// A string and `["CMD-SHELL", command]` run through the guest's shell as written;
+/// `["CMD", program, args...]` runs that argv, so its words are quoted for the shell.
+fn test_command(vm: &str, test: &Node) -> Result<Option<String>> {
+    let malformed = || {
+        anyhow::anyhow!(
+            "{vm}: healthcheck test must be a shell command, [\"CMD\", program, args...], \
+             [\"CMD-SHELL\", command] or [\"NONE\"], got {}",
+            test.py_repr()
+        )
+    };
     match test {
-        Node::Scalar(Scalar { kind, text }) if *kind != Kind::Null => Ok(text.clone()),
+        Node::Scalar(Scalar { kind, text }) if *kind != Kind::Null => Ok(Some(text.clone())),
         Node::Seq(words) => {
             let words = words
                 .iter()
-                .map(|word| word.scalar_text().map(str::to_owned))
+                .map(Node::scalar_text)
                 .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| {
-                    anyhow::anyhow!("{vm}: healthcheck test must be a command or a list of words")
-                })?;
-            let words = match words.split_first() {
-                Some((first, rest)) if first == "CMD" => rest,
-                _ => &words[..],
-            };
-            Ok(words.join(" "))
+                .ok_or_else(malformed)?;
+            match words.split_first() {
+                Some((&"CMD", argv)) if !argv.is_empty() => Ok(Some(
+                    argv.iter()
+                        .map(|word| shell_quote(word))
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                )),
+                Some((&"CMD-SHELL", [command])) => Ok(Some((*command).to_owned())),
+                Some((&"NONE", [])) => Ok(None),
+                _ => Err(malformed()),
+            }
         }
-        _ => bail!("{vm}: healthcheck test must be a command or a list of words"),
+        _ => Err(malformed()),
     }
 }
 
@@ -99,7 +114,10 @@ fn test_command(vm: &str, test: &Node) -> Result<String> {
 pub fn normalize_healthchecks(services: &mut Map) -> Result<()> {
     for (vm, svc) in services.iter_mut() {
         let vm = vm.py_str();
-        let Some(hc) = svc.as_map_mut().and_then(|svc| svc.get_mut("healthcheck")) else {
+        let Some(svc) = svc.as_map_mut() else {
+            continue;
+        };
+        let Some(hc) = svc.get_mut("healthcheck") else {
             continue;
         };
         if hc.is_null() {
@@ -111,7 +129,11 @@ pub fn normalize_healthchecks(services: &mut Map) -> Result<()> {
         let Some(test) = hc.get("test") else {
             bail!("{vm}: healthcheck requires 'test'");
         };
-        let test = test_command(&vm, test)?;
+        let Some(test) = test_command(&vm, test)? else {
+            // ["NONE"] disables the healthcheck, as in compose.
+            svc.remove("healthcheck");
+            continue;
+        };
         hc.set("test", Node::string(test));
         for (key, default) in [("interval", "10s"), ("timeout", "5s")] {
             let seconds = parse_duration(hc.get(key).unwrap_or(&Node::string(default)))?;

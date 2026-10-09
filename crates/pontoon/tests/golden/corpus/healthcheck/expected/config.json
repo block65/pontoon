@@ -62,6 +62,41 @@
         "start_period": 0,
         "retries": 3
       }
+    },
+    "quoted-argv": {
+      "networks": {
+        "lan": {
+          "ipv4_address": "10.33.0.14"
+        }
+      },
+      "healthcheck": {
+        "test": "sh -c 'redis-cli ping | grep -q PONG'",
+        "interval": 10,
+        "timeout": 5,
+        "retries": 3,
+        "start_period": 0
+      }
+    },
+    "shell-list": {
+      "networks": {
+        "lan": {
+          "ipv4_address": "10.33.0.15"
+        }
+      },
+      "healthcheck": {
+        "test": "redis-cli ping | grep -q PONG",
+        "interval": 10,
+        "timeout": 5,
+        "retries": 3,
+        "start_period": 0
+      }
+    },
+    "disabled": {
+      "networks": {
+        "lan": {
+          "ipv4_address": "10.33.0.16"
+        }
+      }
     }
   },
   "build": {},

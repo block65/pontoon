@@ -349,6 +349,56 @@ fn healthcheck_cmd_list_form() {
 }
 
 #[test]
+fn healthcheck_test_forms_follow_compose() {
+    let test = |form: &str| {
+        let compose = load(&format!(
+            "services:\n  db: {{healthcheck: {{test: {form}}}}}\n"
+        ))
+        .unwrap();
+        service(&compose, "db")["healthcheck"]["test"].clone()
+    };
+    // CMD runs an argv: each word stays one word through the guest's shell.
+    assert_eq!(
+        test(r#"[CMD, sh, -c, "pg_isready -q && echo $$HOME's"]"#),
+        json!(r#"sh -c 'pg_isready -q && echo $HOME'"'"'s'"#)
+    );
+    // CMD-SHELL and a plain string run through the shell as written.
+    assert_eq!(
+        test(r#"[CMD-SHELL, "pg_isready | grep -q ok"]"#),
+        json!("pg_isready | grep -q ok")
+    );
+    assert_eq!(
+        test(r#""pg_isready | grep -q ok""#),
+        json!("pg_isready | grep -q ok")
+    );
+}
+
+#[test]
+fn healthcheck_none_disables_it() {
+    let compose = load("services:\n  db: {healthcheck: {test: [NONE]}}\n").unwrap();
+    assert_eq!(service(&compose, "db").get("healthcheck"), None);
+}
+
+#[test]
+fn healthcheck_list_must_say_how_it_runs() {
+    for bad in [
+        "[pg_isready, -q]",
+        "[CMD]",
+        "[CMD-SHELL, a, b]",
+        "[NONE, x]",
+        "[]",
+    ] {
+        let error = error(&format!(
+            "services:\n  db: {{healthcheck: {{test: {bad}}}}}\n"
+        ));
+        assert!(
+            error.starts_with("db: healthcheck test must be a shell command, [\"CMD\""),
+            "{bad}: {error}"
+        );
+    }
+}
+
+#[test]
 fn healthcheck_requires_test() {
     assert_eq!(
         error("services:\n  vm: {healthcheck: {interval: 1s}}\n"),

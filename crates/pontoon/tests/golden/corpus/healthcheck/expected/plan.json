@@ -6,7 +6,10 @@
       "string-test",
       "cmd-list",
       "plain-list",
-      "upper-units"
+      "upper-units",
+      "quoted-argv",
+      "shell-list",
+      "disabled"
     ]
   ],
   "links": {},
@@ -64,6 +67,45 @@
         }
       ],
       "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.33.0.13/24",
+      "env_sha256": null
+    },
+    "quoted-argv": {
+      "index": 4,
+      "cid": 7,
+      "interfaces": [
+        {
+          "network": "lan",
+          "mac": "52:54:00:00:04:00",
+          "tap": "tc6e3quoted-4e0"
+        }
+      ],
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.33.0.14/24",
+      "env_sha256": null
+    },
+    "shell-list": {
+      "index": 5,
+      "cid": 8,
+      "interfaces": [
+        {
+          "network": "lan",
+          "mac": "52:54:00:00:05:00",
+          "tap": "tc6e3shelll-5e0"
+        }
+      ],
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.33.0.15/24",
+      "env_sha256": null
+    },
+    "disabled": {
+      "index": 6,
+      "cid": 9,
+      "interfaces": [
+        {
+          "network": "lan",
+          "mac": "52:54:00:00:06:00",
+          "tap": "tc6e3disabl-6e0"
+        }
+      ],
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.33.0.16/24",
       "env_sha256": null
     }
   }

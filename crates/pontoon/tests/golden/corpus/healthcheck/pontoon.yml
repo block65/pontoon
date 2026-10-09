@@ -23,7 +23,7 @@ services:
       lan:
         ipv4_address: 10.33.0.12
     healthcheck:
-      test: ["pgrep", "redis"]
+      test: ["CMD", "pgrep", "redis"]
       interval: 1.5
       timeout: 4
       retries: "2"
@@ -37,3 +37,21 @@ services:
       interval: 2M
       timeout: 10S
       start_period: 0s
+  quoted-argv:
+    networks:
+      lan:
+        ipv4_address: 10.33.0.14
+    healthcheck:
+      test: ["CMD", "sh", "-c", "redis-cli ping | grep -q PONG"]
+  shell-list:
+    networks:
+      lan:
+        ipv4_address: 10.33.0.15
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+  disabled:
+    networks:
+      lan:
+        ipv4_address: 10.33.0.16
+    healthcheck:
+      test: ["NONE"]

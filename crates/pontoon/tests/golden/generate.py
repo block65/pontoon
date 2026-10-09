@@ -44,11 +44,14 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import shutil
 import sys
 import tempfile
 from pathlib import Path
 from typing import Any
+
+import yaml
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[3]
@@ -83,7 +86,7 @@ def _placeholders(text: str, base: Path, runtime_home: str) -> str:
 def _whole_durations(config: dict[str, Any]) -> None:
     """Healthcheck durations as JSON integers when whole.
 
-    Python gives `5s` as 5 but a bare `5` as 5.0; the port gives both as 5.
+    DECIDED: Python gives `5s` as 5 but a bare `5` as 5.0; the port gives both as 5.
     """
     for svc in (config.get("services") or {}).values():
         hc = (svc or {}).get("healthcheck")
@@ -92,6 +95,27 @@ def _whole_durations(config: dict[str, Any]) -> None:
         for key in ("interval", "timeout", "start_period"):
             if isinstance(hc.get(key), float) and hc[key].is_integer():
                 hc[key] = int(hc[key])
+
+
+def _compose_healthcheck_tests(config: dict[str, Any], source: Path) -> None:
+    """Each list healthcheck `test` as compose runs it.
+
+    DECIDED: Python joined a list's words unquoted and kept a CMD-SHELL or NONE
+    word as part of the command. The port follows compose: `["CMD", ...]` is an
+    argv, quoted for the guest's shell; `["CMD-SHELL", command]` is that
+    command; `["NONE"]` disables the healthcheck.
+    """
+    raw = yaml.safe_load(source.read_text()) or {}
+    for vm, svc in (raw.get("services") or {}).items():
+        test = ((svc or {}).get("healthcheck") or {}).get("test")
+        if not isinstance(test, list) or vm not in config["services"]:
+            continue
+        if test == ["NONE"]:
+            config["services"][vm].pop("healthcheck")
+        elif test[:1] == ["CMD-SHELL"]:
+            config["services"][vm]["healthcheck"]["test"] = test[1]
+        elif test[:1] == ["CMD"]:
+            config["services"][vm]["healthcheck"]["test"] = shlex.join(test[1:])
 
 
 def _argv(vm: str, svc: dict[str, Any], cfg: dict[str, Any]) -> list[str]:
@@ -203,6 +227,7 @@ def run_case(case_dir: Path, out: Path, runtime_home: str) -> None:
         cmd_config(cfg)
     config = json.loads(stdout.getvalue())
     _whole_durations(config)
+    _compose_healthcheck_tests(config, source)
     _write(out / "config.json", norm(_dump(config)))
 
     links = cfg["_links"]

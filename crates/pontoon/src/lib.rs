@@ -21,6 +21,7 @@ pub mod project;
 pub mod ps;
 pub mod qemu;
 pub mod runtime;
+pub mod shell;
 pub mod term;
 pub mod validate;
 pub mod vmstate;
