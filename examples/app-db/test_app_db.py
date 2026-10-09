@@ -11,9 +11,6 @@ from pathlib import Path
 
 from pcaps import pcap_frames, tcp_flow
 
-from pontoon.network import cfg_mac
-from pontoon.qemu import capture_file
-
 DB = "db"
 WEB = "web"
 NET = "app-db"
@@ -78,7 +75,7 @@ def test_guest_macs_are_distinct_and_as_assigned(pontoon_range):
     macs = {vm: r.exec(vm, f"cat /sys/class/net/{r.iface(vm, NET)}/address").strip() for vm in (DB, WEB)}
     assert macs[DB] != macs[WEB], macs
     for vm, mac in macs.items():
-        assert mac == cfg_mac(r.cfg, vm, 0), f"{vm}: guest MAC {mac}, pontoon assigns {cfg_mac(r.cfg, vm, 0)}"
+        assert mac == r.mac(vm, 0), f"{vm}: guest MAC {mac}, pontoon assigns {r.mac(vm, 0)}"
 
 
 def test_each_vm_holds_exactly_its_address(pontoon_range):
@@ -122,14 +119,14 @@ def test_capture_on_db_sees_web_reach_db(pontoon_range):
     r = pontoon_range
     web_ip, db_ip = _ip(r, WEB), _ip(r, DB)
     # QEMU writes db's NIC traffic to a pcap in db's state directory; reading it needs no root.
-    path = Path(capture_file(DB, NET))
+    path = r.capture_file(DB, NET)
     before = len(pcap_frames(path))
     r.exec(WEB, _psql(WEB, "SELECT 1"))
 
     flows = [tcp_flow(f) for f in pcap_frames(path)[before:]]
     to_db = [f for f in flows if f and f[2] == web_ip and f[4:] == (db_ip, PG_PORT)]
     assert to_db, f"no TCP from {web_ip} to {db_ip}:{PG_PORT} in {path}; saw {[f for f in flows if f]}"
-    assert {f[:2] for f in to_db} == {(cfg_mac(r.cfg, WEB, 0), cfg_mac(r.cfg, DB, 0))}, to_db
+    assert {f[:2] for f in to_db} == {(r.mac(WEB, 0), r.mac(DB, 0))}, to_db
 
 
 def test_doctor_passes_at_configured_memory(pontoon_range):
@@ -164,7 +161,8 @@ def test_environment_reaches_the_guest_but_no_host_command_line(pontoon_range):
     assert password not in ps
     # The file that carried it over the share is gone once the init read it.
     for vm in (DB, WEB):
-        carrier = Path(r.cfg["_run_dir"]) / "share" / vm / ".pontoon-env"
+        carrier = r.run_dir / vm / "share" / ".pontoon-env"
+        assert carrier.parent.is_dir(), f"{vm} has no share at {carrier.parent}"
         assert not carrier.exists(), f"{carrier} left on the host after boot"
 
 

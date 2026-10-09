@@ -89,10 +89,11 @@ Every topology runs as a project, as in docker compose. The project name namespa
 |---|---|
 | Runtime files (pidfiles, sockets, 9p shares) | `$XDG_RUNTIME_DIR/pontoon/<project>/<vm>/` |
 | Logs and captures | `$XDG_STATE_HOME/pontoon/<project>/<vm>/` (default `~/.local/state`) |
-| Bridge | `pb<hash>-<network>`; networks longer than 8 characters are shortened to 5 characters plus a hash |
-| TAP | `t<hash><vm>-<position>e<index>`; `<vm>` is the service name without punctuation, cut to fit 15 characters, and `<position>` its place in `services` |
+| Bridge | `pb<hash>-<network>`; networks longer than 8 characters are shortened to their first 5 characters plus the first 3 hex digits of the SHA-1 of the network name |
+| TAP | `t<hash><vm>-<position>e<index>`; `<vm>` is the service name without punctuation, cut to fit 15 characters, `<position>` its place in `services` (from 0) and `<index>` the network's place in its `networks` |
+| MAC | `52:54:00:<position high byte>:<position low byte>:<index>`, in hex; not project-scoped, since each project has its own bridges |
 
-`<hash>` is 4 hex characters derived from the project name. Every bridge and TAP carries an interface alias naming its project and compose file; `network up`, `up` and `start` refuse to use an interface whose alias names another project, and `network down` removes every interface carrying this project's alias and leaves the rest alone. `network up` also refuses a subnet that another host interface already routes with an equal or narrower prefix. `pontoon ps` lists other projects with running VMs.
+`<hash>` is the first 4 hex digits of the SHA-1 of the project name. Every bridge and TAP carries the interface alias `pontoon <project> <absolute path of pontoon.yml>`; `network up`, `up` and `start` refuse to use an interface whose alias names another project, and `network down` removes every interface carrying this project's alias and leaves the rest alone. `network up` also refuses a subnet that another host interface already routes with an equal or narrower prefix. `pontoon ps` lists other projects with running VMs.
 
 A project name already in use by a different `pontoon.yml` with running VMs is refused; pass `-p` with another name.
 
@@ -118,9 +119,10 @@ $XDG_RUNTIME_DIR/pontoon/            /run/user/<uid>/pontoon unless set
   <project>/                         0700
     compose -> /path/to/pontoon.yml  the compose file that owns the project
     <vm>/                            exists from the VM's first launch until `down`
-      pid                            QEMU's -pidfile, locked while QEMU runs
+      pid                            QEMU's -pidfile, holding its pid, locked while QEMU runs
       booted                         initrd mtime and environment digest of this boot
       console.sock  mcp.sock         serial consoles, 0600
+      *.sock.lock                    a channel's client lock, left once taken
       share/                         9p share (vm_cp, .pontoon-env)
     links/                           0700
       <network>.sock                 a link network's socket, 0600
@@ -139,6 +141,8 @@ $XDG_STATE_HOME/pontoon/             ~/.local/state/pontoon unless set
 - **Ownership:** the `compose` link names the `pontoon.yml` that owns the project; another file with the same project name is refused while the project has running VMs.
 
 `pontoon down` stops the project's VMs and removes its runtime directory. Logs and captures stay for a post-mortem; `pontoon down --purge` removes them too.
+
+`XDG_RUNTIME_DIR` counts only when it is an absolute path to a directory the user owns, and `XDG_STATE_HOME` only when it is an absolute path; otherwise pontoon uses `/run/user/<uid>` and `$HOME/.local/state`.
 
 Under `sudo`, the runtime directory is `/run/user/$SUDO_UID` and the state directory is under the invoking user's home, and QEMU runs as that user. Run as root without sudo (a router, for example), pontoon uses `/run/pontoon` and `/var/lib/pontoon`. With no runtime directory (`XDG_RUNTIME_DIR` unset and no `/run/user/<uid>`), commands that run VMs fail with an error rather than fall back to `/tmp`.
 
@@ -384,7 +388,7 @@ Communication with VMs uses three virtio and serial channels, each a Unix socket
 - **pontoon.agent** (virtio-serial port, `agent.sock`): the exec agent, a ~450 KB static binary (`pontoon/agent`) the stdlib init starts. `pontoon exec`, `pontoon cp`, healthchecks and the MCP exec tools send it framed requests; it runs each command as the requested user in its own process group, streams stdout and stderr back with bounded buffers, and reports an exit code, a signal or a timeout. `pontoon build` compiles it in a pinned `rust:alpine` stage and puts it in every layered initrd.
 - **hvc0** (MCP console): a shell used only when the agent does not answer, such as under a project's own init
 
-Each channel serves one client at a time, so a pontoon process holds a lock file beside its socket (`agent.sock.lock`, `mcp.sock.lock`) while it uses it. A console connection is kept open between commands; an agent connection lasts one command.
+Each channel serves one client at a time, so a pontoon process holds a lock file beside its socket (`agent.sock.lock`, `mcp.sock.lock`) while it uses it. The file stays until `down`, so `mcp.sock.lock` existing means something has used the MCP console since the VM's first launch. A console connection is kept open between commands; an agent connection lasts one command.
 
 ### Memory Sizing
 

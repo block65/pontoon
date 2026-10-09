@@ -14,9 +14,6 @@ from pathlib import Path
 
 from pcaps import ipv4_hosts, pcap_frames, tcp_flow
 
-from pontoon.network import cfg_mac, host_addresses
-from pontoon.qemu import capture_file
-
 CLIENT = "client"
 ROUTER = "router"
 INET = "inet"
@@ -66,10 +63,6 @@ def _masquerade_packets(r) -> int:
     ]
     assert len(hits) == 1, f"expected one MASQUERADE rule out {wan}:\n{out}"
     return hits[0]
-
-
-def _capture(vm: str, net: str) -> Path:
-    return Path(capture_file(vm, net))
 
 
 @contextmanager
@@ -186,9 +179,9 @@ def test_client_fetches_from_inet_through_router_nat(pontoon_range):
     r = pontoon_range
     client_ip, router_wan, inet_ip = _ip(r, CLIENT, LAN), _ip(r, ROUTER, WAN), _ip(r, INET, WAN)
     caps = {
-        "router-lan": _capture(ROUTER, LAN),
-        "router-wan": _capture(ROUTER, WAN),
-        "inet-wan": _capture(INET, WAN),
+        "router-lan": r.capture_file(ROUTER, LAN),
+        "router-wan": r.capture_file(ROUTER, WAN),
+        "inet-wan": r.capture_file(INET, WAN),
     }
     before = {k: len(pcap_frames(p)) for k, p in caps.items()}
     nat_before = _masquerade_packets(r)
@@ -209,11 +202,11 @@ def test_client_fetches_from_inet_through_router_nat(pontoon_range):
 
     # On the LAN the request still carries client's address...
     lan_seen = {f[:3] for f in to_inet["router-lan"]}
-    assert lan_seen == {(cfg_mac(r.cfg, CLIENT, 0), cfg_mac(r.cfg, ROUTER, 0), client_ip)}, to_inet["router-lan"]
+    assert lan_seen == {(r.mac(CLIENT, 0), r.mac(ROUTER, 0), client_ip)}, to_inet["router-lan"]
     # ...and on the WAN, router's, sent from router's WAN NIC.
     for k in ("router-wan", "inet-wan"):
         assert to_inet[k], f"no TCP to {inet_ip}:{HTTP_PORT} in {caps[k]}"
-        assert {(f[0], f[2]) for f in to_inet[k]} == {(cfg_mac(r.cfg, ROUTER, 1), router_wan)}, to_inet[k]
+        assert {(f[0], f[2]) for f in to_inet[k]} == {(r.mac(ROUTER, 1), router_wan)}, to_inet[k]
 
     # client's LAN address never appears on the WAN, in this fetch or before it.
     for k, frames in (("router-wan", new["router-wan"]), ("inet-wan", pcap_frames(caps["inet-wan"]))):
@@ -221,12 +214,17 @@ def test_client_fetches_from_inet_through_router_nat(pontoon_range):
         assert not leaked, f"{client_ip} on the WAN in {caps[k]}: {leaked}"
 
 
+def _host_addresses() -> list[str]:
+    out = subprocess.run(["ip", "-o", "-4", "addr", "show"], capture_output=True, text=True, check=True).stdout
+    return [line.split()[3] for line in out.splitlines()]
+
+
 def test_client_reaches_the_host_only_at_its_wan_address_and_only_as_router(pontoon_range):
     r = pontoon_range
     host_wan, router_wan = _host_wan_ip(r), _ip(r, ROUTER, WAN)
     # Every other host address: other bridges, docker, the uplink. router has no route to any of them.
     others = sorted(
-        {a.split("/")[0] for _, a in host_addresses() if not a.startswith("127.") and a.split("/")[0] != host_wan}
+        {a.split("/")[0] for a in _host_addresses() if not a.startswith("127.") and a.split("/")[0] != host_wan}
     )
     with _host_listener() as (port, token, accepted):
         # Whether the host answers at all is the host firewall's call (ufw, for

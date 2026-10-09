@@ -10,10 +10,8 @@ import stat
 import subprocess
 from pathlib import Path
 
+import contract
 from pcaps import ipv4_hosts, pcap_frames, tcp_flow
-
-from pontoon.network import cfg_mac
-from pontoon.qemu import capture_file, vm_log
 
 INET = "inet"
 ROUTER_A = "router-a"
@@ -53,10 +51,6 @@ def _rc(r, vm: str, command: str, timeout: int = 10) -> tuple[int, str]:
 def _fetch(r, vm: str, url: str) -> tuple[int, str]:
     rc, out = _rc(r, vm, f"wget -T {PROBE_TIMEOUT_S} -qO- {url}", timeout=PROBE_TIMEOUT_S + 8)
     return rc, out.strip()
-
-
-def _capture(vm: str, net: str) -> Path:
-    return Path(capture_file(vm, net))
 
 
 def _iptables_packets(r, vm: str, table: str, chain: str, pattern: str) -> int:
@@ -170,7 +164,7 @@ def test_every_declared_route_and_no_other_is_installed_on_every_vm(pontoon_rang
     r = pontoon_range
     for vm in VMS:
         assert _routes(r, vm) == _expected_routes(r, vm), vm
-        console = Path(vm_log(vm)).read_text(errors="replace")
+        console = r.vm_log(vm).read_text(errors="replace")
         assert "not in FIB" not in console, f"{vm} gave up installing a route:\n{console}"
     # The two the sites depend on, spelled out: each router reaches the other site over p2p.
     nets = r.cfg["networks"]
@@ -205,9 +199,9 @@ def test_app_a_gets_a_row_from_db_b_which_sees_app_as_real_address(pontoon_range
     r = pontoon_range
     app_ip, db_ip = _ip(r, APP_A, SITE_A), _ip(r, DB_B, SITE_B)
     caps = {
-        "router-a-p2p": _capture(ROUTER_A, P2P),
-        "router-b-p2p": _capture(ROUTER_B, P2P),
-        "db-b-site-b": _capture(DB_B, SITE_B),
+        "router-a-p2p": r.capture_file(ROUTER_A, P2P),
+        "router-b-p2p": r.capture_file(ROUTER_B, P2P),
+        "db-b-site-b": r.capture_file(DB_B, SITE_B),
     }
     before = {k: len(pcap_frames(p)) for k, p in caps.items()}
     allow_before, nat_before = _allow_packets(r), _masquerade_packets(r)
@@ -230,8 +224,8 @@ def test_app_a_gets_a_row_from_db_b_which_sees_app_as_real_address(pontoon_range
         assert {f[2] for f in flows} == {app_ip}, (k, flows)
     # On the link, each frame leaves router-a's p2p NIC; into db-b, router-b's site-b NIC.
     for k in ("router-a-p2p", "router-b-p2p"):
-        assert {f[0] for f in to_db[k]} == {cfg_mac(r.cfg, ROUTER_A, 1)}, to_db[k]
-    assert {f[0] for f in to_db["db-b-site-b"]} == {cfg_mac(r.cfg, ROUTER_B, 1)}, to_db["db-b-site-b"]
+        assert {f[0] for f in to_db[k]} == {r.mac(ROUTER_A, 1)}, to_db[k]
+    assert {f[0] for f in to_db["db-b-site-b"]} == {r.mac(ROUTER_B, 1)}, to_db["db-b-site-b"]
 
 
 def test_masquerade_never_applies_on_the_link(pontoon_range):
@@ -240,7 +234,7 @@ def test_masquerade_never_applies_on_the_link(pontoon_range):
     assert r.exec(APP_A, "psql -tAc 'select 1'").strip() == "1"
     router_a = {_ip(r, ROUTER_A, net) for net in (UP, P2P, SITE_A)}
     for vm in (ROUTER_A, ROUTER_B):
-        frames = pcap_frames(_capture(vm, P2P))
+        frames = pcap_frames(r.capture_file(vm, P2P))
         to_db = [f for f in map(tcp_flow, frames) if f and f[4:] == (db_ip, PG_PORT)]
         assert to_db, f"{vm}'s p2p capture holds no TCP to {db_ip}:{PG_PORT}"
         assert {f[2] for f in to_db} == {app_ip}, to_db
@@ -258,7 +252,7 @@ def test_app_a_to_svc_b_is_dropped_at_router_b_and_counted(pontoon_range):
     rc, body = _fetch(r, DB_B, url)
     assert rc == 0 and "svc-b" in body, body
 
-    caps = {"router-b-p2p": _capture(ROUTER_B, P2P), "router-b-site-b": _capture(ROUTER_B, SITE_B)}
+    caps = {"router-b-p2p": r.capture_file(ROUTER_B, P2P), "router-b-site-b": r.capture_file(ROUTER_B, SITE_B)}
     before = {k: len(pcap_frames(p)) for k, p in caps.items()}
     drop_before = _drop_packets(r)
 
@@ -282,7 +276,7 @@ def test_app_a_to_svc_b_is_dropped_at_router_b_and_counted(pontoon_range):
 def test_site_b_cannot_open_a_connection_into_site_a_but_replies_to_app_a_pass(pontoon_range):
     r = pontoon_range
     app_ip, db_ip = _ip(r, APP_A, SITE_A), _ip(r, DB_B, SITE_B)
-    p2p_cap = _capture(ROUTER_B, P2P)
+    p2p_cap = r.capture_file(ROUTER_B, P2P)
     before = len(pcap_frames(p2p_cap))
     established_before, out_before = _established_packets(r), _drop_out_packets(r)
 
@@ -308,9 +302,9 @@ def test_app_a_reaches_inet_as_router_a_and_never_as_itself(pontoon_range):
     r = pontoon_range
     app_ip, router_up, inet_ip = _ip(r, APP_A, SITE_A), _ip(r, ROUTER_A, UP), _ip(r, INET, UP)
     caps = {
-        "router-a-site-a": _capture(ROUTER_A, SITE_A),
-        "router-a-up": _capture(ROUTER_A, UP),
-        "inet-up": _capture(INET, UP),
+        "router-a-site-a": r.capture_file(ROUTER_A, SITE_A),
+        "router-a-up": r.capture_file(ROUTER_A, UP),
+        "inet-up": r.capture_file(INET, UP),
     }
     before = {k: len(pcap_frames(p)) for k, p in caps.items()}
     nat_before = _masquerade_packets(r)
@@ -324,12 +318,11 @@ def test_app_a_reaches_inet_as_router_a_and_never_as_itself(pontoon_range):
     to_inet = {
         k: [f for f in map(tcp_flow, frames) if f and f[4:] == (inet_ip, HTTP_PORT)] for k, frames in new.items()
     }
-    assert {f[:3] for f in to_inet["router-a-site-a"]} == {
-        (cfg_mac(r.cfg, APP_A, 0), cfg_mac(r.cfg, ROUTER_A, 0), app_ip)
-    }, to_inet["router-a-site-a"]
+    site_a = to_inet["router-a-site-a"]
+    assert {f[:3] for f in site_a} == {(r.mac(APP_A, 0), r.mac(ROUTER_A, 0), app_ip)}, site_a
     for k in ("router-a-up", "inet-up"):
         assert to_inet[k], f"no TCP to {inet_ip}:{HTTP_PORT} in {caps[k]}"
-        assert {(f[0], f[2]) for f in to_inet[k]} == {(cfg_mac(r.cfg, ROUTER_A, 2), router_up)}, to_inet[k]
+        assert {(f[0], f[2]) for f in to_inet[k]} == {(r.mac(ROUTER_A, 2), router_up)}, to_inet[k]
 
     # app-a's address never appears on up, in this fetch or any traffic before it.
     for k in ("router-a-up", "inet-up"):
@@ -339,8 +332,7 @@ def test_app_a_reaches_inet_as_router_a_and_never_as_itself(pontoon_range):
 
 def test_link_listener_is_started_before_its_connector(pontoon_range):
     r = pontoon_range
-    link = r.cfg["_links"][P2P]
-    assert (link["listener"], link["connector"]) == (ROUTER_A, ROUTER_B)
+    assert contract.link_ends(r.cfg, P2P) == (ROUTER_A, ROUTER_B)
     out = r.up_output
     assert out.index(f"[{ROUTER_A}] launched") < out.index(f"[{ROUTER_B}] launched"), out
     assert _qemu_start_ticks(r.pid(ROUTER_A)) <= _qemu_start_ticks(r.pid(ROUTER_B))
@@ -351,12 +343,12 @@ def test_link_listener_is_started_before_its_connector(pontoon_range):
 def test_link_is_a_unix_socket_only_this_user_reaches_and_joins_the_two_routers(pontoon_range):
     r = pontoon_range
     path = _p2p_sock(r)
-    assert path == f"{r.cfg['_run_dir']}/links/{P2P}.sock", path
+    assert path == f"{r.run_dir}/links/{P2P}.sock", path
     st = os.lstat(path)
     assert stat.S_ISSOCK(st.st_mode) and st.st_uid == os.getuid(), st
     assert stat.S_IMODE(st.st_mode) == 0o600, oct(st.st_mode)
     # The directories above it are this user's alone.
-    for d in (os.path.dirname(path), r.cfg["_run_dir"]):
+    for d in (os.path.dirname(path), r.run_dir):
         dst = os.stat(d)
         assert dst.st_uid == os.getuid() and stat.S_IMODE(dst.st_mode) == 0o700, (d, oct(dst.st_mode))
     pids = {r.pid(ROUTER_A): ROUTER_A, r.pid(ROUTER_B): ROUTER_B}

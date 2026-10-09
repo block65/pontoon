@@ -10,9 +10,6 @@ from pathlib import Path
 
 from pcaps import pcap_frames, tcp_flow, tcp_payload
 
-from pontoon.network import cfg_mac
-from pontoon.qemu import capture_file
-
 PRIMARY = "cache-1"
 REPLICAS = ("cache-2", "cache-3")
 CACHES = (PRIMARY, *REPLICAS)
@@ -95,7 +92,7 @@ def test_every_vm_has_its_own_mac_tap_and_address(pontoon_range):
     for name, seen in (("MAC", macs), ("TAP", taps), ("address", {vm: tuple(a) for vm, a in addrs.items()})):
         assert len(set(seen.values())) == len(VMS), f"{name}s not unique: {seen}"
     for vm in VMS:
-        assert macs[vm] == cfg_mac(r.cfg, vm, 0), f"{vm}: guest MAC {macs[vm]}, pontoon assigns {cfg_mac(r.cfg, vm, 0)}"
+        assert macs[vm] == r.mac(vm, 0), f"{vm}: guest MAC {macs[vm]}, pontoon assigns {r.mac(vm, 0)}"
         master = Path(f"/sys/class/net/{taps[vm]}/master")
         assert master.exists(), f"{vm}'s TAP {taps[vm]} is not enslaved to any bridge"
         assert master.resolve().name == bridge, f"{vm}'s TAP {taps[vm]} is on {master.resolve().name}, not {bridge}"
@@ -171,7 +168,7 @@ def test_capture_on_the_primary_sees_replication_to_each_replica(pontoon_range):
     r = pontoon_range
     primary_ip = _ip(r, PRIMARY)
     # QEMU writes cache-1's NIC traffic to a pcap in its state directory; reading it needs no root.
-    path = Path(capture_file(PRIMARY, NET))
+    path = r.capture_file(PRIMARY, NET)
     before = len(pcap_frames(path))
     _, token = _write_through_client(r)
 
@@ -185,7 +182,7 @@ def test_capture_on_the_primary_sees_replication_to_each_replica(pontoon_range):
     for vm in REPLICAS:
         to_replica = [f for f in carrying if f[2:4] == (primary_ip, REDIS_PORT) and f[4] == _ip(r, vm)]
         assert to_replica, f"no replication of the token from {primary_ip}:{REDIS_PORT} to {vm} in {path}"
-        assert {f[:2] for f in to_replica} == {(cfg_mac(r.cfg, PRIMARY, 0), cfg_mac(r.cfg, vm, 0))}, to_replica
+        assert {f[:2] for f in to_replica} == {(r.mac(PRIMARY, 0), r.mac(vm, 0))}, to_replica
     # Nothing carried it back towards the primary: replication runs one way.
     assert not [f for f in carrying if f[2] in {_ip(r, vm) for vm in REPLICAS}], carrying
 

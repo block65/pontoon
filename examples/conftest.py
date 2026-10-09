@@ -11,10 +11,15 @@ TAPs are its own and `pontoon down` stops nothing else.
 
 Needs KVM, QEMU and Docker, and the example's host bridges and TAPs, which only
 root can create; the fixture fails with the exact command when they are missing.
+
+The checks run `python -m pontoon` unless PONTOON_BIN names another pontoon
+executable; PONTOON_RS, `all` (the default) or a comma list of subcommands,
+picks which commands go to it, the rest to `python -m pontoon`.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
@@ -25,15 +30,9 @@ import time
 import urllib.request
 from pathlib import Path
 from typing import Any
-from unittest import mock
 
+import contract
 import pytest
-
-from pontoon.cli import EXEC_FAILED_STATUS
-from pontoon.compose import parse_compose
-from pontoon.network import cfg_bridge, cfg_tap, foreign_ifaces, iface_exists
-from pontoon.project import ENV_PROJECT_NAME, apply_project, normalize_name
-from pontoon.qemu import mcp_sock, pid_file, qemu_log, vm_log, vm_pid
 
 # Healthy-path budgets. These are the slack a ~1 s microVM boot gets; a step
 # that needs longer has found a problem.
@@ -42,25 +41,36 @@ UP_TIMEOUT_S = 180
 HTTP_TIMEOUT_S = 5
 
 
+def pontoon_argv(subcommand: str) -> list[str]:
+    """The pontoon that runs `subcommand`: PONTOON_BIN where PONTOON_RS selects it, else this Python's."""
+    binary, rs = os.environ.get("PONTOON_BIN"), os.environ.get("PONTOON_RS", "all")
+    if "PONTOON_RS" in os.environ and not binary:
+        pytest.fail("PONTOON_RS is set but PONTOON_BIN is not", pytrace=False)
+    if binary and (rs == "all" or subcommand in rs.split(",")):
+        return [binary]
+    return [sys.executable, "-m", "pontoon"]
+
+
 class Range:
     """One example topology, driven only through the pontoon CLI."""
 
     def __init__(self, example_dir: Path) -> None:
         self.dir = example_dir
         self.compose = example_dir / "pontoon.yml"
-        self.project = normalize_name(example_dir.name)
+        self.project = contract.project_name(example_dir.name)
         # The project comes from -p only, never the caller's shell.
-        self.env = {k: v for k, v in os.environ.items() if k != ENV_PROJECT_NAME}
-        self.cfg: dict[str, Any] = parse_compose(str(self.compose))
+        self.env = {k: v for k, v in os.environ.items() if k != "PONTOON_PROJECT_NAME"}
+        self.cfg: dict[str, Any] = json.loads(self.pontoon("config").stdout)
+        self.run_dir = contract.runtime_dir(self.project)
+        self.state_dir = contract.state_dir(self.project)
+        self.links = {n for n, net in self.cfg["networks"].items() if (net or {}).get("link")}
         self.up_output = ""
-        with mock.patch.dict(os.environ, self.env, clear=True):
-            apply_project(self.cfg, self.project)
 
     def pontoon(
         self, *args: str, timeout: float = 60, check: bool = True, env: dict[str, str] | None = None
     ) -> subprocess.CompletedProcess[str]:
         """Run pontoon on this example; `env` adds to its shell environment, as `VAR=value pontoon ...` would."""
-        cmd = [sys.executable, "-m", "pontoon", "-p", self.project, *args]
+        cmd = [*pontoon_argv(args[0]), "-p", self.project, *args]
         proc = subprocess.run(
             cmd, cwd=self.dir, env={**self.env, **(env or {})}, capture_output=True, text=True, timeout=timeout
         )
@@ -75,7 +85,7 @@ class Range:
     def exec(self, vm: str, command: str, user: str = "root", expect_rc: int | None = 0, timeout: int = 10) -> str:
         """Run a command in the VM via `pontoon exec`, returning its output."""
         proc = self.pontoon("exec", "--user", user, "--timeout", str(timeout), vm, command, check=False)
-        if proc.returncode == EXEC_FAILED_STATUS:
+        if proc.returncode == contract.EXEC_FAILED_STATUS:
             pytest.fail(f"`pontoon exec` could not run `{command}` on {vm} (as {user}):\n{proc.stderr}", pytrace=False)
         if expect_rc is not None and proc.returncode != expect_rc:
             pytest.fail(
@@ -99,9 +109,22 @@ class Range:
         return re.findall(r"\binet (\S+)", out)
 
     def pid(self, vm: str) -> int:
-        pid = vm_pid(vm)
-        assert pid, f"{vm} has no QEMU holding the lock on {pid_file(vm)}"
+        pid = contract.vm_pid(self.project, vm)
+        assert pid, f"{vm} has no running QEMU named in {self.run_dir / vm / 'pid'}"
         return pid
+
+    def position(self, vm: str) -> int:
+        return list(self.cfg["services"]).index(vm)
+
+    def mac(self, vm: str, index: int) -> str:
+        """The MAC pontoon gives `vm`'s `index`th interface."""
+        return contract.mac(self.position(vm), index)
+
+    def capture_file(self, vm: str, network: str) -> Path:
+        return self.state_dir / vm / f"{network}.pcap"
+
+    def vm_log(self, vm: str) -> Path:
+        return self.state_dir / vm / "console.log"
 
     def vm_ps_status(self, vm: str) -> str:
         """The first word `pontoon ps` reports for `vm`."""
@@ -137,28 +160,32 @@ class Range:
             return resp.status, resp.read().decode(errors="replace")
 
     def bridge(self, network: str) -> str:
-        return cfg_bridge(self.cfg, network)
+        return contract.bridge(self.project, network)
 
     def tap(self, vm: str, network: str) -> str:
-        return cfg_tap(self.cfg, vm, list(self.cfg["services"][vm]["networks"]).index(network))
+        return contract.tap(
+            self.project, self.position(vm), vm, list(self.cfg["services"][vm]["networks"]).index(network)
+        )
 
     def preflight(self) -> None:
-        links = set(self.cfg.get("_links", {}))
-        missing = [self.bridge(n) for n in self.cfg["networks"] if n not in links and not iface_exists(self.bridge(n))]
-        missing += [
+        ifaces = [self.bridge(n) for n in self.cfg["networks"] if n not in self.links]
+        ifaces += [
             self.tap(vm, net)
             for vm, svc in self.cfg["services"].items()
             for net in svc.get("networks") or {}
-            if net not in links and not iface_exists(self.tap(vm, net))
+            if net not in self.links
         ]
+        missing = [i for i in ifaces if not Path(f"/sys/class/net/{i}").exists()]
         if missing:
             # -p, not PONTOON_PROJECT_NAME: sudo drops the environment.
+            cmd = [*pontoon_argv("network"), "-f", str(self.compose), "-p", self.project, "network", "up"]
             pytest.fail(
                 f"host network for project {self.project} missing ({', '.join(missing)}); as root run:\n"
-                f"  sudo {sys.executable} -m pontoon -f {self.compose} -p {self.project} network up",
+                f"  sudo {shlex.join(cmd)}",
                 pytrace=False,
             )
-        foreign = foreign_ifaces(self.cfg)
+        alias = contract.iface_alias(self.project, self.compose)
+        foreign = [(i, a) for i in ifaces if (a := Path(f"/sys/class/net/{i}/ifalias").read_text().strip()) != alias]
         if foreign:
             pytest.fail(
                 f"interfaces named for project {self.project} belong to something else: {foreign}", pytrace=False
@@ -169,7 +196,7 @@ class Range:
         shutil.rmtree(dest, ignore_errors=True)
         dest.mkdir(parents=True)
         for vm in self.cfg["services"]:
-            for src in (Path(vm_log(vm)), Path(qemu_log(vm))):
+            for src in (self.state_dir / vm / "console.log", self.state_dir / vm / "qemu.log"):
                 if src.exists():
                     shutil.copy2(src, dest / f"{vm}-{src.name}")
         return dest
@@ -192,7 +219,7 @@ def pontoon_range(request: pytest.FixtureRequest):
         yield r
     finally:
         # The console's lock file appears the first time anything falls back to the console.
-        console_used = [vm for vm in r.cfg["services"] if os.path.exists(mcp_sock(vm) + ".lock")]
+        console_used = [vm for vm in r.cfg["services"] if contract.console_used(r.project, vm)]
         logs = r.save_logs()
         r.pontoon("down", check=False)
         print(f"\nVM logs kept in {logs}")
