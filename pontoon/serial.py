@@ -6,6 +6,7 @@ import fcntl
 import logging
 import os
 import re
+import secrets
 import shlex
 import socket
 import time
@@ -284,12 +285,17 @@ def _await_sentinel(s: socket.socket, sentinel: str, deadline: float, out: _Capp
     return None
 
 
+def _marker(kind: str) -> str:
+    """A marker the guest cannot predict, so guest output cannot forge one."""
+    return f"__PONTOON_{kind}_{time.time_ns()}_{secrets.token_hex(16)}__"
+
+
 def _probe(s: socket.socket, timeout_s: float) -> tuple[int, bool]:
     """Ask the guest shell to echo a marker. Returns (bytes read, answered).
 
     The quotes split the marker so an echoed command line cannot match it.
     """
-    marker = f"__PONTOON_PROBE_{time.time_ns()}__"
+    marker = _marker("PROBE")
     s.sendall(f'echo "{marker[:10]}""{marker[10:]}"\n'.encode())
     return _drain(s, until=marker.encode(), max_seconds=timeout_s)
 
@@ -479,7 +485,7 @@ def serial_exec(vm_name: str, command: str, timeout_s: int = EXEC_TIMEOUT_S, use
     """Run a command in a VM via the MCP serial channel. Returns (output, exit status)."""
     _audit_log(vm_name, "REQ", command)
 
-    sentinel = f"__PONTOON_END_{int(time.time())}__"
+    sentinel = _marker("END")
 
     s = _mcp_connect(vm_name)
     _drain(s)

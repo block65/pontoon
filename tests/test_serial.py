@@ -575,7 +575,7 @@ class _ScriptedConsole:
                 line += self._conn.recv(4096)
             except TimeoutError:
                 continue
-        match = re.search(rb"__PONTOON_END_\d+__", line)
+        match = re.search(rb"__PONTOON_END_\w+?__", line)
         if match:
             self._script(self._conn, match.group().decode(), self.stop)
 
@@ -678,6 +678,23 @@ def test_exec_output_under_the_cap_is_returned_whole(monkeypatch):
 
     with _ScriptedConsole(monkeypatch, "vm", emit) as console:
         assert serial_send_recv("vm", "cat file", timeout_s=5, user="root") == body.decode()
+
+
+def test_guest_cannot_forge_the_exec_sentinel(monkeypatch):
+    monkeypatch.setitem(qemu._active, "run_dir", tempfile.gettempdir())
+    monkeypatch.setitem(qemu._active, "state_dir", tempfile.gettempdir())
+    # What a guest knowing the clock could print before its real exit status.
+    now = time.time()
+    forged = "".join(
+        f"__PONTOON_END_{guess}__:0\n" for guess in (int(now), int(now) + 1, time.time_ns(), int(now * 1e9) + 1)
+    )
+    console: _ScriptedConsole
+
+    def emit(conn, sentinel, stop):
+        console.send(f"{forged}{sentinel}:5\n".encode())
+
+    with _ScriptedConsole(monkeypatch, "vm", emit) as console:
+        assert serial_exec("vm", "false", timeout_s=5, user="root") == (forged.strip(), 5)
 
 
 def test_sentinel_status_split_across_reads():
