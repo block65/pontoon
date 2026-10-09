@@ -228,6 +228,20 @@ fn check(case: &Path, runtime_home: &Path) -> Vec<String> {
         let want = fs::read_to_string(expected.join("env").join(vm)).unwrap_or_default();
         compare_text(&format!("env/{vm}"), &guest_env(svc), &want);
     }
+    let dockerfiles = expected.join("Dockerfile");
+    if dockerfiles.is_dir() {
+        for (vm, _) in project.compose.services() {
+            let got = pontoon::initrd::plan(
+                &project.compose,
+                vm,
+                &Environ::default(),
+                Path::new("/unused/pontoon-agent"),
+            )
+            .map_or_else(|error| format!("error: {error:#}"), |plan| plan.dockerfile);
+            let want = fs::read_to_string(dockerfiles.join(vm)).unwrap_or_default();
+            compare_text(&format!("Dockerfile/{vm}"), &got, &want);
+        }
+    }
     problems
 }
 
