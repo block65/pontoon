@@ -16,6 +16,7 @@ from pontoon.environment import (
     service_environment,
     warn_unset,
 )
+from pontoon.paths import NAME_RE, RESERVED_NAMES
 
 
 def parse_compose(path: str) -> dict[str, Any]:
@@ -49,6 +50,7 @@ def parse_compose(path: str) -> dict[str, Any]:
         "_path": str(Path(path).resolve()),
     }
 
+    _validate_names(cfg)
     _resolve_environments(cfg, base, lookup)
     cfg["_links"] = _resolve_links(cfg)
     _reject_masquerade(cfg)
@@ -79,6 +81,27 @@ def _resolve_environments(cfg: dict[str, Any], base: Path, lookup: Lookup) -> No
         svc.pop("environment", None)
         if env:
             svc["environment"] = env
+
+
+def _validate_names(cfg: dict[str, Any]) -> None:
+    """Refuse service and network names that are not a plain path component, or that pontoon's own files take."""
+    problems: list[str] = []
+    networks = dict.fromkeys(cfg["networks"])
+    for vm_name, svc in cfg["services"].items():
+        networks.update(dict.fromkeys(svc.get("networks") or {}))
+        if isinstance(vm_name, str) and vm_name in RESERVED_NAMES:
+            problems.append(f"service name {vm_name!r} is reserved for pontoon's runtime files — rename the service")
+    for kind, names in (("service", cfg["services"]), ("network", networks)):
+        for name in names:
+            if not isinstance(name, str) or not NAME_RE.fullmatch(name):
+                problems.append(
+                    f"invalid {kind} name {name!r}: must be lowercase letters, digits, '-' or '_', "
+                    "starting with a letter or digit"
+                )
+    if problems:
+        for problem in problems:
+            print(f"error: {problem}", file=sys.stderr)
+        raise SystemExit(1)
 
 
 def _resolve_links(cfg: dict[str, Any]) -> dict[str, dict[str, str]]:

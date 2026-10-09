@@ -15,6 +15,7 @@ from pathlib import Path
 from pcaps import ipv4_hosts, pcap_frames, tcp_flow
 
 from pontoon.network import host_addresses, mac_for_vm
+from pontoon.qemu import capture_file
 
 CLIENT = "client"
 ROUTER = "router"
@@ -67,8 +68,8 @@ def _masquerade_packets(r) -> int:
     return hits[0]
 
 
-def _capture(r, vm: str, net: str) -> Path:
-    return Path(r.pontoon("capture", vm, "-n", net, "--path").stdout.strip())
+def _capture(vm: str, net: str) -> Path:
+    return Path(capture_file(vm, net))
 
 
 @contextmanager
@@ -185,9 +186,9 @@ def test_client_fetches_from_inet_through_router_nat(pontoon_range):
     r = pontoon_range
     client_ip, router_wan, inet_ip = _ip(r, CLIENT, LAN), _ip(r, ROUTER, WAN), _ip(r, INET, WAN)
     caps = {
-        "router-lan": _capture(r, ROUTER, LAN),
-        "router-wan": _capture(r, ROUTER, WAN),
-        "inet-wan": _capture(r, INET, WAN),
+        "router-lan": _capture(ROUTER, LAN),
+        "router-wan": _capture(ROUTER, WAN),
+        "inet-wan": _capture(INET, WAN),
     }
     before = {k: len(pcap_frames(p)) for k, p in caps.items()}
     nat_before = _masquerade_packets(r)

@@ -144,7 +144,7 @@ logind removes `/run/user/<uid>` when the user's last session ends, unless linge
 
 ### Services
 
-Each service is a QEMU microVM. Fields:
+Each service is a QEMU microVM. Service and network names, like project names, are lowercase letters, digits, `-` and `_`, starting with a letter or digit. `compose` and `links` are taken by the project's runtime directory and cannot name a service. Fields:
 
 | Field | Description |
 |---|---|
@@ -226,7 +226,12 @@ services:
         capture: true            # or {snaplen: 128} to keep only each frame's first 128 bytes
 ```
 
-Capture is off by default. The pcap grows for as long as the VM runs; `snaplen` bounds the cost per frame. The file is `<network>.pcap` in the VM's state directory (`$XDG_STATE_HOME/pontoon/<project>/<vm>/`, see [Where VM state lives](#where-vm-state-lives)), started empty on each launch. `pontoon down` keeps it; `pontoon down --purge` removes it. `pontoon capture` reads it.
+Capture is off by default. The pcap grows for as long as the VM runs; `snaplen` bounds the cost per frame. The file is `<network>.pcap` in the VM's state directory (`$XDG_STATE_HOME/pontoon/<project>/<vm>/`, see [Where VM state lives](#where-vm-state-lives)), started empty on each launch. `pontoon down` keeps it; `pontoon down --purge` removes it. Read it with any pcap reader:
+
+```sh
+tcpdump -r ~/.local/state/pontoon/<project>/<vm>/<network>.pcap -n tcp port 5432
+tshark -r ~/.local/state/pontoon/<project>/<vm>/<network>.pcap
+```
 
 ### Layers
 
@@ -321,7 +326,6 @@ Commands follow `docker compose` conventions where applicable. Global options: `
 | `sudo pontoon network up` | Create host bridges and TAPs. |
 | `sudo pontoon network down` | Remove host bridges and TAPs. |
 | `pontoon network tcpdump NETWORK [FILTER...]` | Capture traffic on a network's bridge, by network name (runs `sudo tcpdump`). |
-| `pontoon capture VM [-n NETWORK] [--path] [FILTER...]` | Decode the pcap QEMU writes for a VM's [captured](#packet-capture) network with `tcpdump -r`, or print its path for another reader. No root. `-n` is needed only when the VM captures more than one network. |
 
 ### MCP Server
 

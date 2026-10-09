@@ -32,7 +32,7 @@ pontoon build
 sudo pontoon network up    # create the bridge and both TAPs
 pontoon up                 # db first, web once db is healthy
 pontoon exec web "psql -tAc 'select 1'"   # PG* from web's environment
-pontoon capture db tcp port 5432   # db's traffic, from the pcap QEMU writes; no root
+tcpdump -r ~/.local/state/pontoon/app-db/db/app-db.pcap -n tcp port 5432   # db's traffic; no root
 ```
 
 ## Check

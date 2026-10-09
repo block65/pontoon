@@ -290,24 +290,6 @@ def test_overlong_link_socket_path_is_rejected(tmp_path, capsys):
     assert "links/" + "w" * 100 + ".sock exceeds" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("name", ["../escape", ".hidden"])
-def test_link_network_name_must_stay_in_the_links_directory(tmp_path, name):
-    path = tmp_path / "p" / "pontoon.yml"
-    path.parent.mkdir()
-    path.write_text(yaml.dump(_linked(name)))
-    with pytest.raises(SystemExit):
-        apply_project(parse_compose(str(path)))
-
-
-def test_service_named_like_the_links_directory_is_rejected(tmp_path, capsys):
-    path = tmp_path / "p" / "pontoon.yml"
-    path.parent.mkdir()
-    path.write_text(yaml.dump(_linked("wire", ("links", "b"))))
-    with pytest.raises(SystemExit):
-        apply_project(parse_compose(str(path)))
-    assert "'links' is taken" in capsys.readouterr().err
-
-
 # CLI.
 
 

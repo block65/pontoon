@@ -32,7 +32,7 @@ sudo pontoon network up    # both bridges and the four TAPs; no host address on 
 pontoon up
 pontoon exec client "wget -qO- http://10.20.4.10/"
 pontoon exec router "iptables -t nat -L POSTROUTING -v -n"   # the rule's counters
-pontoon capture inet -n wan tcp port 80   # sources are 10.20.4.1, never 10.20.3.10
+tcpdump -r ~/.local/state/pontoon/nat-office/inet/wan.pcap -n tcp port 80   # sources are 10.20.4.1, never 10.20.3.10
 ```
 
 ## Check

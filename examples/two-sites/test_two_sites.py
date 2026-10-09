@@ -13,7 +13,7 @@ from pathlib import Path
 from pcaps import ipv4_hosts, pcap_frames, tcp_flow
 
 from pontoon.network import mac_for_vm
-from pontoon.qemu import vm_log
+from pontoon.qemu import capture_file, vm_log
 
 INET = "inet"
 ROUTER_A = "router-a"
@@ -55,8 +55,8 @@ def _fetch(r, vm: str, url: str) -> tuple[int, str]:
     return rc, out.strip()
 
 
-def _capture(r, vm: str, net: str) -> Path:
-    return Path(r.pontoon("capture", vm, "-n", net, "--path").stdout.strip())
+def _capture(vm: str, net: str) -> Path:
+    return Path(capture_file(vm, net))
 
 
 def _iptables_packets(r, vm: str, table: str, chain: str, pattern: str) -> int:
@@ -205,9 +205,9 @@ def test_app_a_gets_a_row_from_db_b_which_sees_app_as_real_address(pontoon_range
     r = pontoon_range
     app_ip, db_ip = _ip(r, APP_A, SITE_A), _ip(r, DB_B, SITE_B)
     caps = {
-        "router-a-p2p": _capture(r, ROUTER_A, P2P),
-        "router-b-p2p": _capture(r, ROUTER_B, P2P),
-        "db-b-site-b": _capture(r, DB_B, SITE_B),
+        "router-a-p2p": _capture(ROUTER_A, P2P),
+        "router-b-p2p": _capture(ROUTER_B, P2P),
+        "db-b-site-b": _capture(DB_B, SITE_B),
     }
     before = {k: len(pcap_frames(p)) for k, p in caps.items()}
     allow_before, nat_before = _allow_packets(r), _masquerade_packets(r)
@@ -240,7 +240,7 @@ def test_masquerade_never_applies_on_the_link(pontoon_range):
     assert r.exec(APP_A, "psql -tAc 'select 1'").strip() == "1"
     router_a = {_ip(r, ROUTER_A, net) for net in (UP, P2P, SITE_A)}
     for vm in (ROUTER_A, ROUTER_B):
-        frames = pcap_frames(_capture(r, vm, P2P))
+        frames = pcap_frames(_capture(vm, P2P))
         to_db = [f for f in map(tcp_flow, frames) if f and f[4:] == (db_ip, PG_PORT)]
         assert to_db, f"{vm}'s p2p capture holds no TCP to {db_ip}:{PG_PORT}"
         assert {f[2] for f in to_db} == {app_ip}, to_db
@@ -258,7 +258,7 @@ def test_app_a_to_svc_b_is_dropped_at_router_b_and_counted(pontoon_range):
     rc, body = _fetch(r, DB_B, url)
     assert rc == 0 and "svc-b" in body, body
 
-    caps = {"router-b-p2p": _capture(r, ROUTER_B, P2P), "router-b-site-b": _capture(r, ROUTER_B, SITE_B)}
+    caps = {"router-b-p2p": _capture(ROUTER_B, P2P), "router-b-site-b": _capture(ROUTER_B, SITE_B)}
     before = {k: len(pcap_frames(p)) for k, p in caps.items()}
     drop_before = _drop_packets(r)
 
@@ -282,7 +282,7 @@ def test_app_a_to_svc_b_is_dropped_at_router_b_and_counted(pontoon_range):
 def test_site_b_cannot_open_a_connection_into_site_a_but_replies_to_app_a_pass(pontoon_range):
     r = pontoon_range
     app_ip, db_ip = _ip(r, APP_A, SITE_A), _ip(r, DB_B, SITE_B)
-    p2p_cap = _capture(r, ROUTER_B, P2P)
+    p2p_cap = _capture(ROUTER_B, P2P)
     before = len(pcap_frames(p2p_cap))
     established_before, out_before = _established_packets(r), _drop_out_packets(r)
 
@@ -308,9 +308,9 @@ def test_app_a_reaches_inet_as_router_a_and_never_as_itself(pontoon_range):
     r = pontoon_range
     app_ip, router_up, inet_ip = _ip(r, APP_A, SITE_A), _ip(r, ROUTER_A, UP), _ip(r, INET, UP)
     caps = {
-        "router-a-site-a": _capture(r, ROUTER_A, SITE_A),
-        "router-a-up": _capture(r, ROUTER_A, UP),
-        "inet-up": _capture(r, INET, UP),
+        "router-a-site-a": _capture(ROUTER_A, SITE_A),
+        "router-a-up": _capture(ROUTER_A, UP),
+        "inet-up": _capture(INET, UP),
     }
     before = {k: len(pcap_frames(p)) for k, p in caps.items()}
     nat_before = _masquerade_packets(r)

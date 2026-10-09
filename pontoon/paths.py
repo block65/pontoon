@@ -14,12 +14,21 @@ from __future__ import annotations
 
 import os
 import pwd
+import re
 
 APP = "pontoon"
 ROOT_RUNTIME_ROOT = "/run/pontoon"
 ROOT_STATE_ROOT = "/var/lib/pontoon"
 # Where logind (or elogind) makes each user's runtime directory.
 USER_RUNTIME_BASE = "/run/user"
+
+# Project, service and network names: each becomes a path component, and some a shell word.
+NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
+
+# Entries of a project's runtime directory beside its VMs' own, so no VM may take these names.
+OWNER_LINK = "compose"
+LINKS_DIR_NAME = "links"
+RESERVED_NAMES = frozenset({OWNER_LINK, LINKS_DIR_NAME})
 
 
 class PathError(RuntimeError):

@@ -12,6 +12,7 @@ from pathlib import Path
 from pcaps import pcap_frames, tcp_flow
 
 from pontoon.network import mac_for_vm
+from pontoon.qemu import capture_file
 
 DB = "db"
 WEB = "web"
@@ -120,8 +121,8 @@ def test_web_started_only_after_db_was_healthy(pontoon_range):
 def test_capture_on_db_sees_web_reach_db(pontoon_range):
     r = pontoon_range
     web_ip, db_ip = _ip(r, WEB), _ip(r, DB)
-    # pontoon names the pcap QEMU writes for db's NIC; reading it needs no root.
-    path = Path(r.pontoon("capture", DB, "--path").stdout.strip())
+    # QEMU writes db's NIC traffic to a pcap in db's state directory; reading it needs no root.
+    path = Path(capture_file(DB, NET))
     before = len(pcap_frames(path))
     r.exec(WEB, _psql(WEB, "SELECT 1"))
 
@@ -129,10 +130,6 @@ def test_capture_on_db_sees_web_reach_db(pontoon_range):
     to_db = [f for f in flows if f and f[2] == web_ip and f[4:] == (db_ip, PG_PORT)]
     assert to_db, f"no TCP from {web_ip} to {db_ip}:{PG_PORT} in {path}; saw {[f for f in flows if f]}"
     assert {f[:2] for f in to_db} == {(mac_for_vm(WEB, 0), mac_for_vm(DB, 0))}, to_db
-
-    # The CLI decodes the same capture with tcpdump, filter and all.
-    out = r.pontoon("capture", DB, f"src host {web_ip} and tcp dst port {PG_PORT}").stdout
-    assert re.search(rf"\b{re.escape(web_ip)}\.\d+ > {re.escape(db_ip)}\.{PG_PORT}:", out), out
 
 
 def test_doctor_passes_at_configured_memory(pontoon_range):

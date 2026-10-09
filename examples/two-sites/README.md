@@ -66,8 +66,8 @@ pontoon exec app-a "wget -T 2 -qO- http://10.20.7.20/"          # dropped at rou
 pontoon exec router-b "iptables -L FORWARD -v -n"               # the DROP's counter rises
 pontoon exec db-b "wget -T 2 -qO- http://10.20.6.10/"           # site B starts nothing into site A
 pontoon exec app-a "wget -qO- http://10.20.5.10/"               # via router-a's NAT
-pontoon capture inet -n up tcp port 80       # sources are 10.20.5.1, never 10.20.6.10
-pontoon capture router-b -n p2p tcp port 5432   # sources are 10.20.6.10
+tcpdump -r ~/.local/state/pontoon/two-sites/inet/up.pcap -n tcp port 80          # sources are 10.20.5.1, never 10.20.6.10
+tcpdump -r ~/.local/state/pontoon/two-sites/router-b/p2p.pcap -n tcp port 5432   # sources are 10.20.6.10
 ```
 
 ## Check

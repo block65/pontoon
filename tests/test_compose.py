@@ -126,6 +126,46 @@ def test_link_network_rejects_three_vms(tmp_path):
 # ── parse_duration ────────────────────────────────────────────────────────────
 
 
+BAD_NAMES = ["../escape", ".hidden", "a/b", "x;touch pwned", "$(id)", "a b", "Upper", "-lead", "web\n", 7]
+
+
+@pytest.mark.parametrize("bad", BAD_NAMES)
+def test_bad_service_name_is_rejected(tmp_path, capsys, bad):
+    compose = _write_compose(tmp_path, {"services": {bad: {"layers": ["base"]}}})
+    with pytest.raises(SystemExit):
+        parse_compose(compose)
+    assert f"invalid service name {bad!r}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("bad", BAD_NAMES)
+def test_bad_network_name_is_rejected(tmp_path, capsys, bad):
+    compose = _write_compose(
+        tmp_path,
+        {
+            "networks": {bad: {"subnet": "10.0.0.0/24"}},
+            "services": {"vm": {"networks": {bad: {"ipv4_address": "10.0.0.10"}}}},
+        },
+    )
+    with pytest.raises(SystemExit):
+        parse_compose(compose)
+    assert f"invalid network name {bad!r}" in capsys.readouterr().err
+
+
+def test_bad_network_name_only_attached_is_rejected(tmp_path, capsys):
+    compose = _write_compose(tmp_path, {"services": {"vm": {"networks": {"../x": {"capture": True}}}}})
+    with pytest.raises(SystemExit):
+        parse_compose(compose)
+    assert "invalid network name '../x'" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("reserved", ["compose", "links"])
+def test_service_named_like_a_runtime_dir_entry_is_rejected(tmp_path, capsys, reserved):
+    compose = _write_compose(tmp_path, {"services": {reserved: {"layers": ["base"]}}})
+    with pytest.raises(SystemExit):
+        parse_compose(compose)
+    assert f"service name {reserved!r} is reserved" in capsys.readouterr().err
+
+
 def test_parse_duration_seconds():
     assert parse_duration("5s") == 5
     assert parse_duration("30s") == 30

@@ -21,7 +21,7 @@ services:
     networks:
       app-db:
         ipv4_address: 10.20.2.10
-        # QEMU writes db's traffic to a pcap, read with `pontoon capture db`.
+        # QEMU writes db's traffic to ~/.local/state/pontoon/app-db/db/app-db.pcap.
         capture: true
     kernel_args:
       svc.start: postgres

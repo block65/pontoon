@@ -104,6 +104,25 @@ def resolve_init(base_dir: Path, stdlib_init: Path) -> Path:
     return stdlib_init
 
 
+def _pack_initrd(rootfs_dir: Path, initrd_path: Path) -> None:
+    """`find . | cpio -o -H newc | gzip -1` in rootfs_dir, every file owned by root."""
+    with open(initrd_path, "wb") as out:
+        find = subprocess.Popen(["find", "."], cwd=rootfs_dir, stdout=subprocess.PIPE)
+        cpio = subprocess.Popen(
+            ["cpio", "-o", "-H", "newc", "--quiet", "--owner", "0:0"],
+            cwd=rootfs_dir,
+            stdin=find.stdout,
+            stdout=subprocess.PIPE,
+        )
+        gzip = subprocess.Popen(["gzip", "-1"], stdin=cpio.stdout, stdout=out)
+        # Only the next process in the pipe holds each read end, so a writer sees EPIPE if its reader dies.
+        find.stdout.close()  # type: ignore[union-attr]
+        cpio.stdout.close()  # type: ignore[union-attr]
+        for proc in (find, cpio, gzip):
+            if proc.wait() != 0:
+                raise subprocess.CalledProcessError(proc.returncode, proc.args)
+
+
 def build_layers(cfg: dict[str, Any], base_dir: Path, only: str | None = None) -> None:
     """Build per-VM initrds from layer definitions.
 
@@ -236,11 +255,7 @@ def build_layers(cfg: dict[str, Any], base_dir: Path, only: str | None = None) -
 
         # Pack initrd
         initrd_path = build_dir / f"initrd-{vm_name}.gz"
-        subprocess.run(
-            f"(cd '{rootfs_dir}' && find . | cpio -o -H newc --quiet --owner 0:0) | gzip -1 > '{initrd_path}'",
-            shell=True,
-            check=True,
-        )
+        _pack_initrd(rootfs_dir, initrd_path)
         size_kb = initrd_path.stat().st_size // 1024
         print(f"  [{vm_name}] → {initrd_path.name} ({size_kb} KB)", flush=True)
 

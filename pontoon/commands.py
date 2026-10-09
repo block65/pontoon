@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from pontoon.color import bold, err, good, hi, warn
-from pontoon.compose import parse_memory, resolve_vm
+from pontoon.compose import parse_memory
 from pontoon.layers import build_layers, runtime_memory_mb
 from pontoon.network import cfg_bridge, check_network, iface_exists, setup_network, teardown_network
 from pontoon.paths import ensure_dir
@@ -32,8 +32,6 @@ from pontoon.qemu import (
     NOT_CREATED,
     audit_log,
     booted_stale,
-    capture_file,
-    captured_networks,
     close_link_sockets,
     console_sock,
     env_changed,
@@ -765,46 +763,6 @@ def cmd_tcpdump(cfg: dict[str, Any], network: str, filters: list[str]) -> None:
     os.execvp("sudo", cmd)
 
 
-def resolve_capture(cfg: dict[str, Any], vm: str, network: str | None) -> str:
-    """The pcap QEMU writes for a VM's network, or ValueError saying why there is none."""
-    vm_name = resolve_vm(cfg, vm)
-    if vm_name is None:
-        raise ValueError(f"unknown VM or IP {vm!r}")
-    captured = captured_networks(cfg["services"][vm_name])
-    if network is None:
-        if len(captured) != 1:
-            if not captured:
-                raise ValueError(
-                    f"{vm_name} captures no network; set `capture: true` on one of its networks in pontoon.yml"
-                )
-            raise ValueError(f"{vm_name} captures {', '.join(captured)}; name one with --network")
-        network = captured[0]
-    elif network not in captured:
-        if network not in (cfg["services"][vm_name].get("networks") or {}):
-            raise ValueError(f"{vm_name} is not attached to network {network!r}")
-        raise ValueError(f"{vm_name} does not capture {network}; set `capture: true` on it in pontoon.yml")
-    path = capture_file(vm_name, network)
-    if not os.path.exists(path):
-        raise ValueError(f"no capture at {path}; is {vm_name} running?")
-    return path
-
-
-def cmd_capture(cfg: dict[str, Any], vm: str, network: str | None, path_only: bool, filters: list[str]) -> None:
-    try:
-        path = resolve_capture(cfg, vm, network)
-    except ValueError as e:
-        print(f"error: {e}", file=sys.stderr)
-        raise SystemExit(1) from e
-    if path_only:
-        print(path, flush=True)
-        return
-    if shutil.which("tcpdump") is None:
-        print(f"error: tcpdump not in PATH; open {path} with another pcap reader", file=sys.stderr)
-        raise SystemExit(1)
-    # Reading a file needs no privileges, unlike capturing on the bridge.
-    os.execvp("tcpdump", ["tcpdump", "-r", path, "-n", "-e", *filters])
-
-
 def cmd_watch(cfg: dict[str, Any]) -> None:
     if subprocess.run(["which", "tmux"], capture_output=True).returncode != 0:
         print("error: tmux not installed", file=sys.stderr)
@@ -827,8 +785,8 @@ def cmd_watch(cfg: dict[str, Any]) -> None:
 
     def interactive_cmd(vm: str) -> str:
         return (
-            f"while true; do echo 'Connecting to {vm}...'; "
-            f"{sys.executable} {script_path} -f {shlex.quote(cfg['_path'])} -p {cfg['_project']} console {vm}; "
+            f"while true; do echo {shlex.quote(f'Connecting to {vm}...')}; "
+            f"{shlex.join([sys.executable, script_path, '-f', cfg['_path'], '-p', cfg['_project'], 'console', vm])}; "
             f"echo 'Disconnected. Reconnecting in 1s...'; sleep 1; done"
         )
 

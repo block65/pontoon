@@ -14,9 +14,17 @@ from pathlib import Path
 from typing import Any
 
 from pontoon.network import cfg_bridge, cfg_tap
-from pontoon.paths import PathError, ensure_dir, give_to_owner, owner_uid, runtime_root, state_root
+from pontoon.paths import (
+    NAME_RE,
+    OWNER_LINK,
+    PathError,
+    ensure_dir,
+    give_to_owner,
+    owner_uid,
+    runtime_root,
+    state_root,
+)
 from pontoon.qemu import (
-    LINKS_DIR_NAME,
     VSOCK_CID_BASE,
     cid_for_vm,
     console_sock,
@@ -33,13 +41,8 @@ from pontoon.qemu import (
     set_active_project,
 )
 
-# Names the compose file that owns a project's runtime directory.
-OWNER_LINK = "compose"
-
 ENV_PROJECT_NAME = "PONTOON_PROJECT_NAME"
 ENV_CID_BASE = "PONTOON_CID_BASE"
-
-_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
 # AF_UNIX sun_path is 108 bytes including the terminating NUL.
 _UNIX_PATH_MAX = 107
@@ -60,7 +63,7 @@ def resolve_project_name(cli_name: str | None, env_name: str | None, yml_name: A
     for source, value in (("-p/--project-name", cli_name), (ENV_PROJECT_NAME, env_name), ("name:", yml_name)):
         if value in (None, ""):
             continue
-        if not isinstance(value, str) or not _NAME_RE.match(value):
+        if not isinstance(value, str) or not NAME_RE.fullmatch(value):
             print(
                 f"error: invalid project name {value!r} from {source}: "
                 "must be lowercase letters, digits, '-' or '_', starting with a letter or digit",
@@ -108,12 +111,8 @@ def _check_names(cfg: dict[str, Any]) -> None:
                     problems.append(
                         f"socket path {sock} exceeds {_UNIX_PATH_MAX} bytes — use a shorter project or VM name"
                     )
-    if LINKS_DIR_NAME in cfg["services"] and cfg.get("_links"):
-        problems.append(f"service name {LINKS_DIR_NAME!r} is taken by the project's link sockets — rename the service")
     for net_name in cfg.get("_links", {}):
-        if "/" in net_name or net_name.startswith("."):
-            problems.append(f"link network name {net_name!r} must not contain '/' or start with '.'")
-        elif cfg["_run_dir"] is not None and len(link_sock(net_name).encode()) > _UNIX_PATH_MAX:
+        if cfg["_run_dir"] is not None and len(link_sock(net_name).encode()) > _UNIX_PATH_MAX:
             problems.append(
                 f"socket path {link_sock(net_name)} exceeds {_UNIX_PATH_MAX} bytes — use a shorter project or network name"
             )
