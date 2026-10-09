@@ -340,40 +340,26 @@ Commands follow `docker compose` conventions where applicable. Global options: `
 pontoon mcp
 ```
 
-Starts a [Model Context Protocol](https://modelcontextprotocol.io/) server on stdio. This exposes VM control tools to AI agents (Claude Code, etc.) over JSON-RPC 2.0.
+Starts a [Model Context Protocol](https://modelcontextprotocol.io/) server on stdio for AI agents (Claude Code, etc.): one JSON-RPC 2.0 message per line, stdout carrying nothing else. It speaks protocol revision 2026-07-28 to a client that sends per-request `_meta` (and answers `server/discover`), and the `initialize` handshake revisions 2024-11-05 through 2025-11-25 to one that does not.
+
+Each tool call reads `pontoon.yml` afresh, so an edit applies from the next call. A tool that fails returns its error as the call's result with `isError` set; the server keeps running.
 
 MCP tools:
 
 | Tool | Description |
 |---|---|
 | `helo` | Server health check. Returns version and VM count. |
-| `vm_helo` | Test connectivity to a specific VM. |
+| `topology_get` | The resolved topology as JSON, `environment` values blanked and `env_file` left out. |
+| `range_up` / `range_down` / `range_status` | `pontoon up`, `down` and `ps` for the whole project. |
 | `vm_exec` | Run a command inside a VM. A non-zero exit status is appended as `[exit status N]`. |
-| `vm_exec_bg` | Run a background command. Checks binary exists first. |
-| `vm_tail` | Read a background command's log file. |
-| `vm_cp` | Copy a file from the project directory into a VM via 9p share. |
-| `vm_bulk_exec` | Run a command on multiple VMs in parallel. |
-| `vm_ps` | List processes inside a VM. |
-| `vm_pkill` | Signal processes by pattern inside a VM. |
+| `vm_bulk_exec` | Run a command on several VMs, at most 8 at once. |
+| `vm_cp` | Copy a file from the project directory into a VM via its 9p share. |
 | `vm_logs` | Read a VM's host-side console log. |
-| `vm_console_stream` | Read raw serial output for N seconds. |
 | `vm_restart` | Restart a single VM. |
-| `topology_get` | Return the parsed topology as JSON, with `environment` values blanked. |
-| `range_up` / `range_down` / `range_status` | Lifecycle control. |
 
-All VM-targeting tools accept an IP address or hostname.
+All VM-targeting tools accept a VM name or IPv4 address. Each call and its result are appended to `mcp-audit.log` in the project's state directory, one line each, which `pontoon logs` follows alongside the VMs.
 
 An MCP client has root in every guest: it chooses the user `vm_exec` runs as, and `vm_cp` writes as root. pontoon does not restrict what it runs inside a VM.
-
-`defaults.mcp.hide_tools` removes tools from the MCP listing:
-
-```yaml
-defaults:
-  mcp:
-    hide_tools:
-      - topology_get
-      - range_status
-```
 
 ## Architecture
 
