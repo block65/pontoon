@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from pontoon.network import cfg_bridge, cfg_tap
+from pontoon.network import cfg_bridge, cfg_mac, cfg_tap
 from pontoon.paths import (
     NAME_RE,
     OWNER_LINK,
@@ -93,15 +93,19 @@ def resolve_cid_base(env_value: str | None, vsock_cfg: Any) -> int:
 
 
 def _check_names(cfg: dict[str, Any]) -> None:
-    """Hashed interface names can collide within a project; socket paths can run too long or out of their directory."""
+    """Interface names and MACs must be unique within a project; socket paths can run too long or out of their directory."""
     seen: dict[str, str] = {}
     problems: list[str] = []
     for vm_name, svc in cfg["services"].items():
         for iface_idx, net_name in enumerate((svc.get("networks") or {}).keys()):
+            label = f"{vm_name} interface {iface_idx}"
+            mac = cfg_mac(cfg, vm_name, iface_idx)
+            if mac in seen:
+                problems.append(f"MAC {mac} is shared by {seen[mac]} and {label}")
+            seen[mac] = label
             if net_name in cfg.get("_links", {}):
                 continue
             tap = cfg_tap(cfg, vm_name, iface_idx)
-            label = f"{vm_name} interface {iface_idx}"
             if tap in seen:
                 problems.append(f"TAP name {tap} is shared by {seen[tap]} and {label}")
             seen[tap] = label

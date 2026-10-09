@@ -14,7 +14,7 @@ from pathlib import Path
 
 from pcaps import ipv4_hosts, pcap_frames, tcp_flow
 
-from pontoon.network import host_addresses, mac_for_vm
+from pontoon.network import cfg_mac, host_addresses
 from pontoon.qemu import capture_file
 
 CLIENT = "client"
@@ -209,11 +209,11 @@ def test_client_fetches_from_inet_through_router_nat(pontoon_range):
 
     # On the LAN the request still carries client's address...
     lan_seen = {f[:3] for f in to_inet["router-lan"]}
-    assert lan_seen == {(mac_for_vm(CLIENT, 0), mac_for_vm(ROUTER, 0), client_ip)}, to_inet["router-lan"]
+    assert lan_seen == {(cfg_mac(r.cfg, CLIENT, 0), cfg_mac(r.cfg, ROUTER, 0), client_ip)}, to_inet["router-lan"]
     # ...and on the WAN, router's, sent from router's WAN NIC.
     for k in ("router-wan", "inet-wan"):
         assert to_inet[k], f"no TCP to {inet_ip}:{HTTP_PORT} in {caps[k]}"
-        assert {(f[0], f[2]) for f in to_inet[k]} == {(mac_for_vm(ROUTER, 1), router_wan)}, to_inet[k]
+        assert {(f[0], f[2]) for f in to_inet[k]} == {(cfg_mac(r.cfg, ROUTER, 1), router_wan)}, to_inet[k]
 
     # client's LAN address never appears on the WAN, in this fetch or before it.
     for k, frames in (("router-wan", new["router-wan"]), ("inet-wan", pcap_frames(caps["inet-wan"]))):

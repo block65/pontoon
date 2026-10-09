@@ -24,20 +24,24 @@ def _hex(value: str, n: int) -> str:
     return hashlib.sha1(value.encode()).hexdigest()[:n]
 
 
-def mac_for_vm(vm_name: str, iface_idx: int) -> str:
-    # Not project-scoped: each project has its own bridges, so equal MACs in
-    # two projects never share an L2 segment.
-    h = hashlib.sha1(vm_name.encode()).digest()
-    return f"52:54:00:{h[0]:02x}:{h[1]:02x}:{iface_idx + 1:02x}"
+def mac_for_vm(vm_idx: int, iface_idx: int) -> str:
+    """MAC for a VM interface: the VM's position in services, then the interface index.
+
+    Not project-scoped: each project has its own bridges, so equal MACs in
+    two projects never share an L2 segment.
+    """
+    return f"52:54:00:{vm_idx >> 8:02x}:{vm_idx & 0xFF:02x}:{iface_idx:02x}"
 
 
-def tap_name(scope: str, vm_name: str, iface_idx: int) -> str:
+def tap_name(scope: str, vm_idx: int, vm_name: str, iface_idx: int) -> str:
     """TAP device for a VM interface, scoped by project name.
 
-    Format: "t" + project hash (4) + vm slug (3) + vm hash (3) + "e" + index, 13-14 chars.
+    Format: "t" + project hash (4) + vm slug + "-" + vm position + "e" + index,
+    the slug cut to fit 15 chars. The part after "-" is unique in the project.
     """
-    slug = "".join(c for c in vm_name.lower() if c.isalnum())[:3]
-    return f"t{_hex(scope, 4)}{slug}{_hex(vm_name, 3)}e{iface_idx}"
+    suffix = f"-{vm_idx}e{iface_idx}"
+    slug = "".join(c for c in vm_name if c.isalnum())[: max(0, IFNAME_MAX - 5 - len(suffix))]
+    return f"t{_hex(scope, 4)}{slug}{suffix}"
 
 
 def bridge_name(scope: str, net_name: str) -> str:
@@ -55,8 +59,16 @@ def iface_alias(cfg: dict[str, Any]) -> str:
     return f"{ALIAS_PREFIX} {cfg['_project']} {cfg['_path']}"[:255]
 
 
+def vm_index(cfg: dict[str, Any], vm_name: str) -> int:
+    return list(cfg["services"]).index(vm_name)
+
+
+def cfg_mac(cfg: dict[str, Any], vm_name: str, iface_idx: int) -> str:
+    return mac_for_vm(vm_index(cfg, vm_name), iface_idx)
+
+
 def cfg_tap(cfg: dict[str, Any], vm_name: str, iface_idx: int) -> str:
-    return tap_name(cfg["_project"], vm_name, iface_idx)
+    return tap_name(cfg["_project"], vm_index(cfg, vm_name), vm_name, iface_idx)
 
 
 def cfg_bridge(cfg: dict[str, Any], net_name: str) -> str:
@@ -73,6 +85,23 @@ def read_alias(name: str) -> str:
 
 def iface_exists(name: str) -> bool:
     return os.path.exists(f"/sys/class/net/{name}")
+
+
+def iface_master(name: str) -> str:
+    try:
+        return os.path.basename(os.readlink(f"/sys/class/net/{name}/master"))
+    except OSError:
+        return ""
+
+
+def owned_ifaces(cfg: dict[str, Any]) -> list[str]:
+    """Every interface on the host carrying this project's alias, whatever its name."""
+    ours = iface_alias(cfg)
+    try:
+        names = sorted(os.listdir("/sys/class/net"))
+    except OSError:
+        return []
+    return [name for name in names if read_alias(name) == ours]
 
 
 # ── network setup ──────────────────────────────────────────────────────────────
@@ -151,6 +180,13 @@ def check_network(cfg: dict[str, Any]) -> None:
     foreign = foreign_ifaces(cfg)
     if foreign:
         _report_foreign(foreign)
+        raise SystemExit(1)
+    # TAP names are positional, so reordering services can leave a TAP on another network's bridge.
+    misplaced = [(tap, cfg_bridge(cfg, net)) for _, net, tap in _taps(cfg) if iface_master(tap) != cfg_bridge(cfg, net)]
+    if misplaced:
+        print("error: TAP interfaces on the wrong bridge — run: sudo pontoon network up", file=sys.stderr)
+        for tap, br in misplaced:
+            print(f"  {tap}: on {iface_master(tap) or 'no bridge'}, want {br}", file=sys.stderr)
         raise SystemExit(1)
 
 
@@ -235,30 +271,26 @@ def setup_network(cfg: dict[str, Any]) -> None:
                 _ip("addr", "add", host_addrs[br], "dev", br, check=False, capture_output=True)
 
     for _vm_name, net_name, tap in _taps(cfg):
+        br = cfg_bridge(cfg, net_name)
         if not iface_exists(tap):
             _ip("tuntap", "add", "dev", tap, "mode", "tap", "user", user)
             _ip("link", "set", "dev", tap, "alias", alias)
             if _internal(cfg, net_name):
                 _disable_ipv6(tap)
-            _ip("link", "set", tap, "master", cfg_bridge(cfg, net_name))
+            _ip("link", "set", tap, "master", br)
             _ip("link", "set", tap, "up")
+        elif iface_master(tap) != br:
+            _ip("link", "set", tap, "master", br)
 
 
 def teardown_network(cfg: dict[str, Any]) -> None:
     """Remove this project's TAP devices and Linux bridges. Requires root.
 
-    An interface whose alias names another owner is left alone.
+    Goes by alias rather than by name, so TAPs left by a different service
+    order or an older naming scheme go too. An interface whose alias names
+    another owner is left alone.
     """
-    ours = iface_alias(cfg)
-
-    def owned(name: str) -> bool:
-        return iface_exists(name) and read_alias(name) == ours
-
-    for _vm_name, _net_name, tap in _taps(cfg):
-        if owned(tap):
-            _ip("link", "del", tap, check=False, capture_output=True)
-
-    for net_name in _bridged_networks(cfg):
-        br = cfg_bridge(cfg, net_name)
-        if owned(br):
-            _ip("link", "del", br, check=False, capture_output=True)
+    owned = owned_ifaces(cfg)
+    bridges = [name for name in owned if os.path.isdir(f"/sys/class/net/{name}/bridge")]
+    for name in [n for n in owned if n not in bridges] + bridges:
+        _ip("link", "del", name, check=False, capture_output=True)

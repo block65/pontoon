@@ -107,6 +107,26 @@ def test_link_network_rejects_single_vm(tmp_path):
         parse_compose(compose)
 
 
+def _two_vms(addr_a: str, net_b: str, addr_b: str) -> dict:
+    return {
+        "networks": {"lan": {"subnet": "10.9.0.0/24"}, "dmz": {"subnet": "10.9.0.0/24"}},
+        "services": {
+            "a": {"networks": {"lan": {"ipv4_address": addr_a}}},
+            "b": {"networks": {net_b: {"ipv4_address": addr_b}}},
+        },
+    }
+
+
+def test_duplicate_address_on_a_network_is_rejected(tmp_path, capsys):
+    with pytest.raises(SystemExit):
+        parse_compose(_write_compose(tmp_path, _two_vms("10.9.0.5", "lan", "10.9.0.5")))
+    assert "lan.ipv4_address 10.9.0.5 is already a's" in capsys.readouterr().err
+
+
+def test_same_address_on_different_networks_is_allowed(tmp_path):
+    parse_compose(_write_compose(tmp_path, _two_vms("10.9.0.5", "dmz", "10.9.0.5")))
+
+
 def test_link_network_rejects_three_vms(tmp_path):
     compose = _write_compose(
         tmp_path,

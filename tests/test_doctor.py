@@ -2,6 +2,9 @@
 
 import gzip
 import resource
+from pathlib import Path
+
+import yaml
 
 from pontoon.commands import (
     DECOMPRESS_RATIO,
@@ -9,6 +12,7 @@ from pontoon.commands import (
     MEMLOCK_OVERLAP_VMS,
     MEMLOCK_PER_VM_BYTES,
     MIN_HEADROOM_MB,
+    cmd_doctor,
     estimate_vm_memory,
     gzip_isize,
     memlock_recommended_bytes,
@@ -17,6 +21,8 @@ from pontoon.commands import (
     memlock_vm_capacity,
 )
 from pontoon.layers import runtime_memory_mb, started_layers
+
+STDLIB_LAYERS = Path(__file__).resolve().parent.parent / "pontoon" / "profiles" / "stdlib" / "layers"
 
 
 def test_memlock_required_is_per_vm_estimate():
@@ -160,3 +166,31 @@ def test_runtime_memory_counts_only_started_layers(tmp_path):
 def test_stdlib_postgres_declares_runtime_memory():
     cfg = {"_base": "/nonexistent"}
     assert runtime_memory_mb(cfg, {"layers": ["postgres"], "kernel_args": {"svc.start": "postgres"}})["postgres"] > 0
+
+
+def test_doctor_runtime_memory_note_lists_only_vms_starting_undeclared_layers(tmp_path, capsys):
+    for name, decl in (("db", "runtime_memory: 40m\n"), ("plain", "")):
+        (tmp_path / "layers" / name).mkdir(parents=True)
+        (tmp_path / "layers" / name / "layer.yml").write_text(decl)
+    services = {
+        "declared": {"layers": ["db"], "kernel_args": {"svc.start": "db"}},
+        "undeclared": {"layers": ["db", "plain"], "kernel_args": {"svc.start": "db,plain"}},
+        "idle": {"layers": ["plain"]},
+    }
+    (tmp_path / "vm" / "build").mkdir(parents=True)
+    for vm in services:
+        (tmp_path / "vm" / "build" / f"initrd-{vm}.gz").write_bytes(gzip.compress(b"x"))
+    cfg = {"_base": str(tmp_path), "networks": {}, "services": services, "defaults": {}}
+    try:
+        cmd_doctor(cfg)
+    except SystemExit:
+        pass
+    notes = [line for line in capsys.readouterr().out.splitlines() if "runtime_memory" in line]
+    assert len(notes) == 1 and "note: undeclared start" in notes[0], notes
+
+
+def test_stdlib_redis_serves_the_network():
+    # As the official image does: without protected mode, a client off loopback gets -DENIED.
+    layer = yaml.safe_load((STDLIB_LAYERS / "redis" / "layer.yml").read_text())
+    assert "--protected-mode no" in layer["start"]
+    assert "--bind '* -::*'" in layer["start"]

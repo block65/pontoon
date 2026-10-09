@@ -17,7 +17,7 @@ from typing import Any, BinaryIO
 
 from pontoon.compose import parse_memory
 from pontoon.environment import render_guest_env
-from pontoon.network import cfg_tap, mac_for_vm
+from pontoon.network import cfg_mac, cfg_tap
 from pontoon.paths import LINKS_DIR_NAME, ensure_dir, give_to_owner, sudo_ids
 
 QEMU = "qemu-system-x86_64"
@@ -400,7 +400,7 @@ def build_qemu_cmd(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any]) -> li
 
     netdev_args: list[str] = []
     for iface_idx, net_name in enumerate(networks.keys()):
-        mac = mac_for_vm(vm_name, iface_idx)
+        mac = cfg_mac(cfg, vm_name, iface_idx)
         netdev_id = f"net{iface_idx}"
         if net_name in link_nets:
             if link_nets[net_name]["listener"] == vm_name:

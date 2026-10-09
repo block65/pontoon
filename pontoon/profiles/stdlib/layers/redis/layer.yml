@@ -1,4 +1,4 @@
 packages:
   - redis
 start: |
-  redis-server --daemonize yes --bind 0.0.0.0
+  redis-server --daemonize yes --bind '* -::*' --protected-mode no

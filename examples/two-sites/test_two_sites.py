@@ -12,7 +12,7 @@ from pathlib import Path
 
 from pcaps import ipv4_hosts, pcap_frames, tcp_flow
 
-from pontoon.network import mac_for_vm
+from pontoon.network import cfg_mac
 from pontoon.qemu import capture_file, vm_log
 
 INET = "inet"
@@ -230,8 +230,8 @@ def test_app_a_gets_a_row_from_db_b_which_sees_app_as_real_address(pontoon_range
         assert {f[2] for f in flows} == {app_ip}, (k, flows)
     # On the link, each frame leaves router-a's p2p NIC; into db-b, router-b's site-b NIC.
     for k in ("router-a-p2p", "router-b-p2p"):
-        assert {f[0] for f in to_db[k]} == {mac_for_vm(ROUTER_A, 1)}, to_db[k]
-    assert {f[0] for f in to_db["db-b-site-b"]} == {mac_for_vm(ROUTER_B, 1)}, to_db["db-b-site-b"]
+        assert {f[0] for f in to_db[k]} == {cfg_mac(r.cfg, ROUTER_A, 1)}, to_db[k]
+    assert {f[0] for f in to_db["db-b-site-b"]} == {cfg_mac(r.cfg, ROUTER_B, 1)}, to_db["db-b-site-b"]
 
 
 def test_masquerade_never_applies_on_the_link(pontoon_range):
@@ -324,12 +324,12 @@ def test_app_a_reaches_inet_as_router_a_and_never_as_itself(pontoon_range):
     to_inet = {
         k: [f for f in map(tcp_flow, frames) if f and f[4:] == (inet_ip, HTTP_PORT)] for k, frames in new.items()
     }
-    assert {f[:3] for f in to_inet["router-a-site-a"]} == {(mac_for_vm(APP_A, 0), mac_for_vm(ROUTER_A, 0), app_ip)}, (
-        to_inet["router-a-site-a"]
-    )
+    assert {f[:3] for f in to_inet["router-a-site-a"]} == {
+        (cfg_mac(r.cfg, APP_A, 0), cfg_mac(r.cfg, ROUTER_A, 0), app_ip)
+    }, to_inet["router-a-site-a"]
     for k in ("router-a-up", "inet-up"):
         assert to_inet[k], f"no TCP to {inet_ip}:{HTTP_PORT} in {caps[k]}"
-        assert {(f[0], f[2]) for f in to_inet[k]} == {(mac_for_vm(ROUTER_A, 2), router_up)}, to_inet[k]
+        assert {(f[0], f[2]) for f in to_inet[k]} == {(cfg_mac(r.cfg, ROUTER_A, 2), router_up)}, to_inet[k]
 
     # app-a's address never appears on up, in this fetch or any traffic before it.
     for k in ("router-a-up", "inet-up"):

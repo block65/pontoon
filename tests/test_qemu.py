@@ -64,7 +64,7 @@ def test_qemu_cmd_paths_and_taps_are_project_scoped(active_project):
     assert f"logfile={active_project}/vm/console.log" in cmd
     assert argv[argv.index("-pidfile") + 1] == f"{active_project}/vm/pid"
     assert qemu.qemu_name_of(argv) == "pontoon.test.vm"
-    assert f"ifname={tap_name('alpha', 'vm', 0)}," in cmd
+    assert f"ifname={tap_name('alpha', 0, 'vm', 0)}," in cmd
     assert "/tmp/pontoon" not in cmd
 
 

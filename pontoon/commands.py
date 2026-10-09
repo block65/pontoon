@@ -20,7 +20,7 @@ from typing import Any
 
 from pontoon.color import bold, err, good, hi, warn
 from pontoon.compose import parse_memory
-from pontoon.layers import build_layers, runtime_memory_mb
+from pontoon.layers import build_layers, runtime_memory_mb, started_layers
 from pontoon.network import cfg_bridge, check_network, iface_exists, setup_network, teardown_network
 from pontoon.paths import ensure_dir
 from pontoon.project import (
@@ -214,12 +214,12 @@ def cmd_doctor(cfg: dict[str, Any]) -> None:
             f"~{est.serving_free_mb:.0f}m once serving (kernel + rootfs{declared})"
         )
         check(label, est.free_mb >= MIN_HEADROOM_MB, f"increase memory to at least {est.min_memory_mb}m")
-        if not runtime:
+        if any(name not in runtime for name in started_layers(svc)):
             undeclared.append(vm_name)
     if undeclared:
         # The root is RAM, so data a service writes and its shared memory come out of the free figure.
         print(
-            f"  note: no started layer declares runtime_memory for {', '.join(undeclared)}; "
+            f"  note: {', '.join(undeclared)} start layers that declare no runtime_memory; "
             "their free figures leave out data their services write once running",
             flush=True,
         )

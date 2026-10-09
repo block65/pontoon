@@ -15,7 +15,7 @@ import yaml
 
 from pontoon import commands, paths, project, qemu
 from pontoon.compose import parse_compose
-from pontoon.network import cfg_bridge, cfg_tap, tap_name
+from pontoon.network import cfg_bridge, cfg_tap
 from pontoon.project import (
     apply_project,
     check_cids,
@@ -257,20 +257,18 @@ def test_other_projects_lists_running_ones_only(tmp_path, isolated_roots, pidfil
     assert other_projects(cfg) == [("live", "/live/pontoon.yml", 1)]
 
 
-def test_colliding_tap_names_within_a_project_are_rejected(tmp_path):
-    # Scoped TAP names keep 3 slug chars and 3 hash chars of the VM name, so
-    # a collision is findable; the project must refuse it rather than share a TAP.
-    seen: dict[str, str] = {}
-    while True:
-        vm = f"abc{secrets.token_hex(4)}"
-        key = tap_name("x", vm, 0)
-        if key in seen:
-            pair = [seen[key], vm]
-            break
-        seen[key] = vm
-    print(f"colliding vms: {pair}")
+def test_vms_sharing_a_slug_get_their_own_taps(tmp_path):
+    cfg = _cfg(tmp_path / "x", ["node-7", "node-17", "node-71"])
+    taps = [cfg_tap(cfg, vm, 0) for vm in cfg["services"]]
+    assert len(set(taps)) == len(taps), taps
+
+
+@pytest.mark.parametrize("helper", ["cfg_tap", "cfg_mac"])
+def test_shared_tap_or_mac_within_a_project_is_rejected(tmp_path, monkeypatch, capsys, helper):
+    monkeypatch.setattr(project, helper, lambda cfg, vm, idx: "same")
     with pytest.raises(SystemExit):
-        _cfg(tmp_path / "x", pair)
+        _cfg(tmp_path / "x", [_rand("vm"), _rand("vm")])
+    assert "same is shared by" in capsys.readouterr().err
 
 
 def test_overlong_socket_path_is_rejected(tmp_path):

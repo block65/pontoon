@@ -90,9 +90,9 @@ Every topology runs as a project, as in docker compose. The project name namespa
 | Runtime files (pidfiles, sockets, 9p shares) | `$XDG_RUNTIME_DIR/pontoon/<project>/<vm>/` |
 | Logs and captures | `$XDG_STATE_HOME/pontoon/<project>/<vm>/` (default `~/.local/state`) |
 | Bridge | `pb<hash>-<network>`; networks longer than 8 characters are shortened to 5 characters plus a hash |
-| TAP | `t<hash><vm prefix><vm hash>e<index>` |
+| TAP | `t<hash><vm>-<position>e<index>`; `<vm>` is the service name without punctuation, cut to fit 15 characters, and `<position>` its place in `services` |
 
-`<hash>` is 4 hex characters derived from the project name. Every bridge and TAP carries an interface alias naming its project and compose file; `network up`, `up` and `start` refuse to use an interface whose alias names another project, and `network down` leaves such interfaces alone. `network up` also refuses a subnet that another host interface already routes with an equal or narrower prefix. `pontoon ps` lists other projects with running VMs.
+`<hash>` is 4 hex characters derived from the project name. Every bridge and TAP carries an interface alias naming its project and compose file; `network up`, `up` and `start` refuse to use an interface whose alias names another project, and `network down` removes every interface carrying this project's alias and leaves the rest alone. `network up` also refuses a subnet that another host interface already routes with an equal or narrower prefix. `pontoon ps` lists other projects with running VMs.
 
 A project name already in use by a different `pontoon.yml` with running VMs is refused; pass `-p` with another name.
 

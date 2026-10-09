@@ -55,6 +55,7 @@ def parse_compose(path: str) -> dict[str, Any]:
     cfg["_links"] = _resolve_links(cfg)
     _reject_masquerade(cfg)
     _validate_captures(cfg)
+    _validate_addresses(cfg)
     _validate_vsock(cfg)
     _validate_healthchecks(cfg)
     _validate_depends_on(cfg)
@@ -163,6 +164,22 @@ def _validate_captures(cfg: dict[str, Any]) -> None:
                 print(f"error: {where}.snaplen must be a positive number of bytes, got {snaplen!r}", file=sys.stderr)
                 raise SystemExit(1)
             net_cfg["capture"] = {"snaplen": snaplen}
+
+
+def _validate_addresses(cfg: dict[str, Any]) -> None:
+    seen: dict[tuple[str, str], str] = {}
+    for vm_name, svc in cfg["services"].items():
+        for net_name, net_cfg in (svc.get("networks") or {}).items():
+            addr = (net_cfg or {}).get("ipv4_address")
+            if not addr:
+                continue
+            if (net_name, addr) in seen:
+                print(
+                    f"error: {vm_name}: networks.{net_name}.ipv4_address {addr} is already {seen[net_name, addr]}'s",
+                    file=sys.stderr,
+                )
+                raise SystemExit(1)
+            seen[net_name, addr] = vm_name
 
 
 def _validate_vsock(cfg: dict[str, Any]) -> None:
