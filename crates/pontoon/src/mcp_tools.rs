@@ -342,8 +342,14 @@ fn exec(project: &Project, vm: &str, args: &ExecArgs) -> Result<String> {
         timeout: args.timeout,
     };
     let mut output = CappedOutput::new(EXEC_OUTPUT_HEAD_BYTES, EXEC_OUTPUT_TAIL_BYTES);
-    let status = guest.exec(&command, &mut output, &Timeouts::default())?;
+    let status = guest.exec(&command, &mut output, &Timeouts::default());
     let mut text = printable_bytes(&output.bytes());
+    // A command killed at its timeout keeps what it wrote, as the CLI's terminal shows it.
+    let status = match status {
+        Ok(status) => status,
+        Err(error) if text.is_empty() => return Err(error),
+        Err(error) => return Err(anyhow!("{error:#}\n{text}")),
+    };
     if status != 0 {
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
