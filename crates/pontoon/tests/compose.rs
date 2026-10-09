@@ -518,3 +518,21 @@ fn a_service_without_layers_is_rejected() {
         );
     }
 }
+
+#[test]
+fn kernel_args_values_must_be_scalars() {
+    for (bad, shown) in [("[a, b]", "['a', 'b']"), ("{k: v}", "{'k': 'v'}")] {
+        assert_eq!(
+            error(&format!(
+                "services:\n  vm: {{layers: [base], kernel_args: {{svc.start: web, x: {bad}}}}}\n"
+            )),
+            format!("vm: kernel_args.x must be a string, number or boolean, got {shown}")
+        );
+    }
+    let compose =
+        load("services:\n  vm: {layers: [base], kernel_args: {flag: ~, n: 1}}\n").unwrap();
+    assert_eq!(
+        service(&compose, "vm")["kernel_args"],
+        json!({"flag": "", "n": "1"})
+    );
+}
