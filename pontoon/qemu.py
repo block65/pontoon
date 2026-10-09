@@ -457,7 +457,7 @@ def build_qemu_cmd(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any]) -> li
         f"socket,id=char0,path={sock},server=on,wait=off,logfile={log}",
         "-serial",
         "chardev:char0",
-        # Secondary serial (virtio-console hvc0) → unix socket (MCP agent exclusive)
+        # Secondary serial (virtio-console hvc0) → unix socket: the exec shell when the agent is absent
         "-chardev",
         f"socket,id=char1,path={mcp},server=on,wait=off",
         "-device",

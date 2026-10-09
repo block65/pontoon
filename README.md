@@ -319,7 +319,7 @@ Commands follow `docker compose` conventions where applicable. Global options: `
 
 | Command | Description |
 |---|---|
-| `pontoon exec [-u USER] [--timeout N] VM COMMAND [ARG ...]` | Run a command inside a VM via serial (default timeout 30s). Options go before `VM`; everything after it is the command. Several words reach the guest as separate arguments; a single word is run as a shell command line, so `pontoon exec web 'ls \| wc -l'` pipes. Exits with the command's exit status, or 255 if the console could not be reached or the command timed out. Output to a terminal shows control characters as `\xNN`. |
+| `pontoon exec [-u USER] [--timeout N] VM COMMAND [ARG ...]` | Run a command inside a VM through its exec agent, or the serial console without one (default timeout 30s). Options go before `VM`; everything after it is the command. Several words reach the guest as separate arguments; a single word is run as a shell command line, so `pontoon exec web 'ls \| wc -l'` pipes. Exits with the command's exit status, or 255 if the console could not be reached or the command timed out. Output to a terminal shows control characters as `\xNN`. |
 | `pontoon cp SRC DEST` | Copy a file between the host and a VM through its 9p share; one side is `VM:PATH`. Copies into a directory keep the file's name. Runs as root in the guest; links the guest leaves in the share are refused, not followed. |
 | `pontoon console VM` | Interactive serial console (Ctrl-] to exit). The guest's OSC, DCS, APC, PM and SOS strings (window title, clipboard, terminal queries) are dropped. |
 | `pontoon watch` | Open a tmux dashboard (session `pontoon-<project>`) with all VM consoles. |
@@ -379,11 +379,12 @@ Each VM runs as a QEMU `microvm` process with KVM acceleration. No BIOS, no PCI,
 
 The rootfs is packed as a gzip-compressed cpio archive (initramfs). The kernel decompresses it into tmpfs at boot. An init script runs as PID 1, configures networking from kernel command line parameters, exports the service environment from the 9p share, and starts the services named in `svc.start`. Pontoon ships a stdlib init (`pontoon/profiles/stdlib/init.sh`); a project overrides it with `vm/init.sh` or `init.sh` next to its `pontoon.yml`.
 
-Communication with VMs uses two serial channels:
+Communication with VMs uses three virtio and serial channels, each a Unix socket in the VM's runtime directory that only its user can reach:
 - **ttyS0** (console): interactive shell, log capture
-- **hvc0** (MCP): dedicated channel for programmatic command execution
+- **pontoon.agent** (virtio-serial port, `agent.sock`): the exec agent, a ~450 KB static binary (`pontoon/agent`) the stdlib init starts. `pontoon exec`, `pontoon cp`, healthchecks and the MCP exec tools send it framed requests; it runs each command as the requested user in its own process group, streams stdout and stderr back with bounded buffers, and reports an exit code, a signal or a timeout. `pontoon build` compiles it in a pinned `rust:alpine` stage and puts it in every layered initrd.
+- **hvc0** (MCP console): a shell used only when the agent does not answer, such as under a project's own init
 
-The MCP channel maintains persistent socket connections to avoid shell respawn overhead between commands. Each VM's channel serves one client at a time, so a pontoon process holds a lock file beside the socket (`<vm>-mcp.sock.lock`) for as long as it keeps the connection open.
+Each channel serves one client at a time, so a pontoon process holds a lock file beside its socket (`agent.sock.lock`, `mcp.sock.lock`) while it uses it. A console connection is kept open between commands; an agent connection lasts one command.
 
 ### Memory Sizing
 
