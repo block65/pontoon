@@ -5,11 +5,18 @@
 //! bridges, so equal MACs in two projects never share an L2 segment.
 
 use std::fmt::Write as _;
+use std::path::Path;
 
 use sha1::{Digest, Sha1};
 
 /// Linux IFNAMSIZ is 16, so interface names are at most 15 characters.
 pub const IFNAME_MAX: usize = 15;
+
+/// Linux IFALIASZ is 256, so an interface alias is at most 255 bytes.
+pub const IFALIAS_MAX: usize = 255;
+
+/// The first word of the alias pontoon writes on every interface it creates.
+pub const ALIAS_PREFIX: &str = "pontoon";
 
 /// The first `len` hex digits of the SHA-1 of `value`.
 fn short_hash(value: &str, len: usize) -> String {
@@ -64,4 +71,17 @@ pub fn bridge(project: &str, network: &str) -> String {
         format!("{head}{}", short_hash(network, 3))
     };
     format!("pb{}-{net}", short_hash(project, 4))
+}
+
+/// The alias written on every bridge and TAP of a project, naming its owner:
+/// `pontoon <project> <compose path>`, cut to fit [`IFALIAS_MAX`].
+#[must_use]
+pub fn alias(project: &str, compose: &Path) -> String {
+    let mut alias = format!("{ALIAS_PREFIX} {project} {}", compose.display());
+    let mut end = alias.len().min(IFALIAS_MAX);
+    while !alias.is_char_boundary(end) {
+        end -= 1;
+    }
+    alias.truncate(end);
+    alias
 }

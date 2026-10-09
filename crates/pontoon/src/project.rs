@@ -216,6 +216,12 @@ impl Project {
         network::bridge(&self.name, network)
     }
 
+    /// The alias marking a host interface as this project's.
+    #[must_use]
+    pub fn alias(&self) -> String {
+        network::alias(&self.name, &self.compose.path)
+    }
+
     /// Interface names and MACs must be unique within a project; socket paths must fit `sun_path`.
     fn check_names(&self) -> Result<()> {
         let mut seen: Vec<(String, String)> = Vec::new();
