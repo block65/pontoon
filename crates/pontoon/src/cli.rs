@@ -1,0 +1,225 @@
+//! Command line: global options, compose file discovery, and subcommand dispatch.
+//!
+//! Data goes to stdout; status, warnings and errors to stderr, as docker compose does.
+
+use std::ffi::OsString;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use anyhow::{Context, Result, anyhow, bail};
+
+use crate::compose::Compose;
+use crate::config::config_json;
+use crate::environ::Environ;
+use crate::project::Project;
+
+const USAGE: &str = "\
+usage: pontoon [-f FILE] [-p NAME] COMMAND
+
+Compose topologies of QEMU microVMs.
+
+options:
+  -f, --file, --compose FILE   pontoon.yml to use (default: walk up from the current directory)
+  -p, --project-name NAME      project name (default: PONTOON_PROJECT_NAME, then `name:` in
+                               pontoon.yml, then the directory name)
+  -h, --help                   show this help
+
+commands:
+  config    validate and show the resolved configuration
+  version   show pontoon's version
+";
+
+/// Commands of the Python implementation this build does not have yet.
+const NOT_PORTED: [&str; 16] = [
+    "doctor",
+    "build",
+    "build-kernel",
+    "up",
+    "down",
+    "restart",
+    "stop",
+    "start",
+    "kill",
+    "rm",
+    "ps",
+    "network",
+    "logs",
+    "exec",
+    "cp",
+    "mcp",
+];
+
+/// Exit status for a command line pontoon cannot parse.
+const USAGE_ERROR: u8 = 2;
+
+/// Global options and the command they precede.
+#[derive(Debug, Default, PartialEq)]
+struct Args {
+    compose: Option<PathBuf>,
+    project_name: Option<String>,
+    command: Option<String>,
+    rest: Vec<OsString>,
+}
+
+/// What the command line asks for.
+enum Parsed {
+    Run(Args),
+    Help,
+}
+
+fn parse_args(raw: impl IntoIterator<Item = OsString>) -> Result<Parsed, lexopt::Error> {
+    use lexopt::prelude::*;
+    let mut parser = lexopt::Parser::from_args(raw);
+    let mut args = Args::default();
+    while let Some(arg) = parser.next()? {
+        match arg {
+            Short('f') | Long("file" | "compose") => args.compose = Some(parser.value()?.into()),
+            Short('p') | Long("project-name") => {
+                args.project_name = Some(parser.value()?.string()?);
+            }
+            Short('h') | Long("help") => return Ok(Parsed::Help),
+            Value(command) => {
+                args.command = Some(command.string()?);
+                args.rest = parser.raw_args()?.collect();
+                break;
+            }
+            _ => return Err(arg.unexpected()),
+        }
+    }
+    Ok(Parsed::Run(args))
+}
+
+/// Run pontoon with this process's arguments and environment.
+#[must_use]
+pub fn main() -> ExitCode {
+    let args = match parse_args(std::env::args_os().skip(1)) {
+        Ok(Parsed::Run(args)) => args,
+        Ok(Parsed::Help) => {
+            return if print_stdout(USAGE).is_ok() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            };
+        }
+        Err(error) => return usage_error(&error.to_string()),
+    };
+    let Some(command) = args.command.as_deref() else {
+        return usage_error("a command is required");
+    };
+    if !args.rest.is_empty() {
+        let extra: Vec<String> = args
+            .rest
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        return usage_error(&format!("unrecognized arguments: {}", extra.join(" ")));
+    }
+    let env = Environ::from_process();
+    let mut warnings = Vec::new();
+    let result = match command {
+        "version" => print_stdout(&format!("pontoon {}\n", env!("CARGO_PKG_VERSION"))),
+        "config" => config(&args, &env, &mut warnings),
+        other if NOT_PORTED.contains(&other) => Err(anyhow!(
+            "`pontoon {other}` is not available in this build yet"
+        )),
+        other => return usage_error(&format!("unknown command {other:?}")),
+    };
+    for warning in &warnings {
+        eprintln!("warning: {warning}");
+    }
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            for line in format!("{error:#}").lines() {
+                eprintln!("error: {line}");
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn usage_error(message: &str) -> ExitCode {
+    eprint!("{USAGE}");
+    eprintln!("error: {message}");
+    ExitCode::from(USAGE_ERROR)
+}
+
+fn print_stdout(text: &str) -> Result<()> {
+    let mut stdout = std::io::stdout().lock();
+    stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush())
+        .context("cannot write to stdout")
+}
+
+/// Load the project the command line names.
+fn load_project(args: &Args, env: &Environ, warnings: &mut Vec<String>) -> Result<Project> {
+    let path = match &args.compose {
+        Some(path) => path.clone(),
+        None => {
+            find_compose(&std::env::current_dir().context("cannot read the current directory")?)?
+        }
+    };
+    let compose = Compose::load(&path, env, warnings)?;
+    Project::new(compose, args.project_name.as_deref(), env)
+}
+
+fn config(args: &Args, env: &Environ, warnings: &mut Vec<String>) -> Result<()> {
+    let project = load_project(args, env, warnings)?;
+    let json = serde_json::to_string_pretty(&config_json(&project))?;
+    print_stdout(&format!("{json}\n"))
+}
+
+/// The nearest pontoon.yml in `dir` or a directory above it, as docker compose finds its file.
+///
+/// # Errors
+/// There is none.
+pub fn find_compose(dir: &Path) -> Result<PathBuf> {
+    match dir
+        .ancestors()
+        .map(|dir| dir.join("pontoon.yml"))
+        .find(|candidate| candidate.exists())
+    {
+        Some(found) => Ok(found),
+        None => bail!(
+            "no pontoon.yml in {} or any directory above it; pass -f",
+            dir.display()
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(words: &[&str]) -> Args {
+        match parse_args(words.iter().map(OsString::from)) {
+            Ok(Parsed::Run(args)) => args,
+            _ => panic!("{words:?} did not parse"),
+        }
+    }
+
+    #[test]
+    fn global_options_precede_the_command() {
+        let args = parse(&["-f", "x.yml", "--project-name=demo", "config"]);
+        assert_eq!(args.compose, Some(PathBuf::from("x.yml")));
+        assert_eq!(args.project_name.as_deref(), Some("demo"));
+        assert_eq!(args.command.as_deref(), Some("config"));
+        assert!(args.rest.is_empty());
+        assert_eq!(
+            parse(&["--compose", "y.yml", "-pdemo", "version"]).compose,
+            Some(PathBuf::from("y.yml"))
+        );
+    }
+
+    #[test]
+    fn arguments_after_the_command_are_the_commands() {
+        assert_eq!(parse(&["exec", "-u", "root", "vm", "ls"]).rest.len(), 4);
+    }
+
+    #[test]
+    fn unknown_option_is_an_error() {
+        assert!(parse_args(["--nope"].into_iter().map(OsString::from)).is_err());
+    }
+}

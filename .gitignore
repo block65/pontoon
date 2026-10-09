@@ -22,3 +22,6 @@ examples/*/vm/build/
 
 # Guest agent build output
 pontoon/agent/target/
+
+# Rust build output
+/target/

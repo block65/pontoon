@@ -1,0 +1,395 @@
+//! Topology parsing and validation.
+
+// REASON: durations here are small whole or half numbers, exact in an f64.
+#![allow(clippy::float_cmp)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use pontoon::compose::Compose;
+use pontoon::environ::Environ;
+use pontoon::healthcheck::parse_duration;
+use pontoon::validate::parse_memory;
+use pontoon::yaml::Node;
+use serde_json::{Value, json};
+
+fn write(dir: &Path, yml: &str) -> PathBuf {
+    let path = dir.join("pontoon.yml");
+    fs::write(&path, yml).unwrap();
+    path
+}
+
+fn load(yml: &str) -> anyhow::Result<Compose> {
+    let dir = tempfile::tempdir().unwrap();
+    Compose::load(
+        &write(dir.path(), yml),
+        &Environ::default(),
+        &mut Vec::new(),
+    )
+}
+
+fn error(yml: &str) -> String {
+    format!("{:#}", load(yml).expect_err("expected an error"))
+}
+
+fn service(compose: &Compose, vm: &str) -> Value {
+    compose.services.get(vm).unwrap().to_json()
+}
+
+#[test]
+fn parse_memory_sizes() {
+    assert_eq!(parse_memory("256m"), Some(256));
+    assert_eq!(parse_memory("256M"), Some(256));
+    assert_eq!(parse_memory("1g"), Some(1024));
+    assert_eq!(parse_memory("2G"), Some(2048));
+    assert_eq!(parse_memory("512"), Some(512));
+    assert_eq!(parse_memory("12x"), None);
+    assert_eq!(parse_memory("m"), None);
+}
+
+#[test]
+fn minimal_topology_parses() {
+    let compose = load(
+        "networks:\n  perimeter: {subnet: 10.0.0.0/24}\nservices:\n  attacker:\n    layers: [base]\n    \
+         networks:\n      perimeter: {ipv4_address: 10.0.0.10}\n",
+    )
+    .unwrap();
+    assert_eq!(compose.service_names().collect::<Vec<_>>(), ["attacker"]);
+    assert!(compose.networks.contains("perimeter"));
+}
+
+#[test]
+fn kernel_path_resolves_against_the_compose_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("vmlinuz"), b"").unwrap();
+    let path = write(
+        dir.path(),
+        "defaults: {kernel: ./vmlinuz}\nservices:\n  vm: {}\n",
+    );
+    let compose = Compose::load(&path, &Environ::default(), &mut Vec::new()).unwrap();
+    let kernel = fs::canonicalize(dir.path().join("vmlinuz")).unwrap();
+    assert_eq!(
+        compose.defaults.get("kernel").and_then(Node::as_str),
+        kernel.to_str()
+    );
+    assert_eq!(compose.base, dir.path());
+}
+
+#[test]
+fn link_network_resolves_listener_and_connector() {
+    let compose = load(
+        "networks:\n  wire: {link: true}\nservices:\n  entry:\n    networks: {wire: {ipv4_address: 10.99.9.1}}\n  \
+         exit:\n    networks: {wire: {ipv4_address: 10.99.9.2}}\n",
+    )
+    .unwrap();
+    let link = compose.link("wire").unwrap();
+    assert_eq!(
+        (link.listener.as_str(), link.connector.as_str()),
+        ("entry", "exit")
+    );
+    assert_eq!(compose.bridged_networks().count(), 0);
+}
+
+#[test]
+fn link_network_takes_exactly_two_vms() {
+    let one = "networks:\n  wire: {link: true}\nservices:\n  entry:\n    networks: {wire: {}}\n";
+    assert_eq!(
+        error(one),
+        "link network 'wire' must connect exactly 2 services, got 1: ['entry']"
+    );
+    let three = "networks:\n  wire: {link: true}\nservices:\n  a: {networks: {wire: {}}}\n  b: {networks: {wire: {}}}\n  \
+                 c: {networks: {wire: {}}}\n";
+    assert!(error(three).contains("got 3: ['a', 'b', 'c']"));
+}
+
+fn two_vms(net_b: &str) -> String {
+    format!(
+        "networks:\n  lan: {{subnet: 10.9.0.0/24}}\n  dmz: {{subnet: 10.9.0.0/24}}\nservices:\n  \
+         a: {{networks: {{lan: {{ipv4_address: 10.9.0.5}}}}}}\n  b: {{networks: {{{net_b}: {{ipv4_address: 10.9.0.5}}}}}}\n"
+    )
+}
+
+#[test]
+fn duplicate_address_on_a_network_is_rejected() {
+    assert_eq!(
+        error(&two_vms("lan")),
+        "b: networks.lan.ipv4_address 10.9.0.5 is already a's"
+    );
+}
+
+#[test]
+fn same_address_on_different_networks_is_allowed() {
+    load(&two_vms("dmz")).unwrap();
+}
+
+#[test]
+fn vsock_is_off_unless_a_service_asks() {
+    let compose = load("services:\n  a: {}\n  b: {vsock: true}\n").unwrap();
+    assert_eq!(service(&compose, "a").get("vsock"), None);
+    assert_eq!(service(&compose, "b")["vsock"], json!(true));
+}
+
+#[test]
+fn vsock_must_be_a_boolean() {
+    for bad in ["yes", "1", "{cid: 5}"] {
+        assert!(
+            error(&format!("services:\n  a: {{vsock: {bad}}}\n"))
+                .starts_with("a: vsock must be true or false"),
+            "{bad}"
+        );
+    }
+}
+
+const BAD_NAMES: [&str; 10] = [
+    "../escape",
+    ".hidden",
+    "a/b",
+    "x;touch pwned",
+    "$(id)",
+    "a b",
+    "Upper",
+    "-lead",
+    "\"web\\n\"",
+    "7",
+];
+
+#[test]
+fn bad_service_name_is_rejected() {
+    for bad in BAD_NAMES {
+        let message = error(&format!("services:\n  {bad}: {{layers: [base]}}\n"));
+        assert!(
+            message.starts_with("invalid service name "),
+            "{bad}: {message}"
+        );
+    }
+    assert_eq!(
+        error("services:\n  \"it's\": {}\n"),
+        "invalid service name \"it's\": must be lowercase letters, digits, '-' or '_', starting with a letter or digit"
+    );
+}
+
+#[test]
+fn bad_network_name_is_rejected() {
+    for bad in BAD_NAMES {
+        let yml = format!(
+            "networks:\n  {bad}: {{subnet: 10.0.0.0/24}}\nservices:\n  vm:\n    networks: {{{bad}: {{}}}}\n"
+        );
+        let message = error(&yml);
+        assert!(
+            message.starts_with("invalid network name "),
+            "{bad}: {message}"
+        );
+    }
+}
+
+#[test]
+fn bad_network_name_only_attached_is_rejected() {
+    assert!(
+        error("services:\n  vm:\n    networks: {../x: {capture: true}}\n")
+            .contains("invalid network name '../x'")
+    );
+}
+
+#[test]
+fn undeclared_network_is_rejected() {
+    assert_eq!(
+        error("networks: {lan: {}}\nservices:\n  vm:\n    networks: {lan: {}, wan: {}}\n"),
+        "vm: networks.wan is not declared under the top-level networks"
+    );
+}
+
+#[test]
+fn service_named_like_a_runtime_dir_entry_is_rejected() {
+    for reserved in ["compose", "links"] {
+        assert!(
+            error(&format!("services:\n  {reserved}: {{}}\n"))
+                .contains(&format!("service name '{reserved}' is reserved"))
+        );
+    }
+}
+
+#[test]
+fn removed_keys_are_rejected() {
+    assert!(
+        error("defaults: {initrd: ./x.gz}\nservices: {vm: {}}\n")
+            .starts_with("defaults.initrd is no longer supported")
+    );
+    assert!(
+        error("defaults: {mcp: {hide_tools: [vm_exec]}}\nservices: {vm: {}}\n")
+            .starts_with("defaults.mcp is no longer supported")
+    );
+    assert!(
+        error("services: {vm: {kernel: ./k}}\n").starts_with("vm: kernel is no longer supported")
+    );
+    assert!(
+        error("services: {vm: {initrd: ./i}}\n").starts_with("vm: initrd is no longer supported")
+    );
+}
+
+#[test]
+fn parse_duration_forms() {
+    let seconds = |text: &str| parse_duration(&Node::string(text)).unwrap();
+    assert_eq!(seconds("5s"), 5.0);
+    assert_eq!(seconds("30s"), 30.0);
+    assert_eq!(seconds("2m"), 120.0);
+    assert_eq!(seconds("1m30s"), 90.0);
+    assert_eq!(seconds("1.5"), 1.5);
+    assert_eq!(parse_duration(&Node::int(10)).unwrap(), 10.0);
+    for bad in ["1h", "", "m", "s", "1m30"] {
+        assert!(parse_duration(&Node::string(bad)).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn depends_on_short_form_becomes_long_form() {
+    let compose = load("services:\n  db: {}\n  web: {depends_on: [db]}\n").unwrap();
+    assert_eq!(
+        service(&compose, "web")["depends_on"],
+        json!({"db": {"condition": "service_started"}})
+    );
+}
+
+#[test]
+fn depends_on_long_form() {
+    let compose =
+        load("services:\n  db: {healthcheck: {test: pg_isready}}\n  web: {depends_on: {db: {condition: service_healthy}}}\n")
+            .unwrap();
+    assert_eq!(
+        service(&compose, "web")["depends_on"]["db"]["condition"],
+        json!("service_healthy")
+    );
+}
+
+#[test]
+fn depends_on_is_checked() {
+    assert_eq!(
+        error("services:\n  web: {depends_on: [nonexistent]}\n"),
+        "web: depends_on references unknown service 'nonexistent'"
+    );
+    assert_eq!(
+        error("services:\n  db: {}\n  web: {depends_on: {db: {condition: service_healthy}}}\n"),
+        "web: depends_on 'db' with condition 'service_healthy' but 'db' has no healthcheck"
+    );
+    assert_eq!(
+        error(
+            "services:\n  db: {}\n  web: {depends_on: {db: {condition: service_completed_successfully}}}\n"
+        ),
+        "web: condition 'service_completed_successfully' not supported (VMs are long-running)"
+    );
+    assert_eq!(
+        error("services:\n  db: {}\n  web: {depends_on: {db: {condition: service_ready}}}\n"),
+        "web: depends_on 'db' has unknown condition 'service_ready': use service_started or service_healthy"
+    );
+}
+
+#[test]
+fn masquerade_rejected_with_what_to_do_instead() {
+    let message = error(
+        "networks: {lan: {}, wan: {}}\nservices:\n  router:\n    networks: {lan: {ipv4_address: 10.0.1.1}, \
+         wan: {ipv4_address: 10.0.2.1, masquerade: true}}\n",
+    );
+    assert!(message.contains("router: networks.wan.masquerade is not supported"));
+    assert!(message.contains("net.ipv4.ip_forward") && message.contains("MASQUERADE"));
+    assert!(message.contains("kernel_args") && message.contains("init.sh"));
+}
+
+#[test]
+fn circular_dependency_is_named() {
+    assert_eq!(
+        error(
+            "services:\n  a: {depends_on: [b]}\n  b: {depends_on: [c]}\n  c: {depends_on: [a]}\n"
+        ),
+        "circular dependency: a -> b -> c -> a"
+    );
+}
+
+#[test]
+fn launch_order_tiers() {
+    let order = |yml: &str| load(yml).unwrap().launch_order;
+    assert_eq!(order("services:\n  a: {}\n  b: {}\n"), [vec!["a", "b"]]);
+    assert_eq!(
+        order("services:\n  db: {}\n  cache: {}\n  web: {depends_on: [db, cache]}\n"),
+        [vec!["db", "cache"], vec!["web"]]
+    );
+    assert_eq!(
+        order("services:\n  c: {depends_on: [b]}\n  b: {depends_on: [a]}\n  a: {}\n"),
+        [vec!["a"], vec!["b"], vec!["c"]]
+    );
+}
+
+#[test]
+fn healthcheck_defaults() {
+    let compose = load("services:\n  db: {healthcheck: {test: pg_isready}}\n").unwrap();
+    assert_eq!(
+        service(&compose, "db")["healthcheck"],
+        json!({"test": "pg_isready", "interval": 10, "timeout": 5, "retries": 3, "start_period": 0})
+    );
+}
+
+#[test]
+fn healthcheck_custom_values() {
+    let compose = load(
+        "services:\n  db:\n    healthcheck: {test: pg_isready, interval: 15s, timeout: 3s, retries: 5, start_period: 30s}\n",
+    )
+    .unwrap();
+    assert_eq!(
+        service(&compose, "db")["healthcheck"],
+        json!({"test": "pg_isready", "interval": 15, "timeout": 3, "retries": 5, "start_period": 30})
+    );
+}
+
+#[test]
+fn healthcheck_cmd_list_form() {
+    let compose =
+        load("services:\n  db: {healthcheck: {test: [CMD, pg_isready, -U, postgres]}}\n").unwrap();
+    assert_eq!(
+        service(&compose, "db")["healthcheck"]["test"],
+        json!("pg_isready -U postgres")
+    );
+}
+
+#[test]
+fn healthcheck_requires_test() {
+    assert_eq!(
+        error("services:\n  vm: {healthcheck: {interval: 1s}}\n"),
+        "vm: healthcheck requires 'test'"
+    );
+}
+
+#[test]
+fn yaml_1_2_scalars_keep_their_text_where_pontoon_reads_text() {
+    let compose = load("defaults: {alpine: 3.20}\nservices:\n  vm: {memory: 512, kernel_args: {flag: yes, num: 3.10}}\n").unwrap();
+    assert_eq!(
+        compose.defaults.get("alpine").and_then(Node::as_str),
+        Some("3.20")
+    );
+    assert_eq!(
+        service(&compose, "vm"),
+        json!({"memory": "512", "kernel_args": {"flag": "yes", "num": "3.10"}})
+    );
+}
+
+#[test]
+fn quickstart_example_parses() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/quickstart/pontoon.yml");
+    let compose = Compose::load(&path, &Environ::default(), &mut Vec::new()).unwrap();
+    assert_eq!(
+        compose.service_names().collect::<Vec<_>>(),
+        ["router", "web"]
+    );
+    let router = service(&compose, "router");
+    assert_eq!(
+        router["networks"]["lan"]["ipv4_address"],
+        json!("10.10.0.1")
+    );
+    assert_eq!(router["environment"], json!({"WAN_IFACE": "eth1"}));
+    assert_eq!(router["kernel_args"]["svc.pre"], json!("router"));
+    let web = service(&compose, "web");
+    assert_eq!(web["networks"]["lan"]["gateway"], json!("10.10.0.1"));
+    assert!(web["depends_on"].get("router").is_some());
+    assert_eq!(
+        web["healthcheck"]["test"],
+        json!("wget -qO- http://127.0.0.1/")
+    );
+    assert_eq!(compose.launch_order, [vec!["router"], vec!["web"]]);
+}

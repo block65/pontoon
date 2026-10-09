@@ -1,0 +1,36 @@
+[workspace]
+resolver = "3"
+members = ["crates/pontoon"]
+# The guest agent builds on its own, in Docker, from its own lockfile.
+exclude = ["pontoon/agent"]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/block65/pontoon"
+
+[workspace.dependencies]
+anyhow = { version = "1.0.104", default-features = false, features = ["std"] }
+lexopt = "0.3.2"
+libc = { version = "0.2.190", default-features = false }
+saphyr-parser = "0.1.0"
+serde_json = { version = "1.0.151", default-features = false, features = ["std", "preserve_order"] }
+sha1 = { version = "0.11.0", default-features = false }
+sha2 = { version = "0.11.0", default-features = false }
+tempfile = "3.27.0"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+
+# pontoon must run on ~128 MB hosts: one small static binary.
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

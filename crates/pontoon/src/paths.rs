@@ -1,0 +1,216 @@
+//! Where pontoon keeps a project's files: per-user runtime and state directories.
+//!
+//! Runtime files (sockets, pidfiles, the 9p share) live under the user's runtime
+//! directory and go when the VM or the user's session does. Logs and captures
+//! live under the user's state directory so they outlive the VM for a post-mortem
+//! and large pcaps stay on disk rather than in a tmpfs.
+//!
+//! ```text
+//! user:       $XDG_RUNTIME_DIR/pontoon     $XDG_STATE_HOME/pontoon (~/.local/state)
+//! sudo:       /run/user/$SUDO_UID/pontoon  ~$SUDO_USER/.local/state/pontoon
+//! real root:  /run/pontoon                 /var/lib/pontoon
+//! ```
+
+use std::ffi::CStr;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Component, Path, PathBuf};
+
+use anyhow::{Result, bail};
+
+use crate::environ::Environ;
+
+const APP: &str = "pontoon";
+const ROOT_RUNTIME_ROOT: &str = "/run/pontoon";
+const ROOT_STATE_ROOT: &str = "/var/lib/pontoon";
+/// Where logind (or elogind) makes each user's runtime directory.
+pub const USER_RUNTIME_BASE: &str = "/run/user";
+
+/// The entry in a project's runtime directory naming the compose file that owns it.
+pub const OWNER_LINK: &str = "compose";
+/// The directory in a project's runtime directory holding link network sockets.
+pub const LINKS_DIR_NAME: &str = "links";
+/// Entries of a project's runtime directory beside its VMs' own, so no VM may take these names.
+pub const RESERVED_NAMES: [&str; 2] = [OWNER_LINK, LINKS_DIR_NAME];
+
+/// Whether `name` may name a project, service or network: each becomes a path
+/// component, and some a shell word. `[a-z0-9][a-z0-9_-]*`.
+#[must_use]
+pub fn valid_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+/// The process's real user id.
+#[must_use]
+pub fn getuid() -> u32 {
+    // SAFETY: getuid has no preconditions and cannot fail.
+    unsafe { libc::getuid() }
+}
+
+/// The invoking user's uid and gid when running as root via sudo; QEMU then runs as that user.
+#[must_use]
+pub fn sudo_ids(env: &Environ) -> Option<(u32, u32)> {
+    if getuid() != 0 {
+        return None;
+    }
+    let uid = env.non_empty("SUDO_UID")?.parse().ok()?;
+    let gid = env
+        .non_empty("SUDO_GID")
+        .and_then(|gid| gid.parse().ok())
+        .unwrap_or(uid);
+    Some((uid, gid))
+}
+
+/// The user whose files these are: the sudo caller under sudo, otherwise this process's user.
+#[must_use]
+pub fn owner_uid(env: &Environ) -> u32 {
+    sudo_ids(env).map_or_else(getuid, |(uid, _)| uid)
+}
+
+fn owned_dir(path: Option<&str>, uid: u32) -> bool {
+    let Some(path) = path.filter(|path| Path::new(path).is_absolute()) else {
+        return false;
+    };
+    std::fs::metadata(path).is_ok_and(|meta| meta.is_dir() && meta.uid() == uid)
+}
+
+/// Directory holding every project's runtime files for this user.
+///
+/// # Errors
+/// No runtime directory owned by the user exists.
+pub fn runtime_root(env: &Environ) -> Result<PathBuf> {
+    runtime_root_under(env, Path::new(USER_RUNTIME_BASE))
+}
+
+/// [`runtime_root`], with per-user runtime directories made under `user_runtime_base`.
+///
+/// # Errors
+/// As [`runtime_root`].
+pub fn runtime_root_under(env: &Environ, user_runtime_base: &Path) -> Result<PathBuf> {
+    if getuid() == 0 && sudo_ids(env).is_none() {
+        return Ok(PathBuf::from(ROOT_RUNTIME_ROOT));
+    }
+    let uid = owner_uid(env);
+    let xdg = env.get("XDG_RUNTIME_DIR");
+    // sudo may pass on root's XDG_RUNTIME_DIR (/run/user/0); only the caller's own will do.
+    if let Some(xdg) = xdg.filter(|xdg| owned_dir(Some(xdg), uid)) {
+        return Ok(Path::new(xdg).join(APP));
+    }
+    let fallback = format!("{}/{uid}", user_runtime_base.display());
+    if owned_dir(Some(&fallback), uid) {
+        return Ok(Path::new(&fallback).join(APP));
+    }
+    let described = match xdg {
+        None | Some("") => "unset".to_owned(),
+        Some(xdg) => format!(
+            "{} (not a directory owned by this user)",
+            crate::yaml::py_repr_str(xdg)
+        ),
+    };
+    bail!(
+        "no runtime directory for uid {uid}: XDG_RUNTIME_DIR is {described} and {fallback} does not exist; \
+         log in through a session that provides one (systemd-logind, elogind) or set XDG_RUNTIME_DIR \
+         to a directory owned by this user"
+    )
+}
+
+/// Directory holding every project's logs and captures for this user.
+///
+/// # Errors
+/// No home directory can be found for the user.
+pub fn state_root(env: &Environ) -> Result<PathBuf> {
+    let sudo = sudo_ids(env);
+    if getuid() == 0 && sudo.is_none() {
+        return Ok(PathBuf::from(ROOT_STATE_ROOT));
+    }
+    let uid = owner_uid(env);
+    if let Some(xdg) = env.non_empty("XDG_STATE_HOME")
+        && Path::new(xdg).is_absolute()
+        && (sudo.is_none() || owned_dir(Some(xdg), uid))
+    {
+        return Ok(Path::new(xdg).join(APP));
+    }
+    let home = match env.non_empty("HOME").filter(|_| sudo.is_none()) {
+        Some(home) => PathBuf::from(home),
+        None => match home_dir(uid) {
+            Some(home) => home,
+            None => bail!("no home directory for uid {uid}; set XDG_STATE_HOME"),
+        },
+    };
+    Ok(home.join(".local").join("state").join(APP))
+}
+
+/// The user's home directory from the password database.
+fn home_dir(uid: u32) -> Option<PathBuf> {
+    let mut buf = vec![0_u8; 4096];
+    // SAFETY: passwd is plain data; zeroed is a valid (if meaningless) value that getpwuid_r overwrites.
+    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut result: *mut libc::passwd = std::ptr::null_mut();
+    loop {
+        // SAFETY: every pointer is valid for the call and buf's length is passed with it.
+        let rc = unsafe {
+            libc::getpwuid_r(
+                uid,
+                &raw mut pwd,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                &raw mut result,
+            )
+        };
+        if rc == libc::ERANGE && buf.len() < 1 << 20 {
+            buf.resize(buf.len() * 2, 0);
+            continue;
+        }
+        if rc != 0 || result.is_null() || pwd.pw_dir.is_null() {
+            return None;
+        }
+        // SAFETY: getpwuid_r succeeded, so pw_dir points at a NUL-terminated string inside buf.
+        let dir = unsafe { CStr::from_ptr(pwd.pw_dir) };
+        return Some(PathBuf::from(dir.to_string_lossy().into_owned()));
+    }
+}
+
+/// `path` made absolute with symlinks resolved, as Python's non-strict `Path.resolve()`:
+/// components that do not exist are kept as written, `..` taken lexically past them.
+#[must_use]
+pub fn resolve(path: &Path) -> PathBuf {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("/"))
+            .join(path)
+    };
+    let mut out = PathBuf::from("/");
+    resolve_into(&mut out, &absolute, 0);
+    out
+}
+
+/// Symlinks followed before giving up, as Linux's MAXSYMLINKS.
+const MAX_SYMLINKS: usize = 40;
+
+fn resolve_into(out: &mut PathBuf, path: &Path, depth: usize) -> usize {
+    let mut followed = depth;
+    for component in path.components() {
+        match component {
+            Component::RootDir => *out = PathBuf::from("/"),
+            Component::Prefix(_) | Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(name) => {
+                let candidate = out.join(name);
+                match std::fs::read_link(&candidate) {
+                    Ok(target) if followed < MAX_SYMLINKS => {
+                        followed = resolve_into(out, &target, followed + 1);
+                    }
+                    _ => *out = candidate,
+                }
+            }
+        }
+    }
+    followed
+}
