@@ -74,7 +74,7 @@ class Range:
 
     def exec(self, vm: str, command: str, user: str = "root", expect_rc: int | None = 0, timeout: int = 10) -> str:
         """Run a command in the VM via `pontoon exec`, returning its output."""
-        proc = self.pontoon("exec", vm, command, "--user", user, "--timeout", str(timeout), check=False)
+        proc = self.pontoon("exec", "--user", user, "--timeout", str(timeout), vm, command, check=False)
         if proc.returncode == EXEC_FAILED_STATUS:
             pytest.fail(f"`pontoon exec` could not run `{command}` on {vm} (as {user}):\n{proc.stderr}", pytrace=False)
         if expect_rc is not None and proc.returncode != expect_rc:
@@ -122,7 +122,7 @@ class Range:
         last = ""
         while time.monotonic() - start < budget:
             proc = self.pontoon(
-                "exec", vm, hc["test"], "--user", "root", "--timeout", str(int(hc["timeout"])), check=False
+                "exec", "--user", "root", "--timeout", str(int(hc["timeout"])), vm, hc["test"], check=False
             )
             if proc.returncode == 0:
                 return time.monotonic() - start

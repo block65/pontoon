@@ -47,7 +47,7 @@ def test_logs_escape_guest_console_output(tmp_path, monkeypatch, capsys):
     log = tmp_path / "console.log"
     log.write_bytes(b"boot\r\n" + TITLE + b"\x1b[2Jhello\r\n")
     monkeypatch.setattr(commands, "vm_log", lambda vm: str(log))
-    commands.cmd_logs({}, "vm", lines=10)
+    commands.cmd_logs({"services": {"vm": {}}}, ["vm"], lines=10)
     out = capsys.readouterr().out
     assert "\x1b" not in out and "\x07" not in out
     assert out == "boot\n\\x1b]0;owned\\x07\\x1b[2Jhello\n"

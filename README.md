@@ -288,27 +288,28 @@ Commands follow `docker compose` conventions where applicable. Global options: `
 
 | Command | Description |
 |---|---|
-| `pontoon up` | Start all VMs. Detects and recreates VMs with changed initrds. |
-| `pontoon down [--purge]` | Stop all VMs and remove their runtime files. `--purge` also removes logs and captures. |
+| `pontoon up [vm ...]` | Start all or specific VMs, with the VMs they `depends_on`. Detects and recreates VMs with changed initrds. |
+| `pontoon down [--purge] [vm ...]` | Stop all or specific VMs and remove their runtime files. `--purge` also removes their logs and captures. Naming VMs leaves link sockets and the rest of the project's runtime files in place. |
 | `pontoon restart [vm ...]` | Restart all or specific VMs, in `depends_on` order like `up`. |
 | `pontoon stop [vm ...]` | Stop VMs, keeping their runtime directories; `ps` shows them exited. |
 | `pontoon start [vm ...]` | Start previously stopped VMs. |
 | `pontoon kill [-s SIGNAL] [vm ...]` | Send a signal to VMs (default: SIGKILL). |
+| `pontoon rm [-s] [vm ...]` | Remove stopped VMs' runtime directories, keeping logs and captures. A named VM that is running is refused unless `-s` stops it first; with no names, running VMs are left alone. |
 
 ### Build
 
 | Command | Description |
 |---|---|
-| `pontoon build [vm]` | Build per-VM initrds from layer definitions. |
+| `pontoon build [vm ...]` | Build per-VM initrds from layer definitions, for all or specific VMs. |
 | `pontoon build-kernel [--no-cache]` | Build the Linux kernel to `defaults.kernel` (default `vm/build/vmlinuz`), with its config beside it as `<name>.config`. Kept, not rebuilt, while that file exists; `--no-cache` rebuilds it, and the old kernel stays until the new one is built. |
 
 ### Inspection
 
 | Command | Description |
 |---|---|
-| `pontoon ps` | Show VM status (running, exited, not created) and other projects with running VMs. |
+| `pontoon ps [vm ...]` | Show VM status (running, exited, not created) and other projects with running VMs. |
 | `pontoon top [vm ...]` | Show processes running inside VMs. |
-| `pontoon logs [vm] [--lines N]` | Stream VM console logs. All VMs if none specified. Control characters are shown as `\xNN`. |
+| `pontoon logs [vm ...] [--lines N]` | Print one VM's console log, or stream several interleaved (all VMs and the MCP audit log if none specified). Control characters are shown as `\xNN`. |
 | `pontoon check [vm ...]` | Test serial connectivity to VMs. |
 | `pontoon config` | Dump parsed configuration as JSON. |
 | `pontoon doctor` | Check prerequisites, build state, and memory sizing. |
@@ -318,7 +319,8 @@ Commands follow `docker compose` conventions where applicable. Global options: `
 
 | Command | Description |
 |---|---|
-| `pontoon exec VM COMMAND [-u USER] [--timeout N]` | Run a command inside a VM via serial (default timeout 30s). Exits with the command's exit status, or 255 if the console could not be reached or the command timed out. Output to a terminal shows control characters as `\xNN`. |
+| `pontoon exec [-u USER] [--timeout N] VM COMMAND [ARG ...]` | Run a command inside a VM via serial (default timeout 30s). Options go before `VM`; everything after it is the command. Several words reach the guest as separate arguments; a single word is run as a shell command line, so `pontoon exec web 'ls \| wc -l'` pipes. Exits with the command's exit status, or 255 if the console could not be reached or the command timed out. Output to a terminal shows control characters as `\xNN`. |
+| `pontoon cp SRC DEST` | Copy a file between the host and a VM through its 9p share; one side is `VM:PATH`. Copies into a directory keep the file's name. Runs as root in the guest; links the guest leaves in the share are refused, not followed. |
 | `pontoon console VM` | Interactive serial console (Ctrl-] to exit). The guest's OSC, DCS, APC, PM and SOS strings (window title, clipboard, terminal queries) are dropped. |
 | `pontoon watch` | Open a tmux dashboard (session `pontoon-<project>`) with all VM consoles. |
 
@@ -454,6 +456,8 @@ Set `PONTOON_DEBUG=1` to log each phase (lock wait, connect, sentinel wait, post
 | `docker compose top` | `pontoon top` | |
 | `docker compose logs` | `pontoon logs` | |
 | `docker compose exec` | `pontoon exec` | Via serial, not docker exec |
+| `docker compose cp` | `pontoon cp` | Single files, via the 9p share |
+| `docker compose rm` | `pontoon rm` | Removes runtime directories; no prompt |
 | `docker compose build` | `pontoon build` | Builds initrds, not images |
 | `docker compose config` | `pontoon config` | Interpolated, with each service's resolved environment |
 | `docker compose version` | `pontoon version` | |
