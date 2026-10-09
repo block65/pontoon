@@ -74,8 +74,8 @@ def test_exec_streams_20mb_through_the_agent_without_oom(pontoon_range):
     size = 20 * 1024 * 1024
     agent_pid = r.exec(VM, "echo $PPID")
     out = r.exec(VM, f"yes 0123456789abcdef | head -c {size}; grep VmHWM /proc/$PPID/status", timeout=60)
-    dropped = int(re.search(r"\[pontoon: (\d+) bytes of output truncated\]", out).group(1))
-    assert dropped > size - 64 * 1024, f"only {dropped} bytes streamed past the host's cap"
+    streamed = out.index("VmHWM:")
+    assert streamed == size, f"{streamed} of {size} bytes reached the host"
     peak_kb = int(re.search(r"VmHWM:\s+(\d+) kB", out).group(1))
     assert peak_kb < 2048, f"agent peak RSS {peak_kb} kB while streaming"
     # The same agent answers: it was not OOM-killed and respawned by init.
