@@ -87,15 +87,15 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # The service's environment (pontoon.yml environment: and env_file:), written
 # to the share for this boot as `export NAME='value'` lines. It comes this way
 # rather than on the kernel cmdline, which every host user can read. Exported
-# here, it reaches every service below and both console shells, so pontoon
-# exec sees it too; the file is deleted once read.
+# here, it reaches every service below, the console shell and the exec agent;
+# the file is deleted once read.
 if [ -f /mnt/share/.pontoon-env ]; then
     . /mnt/share/.pontoon-env
     rm -f /mnt/share/.pontoon-env
 fi
 
-# The exec agent pontoon prefers to the console, with this environment. It
-# exits 0 only when QEMU gave the VM no agent port; otherwise it is respawned.
+# The exec agent, with this environment. It exits 0 only when QEMU gave the VM
+# no agent port; otherwise it is respawned.
 if [ -x /sbin/pontoon-agent ]; then
     ( while ! /sbin/pontoon-agent; do sleep 1; done ) < /dev/null &
 fi
@@ -133,36 +133,9 @@ export TERM=dumb
 trap '' INT QUIT TSTP
 exec < /dev/null
 
-# Interactive shell on ttyS0, respawned on exit
+# Interactive shell on the serial console (ttyS0), respawned on exit
 while true; do
     setsid -c sh -c 'stty sane; stty echo; exec sh -l' < /dev/ttyS0 > /dev/ttyS0 2>&1
     echo "Shell exited, respawning..." > /dev/ttyS0
-    sleep 1
-done &
-
-# Command shell on hvc0 for pontoon exec / MCP, respawned on exit
-while true; do
-    MCP_TTY=""
-    if [ -c /dev/hvc0 ]; then
-        MCP_TTY="/dev/hvc0"
-    elif [ -c /dev/ttyS1 ]; then
-        MCP_TTY="/dev/ttyS1"
-    else
-        echo "Waiting for MCP TTY..." > /dev/ttyS0
-        sleep 1
-        continue
-    fi
-
-    stty -F $MCP_TTY 115200 cs8 -parenb -cstopb clocal cread 2>/dev/null || true
-
-    if setsid -c /bin/sh -l < $MCP_TTY > $MCP_TTY 2>&1; then
-        :
-    else
-        echo "setsid -c failed ($?), falling back to getty" > /dev/ttyS0
-        getty -L -n -l /bin/sh 115200 ${MCP_TTY#/dev/} vt100 || echo "getty failed ($?)" > /dev/ttyS0
-    fi
-    RET=$?
-
-    echo "MCP Shell on $MCP_TTY exited (code $RET), respawning..." > /dev/ttyS0
     sleep 1
 done
