@@ -124,8 +124,6 @@ $XDG_RUNTIME_DIR/pontoon/            /run/user/<uid>/pontoon unless set
       console.sock  mcp.sock         serial consoles, 0600
       *.sock.lock                    a channel's client lock, left once taken
       share/                         9p share (vm_cp, .pontoon-env)
-    links/                           0700
-      <network>.sock                 a link network's socket, 0600
 $XDG_STATE_HOME/pontoon/             ~/.local/state/pontoon unless set
   <project>/
     mcp-audit.log
@@ -218,7 +216,7 @@ networks:
     link: true
 ```
 
-The socket is a Unix stream socket, `links/<network>.sock` in the project's runtime directory (see [Where VM state lives](#where-vm-state-lives)). Pontoon binds it and has it listening before either end launches, then hands it to the QEMU of the first of the two VMs in `services`; the second connects to it by path. A connection made before the listener's QEMU starts waits in the backlog, so the ends can sit in different `depends_on` tiers. The socket is mode 0600 in 0700 directories, so only its owner and root can connect; nothing listens on TCP. QEMU accepts one connection at a time but goes on listening, and accepts the next waiting connection if the first closes, so the link is as private as the user who runs it and no more. [`examples/two-sites`](examples/two-sites/) joins two routers with one.
+The socket is one end of a Unix socketpair pontoon makes as it launches the two VMs, handed to each QEMU by descriptor. It has no path, so no other process can connect to it, and nothing listens on TCP. Because a running QEMU cannot be handed a new end, both VMs of a link launch together: `pontoon up`, `start` or `restart` of one end alone is refused, with the command that starts both. They may still sit in different `depends_on` tiers of the same launch. [`examples/two-sites`](examples/two-sites/) joins two routers with one.
 
 ### Packet capture
 
@@ -293,7 +291,7 @@ Commands follow `docker compose` conventions where applicable. Global options: `
 | Command | Description |
 |---|---|
 | `pontoon up [vm ...]` | Start all or specific VMs, with the VMs they `depends_on`. Detects and recreates VMs with changed initrds. |
-| `pontoon down [--purge] [vm ...]` | Stop all or specific VMs and remove their runtime files. `--purge` also removes their logs and captures. Naming VMs leaves link sockets and the rest of the project's runtime files in place. |
+| `pontoon down [--purge] [vm ...]` | Stop all or specific VMs and remove their runtime files. `--purge` also removes their logs and captures. Naming VMs leaves the rest of the project's runtime files in place. |
 | `pontoon restart [vm ...]` | Restart all or specific VMs, in `depends_on` order like `up`. |
 | `pontoon stop [vm ...]` | Stop VMs, keeping their runtime directories; `ps` shows them exited. |
 | `pontoon start [vm ...]` | Start previously stopped VMs. |

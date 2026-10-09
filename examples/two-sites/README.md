@@ -12,7 +12,7 @@ towards site A. Also a test fixture:
           up 10.20.5.0/24 (host .254)
  inet .10 ──── bridge ──── .1 eth2
                                 router-a eth1 .1 ── p2p 10.20.8.0/30 ── .2 eth0 router-b
- app-a .10 ─── bridge ──── .1 eth0      (link: Unix socket, no bridge)           eth1 .1 ── bridge ─┬─ db-b .10 (postgres :5432)
+ app-a .10 ─── bridge ──── .1 eth0      (link: socketpair, no bridge)             eth1 .1 ── bridge ─┬─ db-b .10 (postgres :5432)
           site-a 10.20.6.0/24                                               site-b 10.20.7.0/24     └─ svc-b .20 (httpd :80)
 
  router-a: MASQUERADE out eth2 only        router-b: ACCEPT established; NEW 10.20.6.10 → 10.20.7.10:5432; DROP the rest, both ways
@@ -43,10 +43,9 @@ before their healthchecks can pass:
   `iptables -L FORWARD -v`.
 
 The sites are `internal: true`: the host holds no address on either bridge. The
-host holds 10.20.5.254 on `up`. p2p is a link network, a Unix socket
-between the two routers' QEMUs with no bridge, at `links/p2p.sock` in the
-project's runtime directory; router-a is the first of the two in `services`, so
-its QEMU listens and router-b's connects. inet has no route to
+host holds 10.20.5.254 on `up`. p2p is a link network, a socketpair
+pontoon makes when it launches the two routers, one end handed to each QEMU,
+with no bridge and no socket file. inet has no route to
 either site, so its replies reach app-a only because router-a rewrote the
 source. Postgres takes `POSTGRES_*` from db-b's environment and app-a's libpq
 takes `PG*` from its own, both from `.env` beside `pontoon.yml`.
@@ -101,12 +100,11 @@ asserts:
 - app-a fetches a token from inet, router-a's MASQUERADE counter rises, the up
   captures hold the request from router-a's up address and MAC, and app-a's
   address appears in no IPv4 frame on up;
-- router-a's QEMU, the link listener, launched before router-b's; the link is
-  `links/p2p.sock` in the project's runtime directory, a socket of this user's
-  with mode 0600 in 0700 directories; router-a's QEMU alone listens on it,
-  with no connection waiting, and holds the one connection, whose other end is
-  router-b's QEMU; neither router's QEMU listens on TCP, and no QEMU of the
-  project listens on a non-loopback address;
+- the link is one connected pair of unnamed Unix sockets, each end held by
+  one router's QEMU at the descriptor its command line names, with no socket
+  file for anything else to reach; neither router's QEMU listens on anything
+  but its own VM's channels, nor on TCP, and no QEMU of the project listens on
+  a non-loopback address;
 - the site bridges and their TAPs hold no host address and have IPv6 off;
 - `pontoon doctor` passes at the configured memory and each VM keeps at least
   15 MB available after the checks' traffic.
