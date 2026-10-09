@@ -1,0 +1,58 @@
+//! Log tails in bounded memory, and guest output made safe for the host's terminal.
+
+use std::fs;
+
+use pontoon::logfile::{LOG_TAIL_MAX_BYTES, read_log_tail, split_lines};
+use pontoon::term::{printable, printable_bytes};
+
+#[test]
+fn printable_escapes_what_a_terminal_would_act_on() {
+    assert_eq!(printable("a\tb\nc"), "a\tb\nc");
+    assert_eq!(printable("line\r\nnext"), "line\nnext");
+    assert_eq!(
+        printable("bell\x07 esc\x1b[2J del\x7f"),
+        "bell\\x07 esc\\x1b[2J del\\x7f"
+    );
+    // C1 controls are escaped once decoded: U+009B is a one-character CSI.
+    assert_eq!(printable("csi\u{9b}2J"), "csi\\x9b2J");
+    assert_eq!(printable("lone\rcr"), "lone\\x0dcr");
+    assert_eq!(printable_bytes(b"bad \xff byte"), "bad \u{fffd} byte");
+}
+
+#[test]
+fn lines_split_on_lf_cr_and_crlf_keeping_their_endings() {
+    assert_eq!(
+        split_lines(b"a\nb\r\nc\rd"),
+        [&b"a\n"[..], b"b\r\n", b"c\r", b"d"]
+    );
+    assert!(split_lines(b"").is_empty());
+}
+
+#[test]
+fn tail_takes_the_last_lines_with_newlines_normalised() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("console.log");
+    fs::write(&path, "one\r\ntwo\rthree\nfour").unwrap();
+    assert_eq!(read_log_tail(&path, 2).unwrap(), "three\nfour");
+    assert_eq!(read_log_tail(&path, 10).unwrap(), "one\ntwo\nthree\nfour");
+    assert_eq!(read_log_tail(&path, 0).unwrap(), "");
+}
+
+#[test]
+fn tail_reads_only_the_end_of_a_large_log_and_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("console.log");
+    let line = format!("{}\n", "x".repeat(99));
+    let count = usize::try_from(3 * LOG_TAIL_MAX_BYTES).unwrap() / line.len();
+    fs::write(&path, line.repeat(count) + "last\n").unwrap();
+    assert_eq!(read_log_tail(&path, 2).unwrap(), format!("{line}last\n"));
+    let all = read_log_tail(&path, count + 1).unwrap();
+    assert!(all.starts_with("[pontoon: earlier lines omitted, log tail limited to 65536 bytes]\n"));
+    // Only whole lines: the window's cut-off first line is dropped.
+    assert!(
+        all.lines()
+            .skip(1)
+            .all(|kept| kept == line.trim_end() || kept == "last")
+    );
+    assert!(all.len() <= usize::try_from(LOG_TAIL_MAX_BYTES).unwrap() + 100);
+}
