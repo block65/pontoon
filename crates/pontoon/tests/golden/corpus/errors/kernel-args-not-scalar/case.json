@@ -1,1 +1,0 @@
-{"expect_error": "error: vm: kernel_args.net.extra must be a string, number or boolean, got ['a', 'b']\n"}
