@@ -4,6 +4,7 @@ pub mod agent_client;
 // The wire format, from the guest agent's own source so the two cannot drift.
 #[path = "../../../pontoon/agent/src/proto.rs"]
 pub mod agent_proto;
+pub mod assets;
 pub mod cli;
 pub mod commands;
 pub mod compose;
@@ -17,7 +18,9 @@ pub mod environment;
 pub mod exec;
 pub mod guest;
 pub mod healthcheck;
+pub mod initrd;
 pub mod interpolate;
+pub mod kernel;
 pub mod layers;
 pub mod lifecycle;
 pub mod logfile;

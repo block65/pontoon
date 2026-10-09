@@ -1,7 +1,7 @@
-//! The commands that read and stop VMs: their arguments, and which output each line goes to.
+//! The commands that read, stop and build VMs: their arguments, and which output each line goes to.
 //!
 //! Reports (`ps`, `logs`, `doctor`) are data and go to stdout; what `stop`,
-//! `kill`, `rm` and `down` say they did is status and goes to stderr.
+//! `kill`, `rm`, `down` and the builds say they did is status and goes to stderr.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -13,7 +13,17 @@ use crate::paths::owner_uid;
 use crate::project::Project;
 
 /// The commands this module runs.
-pub const COMMANDS: [&str; 7] = ["ps", "logs", "doctor", "stop", "kill", "rm", "down"];
+pub const COMMANDS: [&str; 9] = [
+    "ps",
+    "logs",
+    "doctor",
+    "stop",
+    "kill",
+    "rm",
+    "down",
+    "build",
+    "build-kernel",
+];
 
 /// A failure the command has already reported; the process only exits 1.
 #[derive(Debug)]
@@ -53,6 +63,7 @@ struct Options {
     signal: Option<String>,
     stop: bool,
     purge: bool,
+    no_cache: bool,
 }
 
 fn parse(command: &str, args: Vec<OsString>) -> Result<Options, UsageError> {
@@ -70,7 +81,8 @@ fn parse(command: &str, args: Vec<OsString>) -> Result<Options, UsageError> {
             }
             ("rm", Short('s') | Long("stop")) => options.stop = true,
             ("down", Long("purge")) => options.purge = true,
-            ("doctor", Value(value)) => {
+            ("build-kernel", Long("no-cache")) => options.no_cache = true,
+            ("doctor" | "build-kernel", Value(value)) => {
                 return Err(UsageError(format!(
                     "unrecognized arguments: {}",
                     value.to_string_lossy()
@@ -89,7 +101,7 @@ fn parse(command: &str, args: Vec<OsString>) -> Result<Options, UsageError> {
 /// A malformed command line ([`UsageError`]), or the command failing.
 pub fn run(project: &Project, command: &str, args: Vec<OsString>, env: &Environ) -> Result<()> {
     let options = parse(command, args)?;
-    if command != "doctor" {
+    if !matches!(command, "doctor" | "build" | "build-kernel") {
         project.check_claim()?;
     }
     let uid = owner_uid(env);
@@ -114,6 +126,10 @@ pub fn run(project: &Project, command: &str, args: Vec<OsString>, env: &Environ)
         ),
         "rm" => crate::lifecycle::rm(project, &options.vms, options.stop, &mut stderr),
         "down" => crate::lifecycle::down(project, &options.vms, options.purge, uid, &mut stderr),
+        "build" => crate::initrd::build(&project.compose, &options.vms, env, &mut stderr),
+        "build-kernel" => {
+            crate::kernel::build_kernel(&project.compose, options.no_cache, &mut stderr)
+        }
         other => Err(UsageError(format!("unknown command {other:?}")).into()),
     };
     // Whoever reads the output stopped reading: nothing is left to tell them.

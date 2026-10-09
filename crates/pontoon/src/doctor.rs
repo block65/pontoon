@@ -2,11 +2,12 @@
 
 use std::fmt::Write as _;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Result, bail};
 
 use crate::compose::Compose;
+use crate::initrd::initrd_path;
 use crate::layers::{runtime_memory_mb, started_layers};
 use crate::project::Project;
 use crate::term::Colour;
@@ -117,14 +118,6 @@ pub fn gzip_isize(path: &Path) -> Option<u64> {
     let mut trailer = [0_u8; 4];
     file.read_exact(&mut trailer).ok()?;
     Some(u64::from(u32::from_le_bytes(trailer)))
-}
-
-fn initrd_path(compose: &Compose, vm: &str) -> PathBuf {
-    compose
-        .base
-        .join("vm")
-        .join("build")
-        .join(format!("initrd-{vm}.gz"))
 }
 
 fn on_path(program: &str) -> bool {

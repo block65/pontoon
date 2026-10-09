@@ -29,6 +29,8 @@ options:
 commands:
   config                       validate and show the resolved configuration
   doctor                       check prerequisites, build state and memory sizing
+  build [VM...]                build VMs' initrds from their layers
+  build-kernel [--no-cache]    build the guest kernel (kept while it exists; --no-cache rebuilds)
   ps [VM...]                   show VM status
   logs [VM...] [--lines N]     print one VM's console log, or follow several interleaved
   exec VM COMMAND [ARG...]     run a command in a VM
@@ -41,15 +43,7 @@ commands:
 ";
 
 /// Commands of the Python implementation this build does not have yet.
-const NOT_PORTED: [&str; 7] = [
-    "build",
-    "build-kernel",
-    "up",
-    "restart",
-    "start",
-    "network",
-    "mcp",
-];
+const NOT_PORTED: [&str; 5] = ["up", "restart", "start", "network", "mcp"];
 
 /// Exit status for a command line pontoon cannot parse.
 pub const USAGE_ERROR: u8 = 2;

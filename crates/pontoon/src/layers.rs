@@ -1,13 +1,196 @@
-//! Layers: what a VM's started services declare about themselves.
+//! Layers: the layer.yml definitions a VM's rootfs is composed from.
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 
+use crate::assets::{self, Asset, STDLIB_LAYERS};
 use crate::validate::parse_memory;
-use crate::yaml::{self, Map, Node};
+use crate::yaml::{self, Map, Node, py_repr_str};
 
-include!(concat!(env!("OUT_DIR"), "/stdlib_layers.rs"));
+/// The keys a layer.yml may hold.
+pub const LAYER_KEYS: [&str; 6] = [
+    "packages",
+    "run",
+    "configs",
+    "start",
+    "binary",
+    "runtime_memory",
+];
+
+/// Where a layer's files come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LayerSource {
+    /// The project's `layers/<name>` directory.
+    Local(PathBuf),
+    /// The stdlib layer of that name, embedded in pontoon.
+    Stdlib(String),
+}
+
+/// A layer as its layer.yml defines it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Layer {
+    /// Alpine packages to install.
+    pub packages: Vec<String>,
+    /// Commands the image build runs after installing packages, in order.
+    pub run: Vec<String>,
+    /// Files copied from the layer directory to the same path under `/`.
+    pub configs: Vec<String>,
+    /// The service start script's body.
+    pub start: Option<String>,
+    /// `HOST_PATH -> /GUEST/PATH`: a host file put in the image, executable.
+    pub binary: Option<String>,
+    /// Memory the started service takes once running, in MB.
+    pub runtime_memory: Option<u64>,
+}
+
+impl LayerSource {
+    /// The project's `layers/<name>` when that directory exists, else the stdlib layer `name`.
+    ///
+    /// # Errors
+    /// Neither exists.
+    pub fn find(base: &Path, name: &str) -> Result<Self> {
+        let local = base.join("layers").join(name);
+        if local.is_dir() {
+            return Ok(Self::Local(local));
+        }
+        if assets::get(&format!("{STDLIB_LAYERS}/{name}/layer.yml")).is_some() {
+            return Ok(Self::Stdlib(name.to_owned()));
+        }
+        bail!(
+            "layer {}: no directory {} and no stdlib layer of that name",
+            py_repr_str(name),
+            local.display()
+        )
+    }
+
+    /// The layer's file at `rel`, as messages name it.
+    #[must_use]
+    pub fn describe(&self, rel: &str) -> String {
+        match self {
+            Self::Local(dir) => dir.join(rel).display().to_string(),
+            Self::Stdlib(name) => format!("stdlib layer {name}: {rel}"),
+        }
+    }
+
+    /// The embedded file at `rel` in a stdlib layer; `None` for a local layer or a missing file.
+    #[must_use]
+    pub fn embedded(&self, rel: &str) -> Option<&'static Asset> {
+        match self {
+            Self::Local(_) => None,
+            Self::Stdlib(name) => assets::get(&format!("{STDLIB_LAYERS}/{name}/{rel}")),
+        }
+    }
+
+    /// Read and parse the layer's layer.yml.
+    ///
+    /// # Errors
+    /// The file cannot be read or does not define a layer.
+    pub fn load(&self) -> Result<Layer> {
+        let origin = self.describe("layer.yml");
+        let text = match self {
+            Self::Local(dir) => std::fs::read_to_string(dir.join("layer.yml"))
+                .with_context(|| format!("cannot read {origin}"))?,
+            Self::Stdlib(_) => {
+                let asset = self
+                    .embedded("layer.yml")
+                    .ok_or_else(|| anyhow!("{origin} is not embedded"))?;
+                String::from_utf8(asset.data.to_vec()).with_context(|| origin.clone())?
+            }
+        };
+        Layer::parse(&text).with_context(|| origin)
+    }
+}
+
+impl Layer {
+    /// Parse a layer.yml.
+    ///
+    /// # Errors
+    /// Malformed YAML, an unknown key, or a value of the wrong shape.
+    pub fn parse(text: &str) -> Result<Self> {
+        let root = match yaml::parse(text)? {
+            None => return Ok(Self::default()),
+            Some(Node::Map(root)) => root,
+            Some(other) => bail!("a layer must be a mapping, got {}", other.py_repr()),
+        };
+        if let Some(unknown) = root
+            .keys()
+            .find(|key| key.as_str().is_none_or(|key| !LAYER_KEYS.contains(&key)))
+        {
+            bail!(
+                "unknown key {}; a layer takes {}",
+                unknown.py_repr(),
+                LAYER_KEYS.join(", ")
+            );
+        }
+        let configs = strings(&root, "configs")?;
+        for conf in &configs {
+            check_relative(conf).with_context(|| format!("configs: {}", py_repr_str(conf)))?;
+        }
+        let runtime_memory = match root.get("runtime_memory") {
+            None => None,
+            Some(size) => Some(parse_memory(&size.py_str()).ok_or_else(|| {
+                anyhow!(
+                    "runtime_memory must be a size like 50m, got {}",
+                    size.py_repr()
+                )
+            })?),
+        };
+        Ok(Self {
+            packages: strings(&root, "packages")?,
+            run: strings(&root, "run")?,
+            configs,
+            start: text_value(&root, "start")?,
+            binary: text_value(&root, "binary")?,
+            runtime_memory,
+        })
+    }
+}
+
+/// A list of scalars, as text; absent or null is empty.
+fn strings(root: &Map, key: &str) -> Result<Vec<String>> {
+    match root.get(key) {
+        None => Ok(Vec::new()),
+        Some(node) if node.is_null() => Ok(Vec::new()),
+        Some(Node::Seq(items)) => items
+            .iter()
+            .map(|item| {
+                item.scalar_text()
+                    .filter(|_| !item.is_null())
+                    .map(str::to_owned)
+                    .ok_or_else(|| anyhow!("{key}: {} is not a string", item.py_repr()))
+            })
+            .collect(),
+        Some(other) => bail!("{key} must be a list, got {}", other.py_repr()),
+    }
+}
+
+/// A string value; absent, null or empty is `None`.
+fn text_value(root: &Map, key: &str) -> Result<Option<String>> {
+    match root.get(key) {
+        None => Ok(None),
+        Some(node) if node.is_null() => Ok(None),
+        Some(node) => match node.as_str() {
+            Some("") => Ok(None),
+            Some(text) => Ok(Some(text.to_owned())),
+            None => bail!("{key} must be a string, got {}", node.py_repr()),
+        },
+    }
+}
+
+/// Refuse a path that is empty, absolute, leaves its directory, or would break a Dockerfile line.
+fn check_relative(path: &str) -> Result<()> {
+    if path.is_empty() || path.chars().any(char::is_whitespace) {
+        bail!("must be a path with no whitespace");
+    }
+    if !Path::new(path)
+        .components()
+        .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
+    {
+        bail!("must be a relative path inside the layer directory");
+    }
+    Ok(())
+}
 
 /// The VM's layers whose start script its init runs, through `svc.pre` or `svc.start`, in `layers` order.
 #[must_use]
@@ -37,40 +220,24 @@ pub fn started_layers(svc: &Map) -> Vec<String> {
 
 /// Memory each started layer declares its service takes once running, beyond the image's own files.
 ///
-/// A layer is the project's `layers/<name>` when that directory exists, else the stdlib's.
+/// A layer that cannot be found or read declares nothing; `pontoon build` reports it.
 ///
 /// # Errors
-/// A layer.yml that does not parse, or a `runtime_memory` that is not a size.
+/// A layer.yml that does not parse.
 pub fn runtime_memory_mb(base: &Path, svc: &Map) -> Result<Vec<(String, u64)>> {
     let mut declared = Vec::new();
     for name in started_layers(svc) {
-        let local = base.join("layers").join(&name);
-        let (origin, text) = if local.is_dir() {
-            let file = local.join("layer.yml");
-            match std::fs::read_to_string(&file) {
-                Ok(text) => (file.display().to_string(), text),
-                Err(_) => continue,
-            }
-        } else if let Some((_, text)) = STDLIB_LAYERS.iter().find(|(stdlib, _)| *stdlib == name) {
-            (format!("stdlib layer {name}"), (*text).to_owned())
-        } else {
+        let Ok(source) = LayerSource::find(base, &name) else {
             continue;
         };
-        let parsed = yaml::parse(&text).with_context(|| origin.clone())?;
-        let Some(size) = parsed
-            .as_ref()
-            .and_then(Node::as_map)
-            .and_then(|layer| layer.get("runtime_memory"))
-        else {
+        if let LayerSource::Local(dir) = &source
+            && !dir.join("layer.yml").is_file()
+        {
             continue;
-        };
-        let mb = parse_memory(&size.py_str()).ok_or_else(|| {
-            anyhow!(
-                "{origin}: runtime_memory must be a size like 50m, got {}",
-                size.py_repr()
-            )
-        })?;
-        declared.push((name, mb));
+        }
+        if let Some(mb) = source.load()?.runtime_memory {
+            declared.push((name, mb));
+        }
     }
     Ok(declared)
 }
