@@ -1,13 +1,9 @@
-"""Tests for per-interface packet capture: config, the QEMU argv, and finding the pcap."""
-
-import os
-import shutil
+"""Tests for per-interface packet capture: config and the QEMU argv."""
 
 import pytest
 import yaml
 
-from pontoon import mcp, qemu
-from pontoon.commands import resolve_capture
+from pontoon import qemu
 from pontoon.compose import parse_compose
 from pontoon.qemu import build_qemu_cmd, capture_file, close_link_sockets, open_link_sockets
 
@@ -92,70 +88,3 @@ def test_capture_works_on_both_ends_of_a_link(tmp_path, short_run_dir):
 def test_capture_rejects_bad_values(tmp_path, bad):
     with pytest.raises(SystemExit):
         _compose(tmp_path, {"vm": {"networks": {"lan": {"capture": bad}}}})
-
-
-def _two_captures(tmp_path) -> dict:
-    return _compose(
-        tmp_path,
-        {
-            "vm": {
-                "networks": {
-                    "lan": {"ipv4_address": "10.0.0.10", "capture": True},
-                    "dmz": {"ipv4_address": "10.0.1.10", "capture": True},
-                }
-            },
-            "quiet": {"networks": {"lan": {"ipv4_address": "10.0.0.11"}}},
-        },
-    )
-
-
-def _touch(path: str) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    open(path, "wb").close()
-
-
-def test_resolve_capture_by_name_ip_and_network(tmp_path):
-    cfg = _two_captures(tmp_path)
-    _touch(capture_file("vm", "dmz"))
-    assert resolve_capture(cfg, "vm", "dmz") == capture_file("vm", "dmz")
-    assert resolve_capture(cfg, "10.0.1.10", "dmz") == capture_file("vm", "dmz")
-
-
-def test_resolve_capture_needs_a_network_when_several_are_captured(tmp_path):
-    cfg = _two_captures(tmp_path)
-    with pytest.raises(ValueError, match="lan, dmz; name one"):
-        resolve_capture(cfg, "vm", None)
-
-
-def test_resolve_capture_explains_what_is_missing(tmp_path):
-    cfg = _two_captures(tmp_path)
-    with pytest.raises(ValueError, match="captures no network"):
-        resolve_capture(cfg, "quiet", None)
-    with pytest.raises(ValueError, match="does not capture lan"):
-        resolve_capture(cfg, "quiet", "lan")
-    with pytest.raises(ValueError, match="not attached"):
-        resolve_capture(cfg, "quiet", "dmz")
-    with pytest.raises(ValueError, match="is vm running"):
-        resolve_capture(cfg, "vm", "lan")
-    with pytest.raises(ValueError, match="unknown VM"):
-        resolve_capture(cfg, "nobody", None)
-
-
-@pytest.mark.skipif(shutil.which("tcpdump") is None, reason="needs tcpdump")
-def test_vm_capture_tool_returns_the_last_packets(tmp_path):
-    cfg = _two_captures(tmp_path)
-    path = capture_file("vm", "lan")
-    _touch(path)
-    # A pcap with no packets yet: what a VM's capture holds before any traffic.
-    with open(path, "wb") as f:
-        f.write(bytes.fromhex("d4c3b2a1020004000000000000000000ffff000001000000"))
-    out = mcp.handle_tool_call("vm_capture", {"vm": "vm", "network": "lan"}, cfg)
-    assert not out.get("isError"), out
-    assert out["content"][0]["text"] == "(no packets matched)"
-
-
-def test_vm_capture_tool_reports_capture_off(tmp_path):
-    cfg = _two_captures(tmp_path)
-    out = mcp.handle_tool_call("vm_capture", {"vm": "quiet"}, cfg)
-    assert out.get("isError")
-    assert "captures no network" in out["content"][0]["text"]

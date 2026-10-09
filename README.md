@@ -340,54 +340,29 @@ MCP tools:
 | `vm_exec` | Run a command inside a VM. A non-zero exit status is appended as `[exit status N]`. |
 | `vm_exec_bg` | Run a background command. Checks binary exists first. |
 | `vm_tail` | Read a background command's log file. |
-| `vm_cp` | Copy a host file into a VM via 9p share. |
+| `vm_cp` | Copy a file from the project directory into a VM via 9p share. |
 | `vm_bulk_exec` | Run a command on multiple VMs in parallel. |
 | `vm_ps` | List processes inside a VM. |
 | `vm_pkill` | Signal processes by pattern inside a VM. |
 | `vm_logs` | Read a VM's host-side console log. |
 | `vm_console_stream` | Read raw serial output for N seconds. |
 | `vm_restart` | Restart a single VM. |
-| `network_tcpdump` | Capture traffic on a host bridge. |
-| `vm_capture` | Read the last packets of a VM's [captured](#packet-capture) network, with an optional tcpdump filter. No root. |
-| `topology_get` | Return the full parsed topology as JSON. |
+| `topology_get` | Return the parsed topology as JSON, with `environment` values blanked. |
 | `range_up` / `range_down` / `range_status` | Lifecycle control. |
 
 All VM-targeting tools accept an IP address or hostname.
 
-### MCP Access Control
+An MCP client has root in every guest: it chooses the user `vm_exec` runs as, and `vm_cp` writes as root. pontoon does not restrict what it runs inside a VM.
 
-MCP access is configured under the `mcp` key in `pontoon.yml`:
+`defaults.mcp.hide_tools` removes tools from the MCP listing:
 
 ```yaml
 defaults:
   mcp:
-    hide_tools:             # remove from MCP tool listing
+    hide_tools:
       - topology_get
       - range_status
-    allow_tools:            # per-VM tool allowlist (default: unrestricted)
-      - vm_exec
-      - vm_exec_bg
-      - vm_tail
-    allow_binaries:         # per-VM command allowlist for vm_exec
-      - myapp
-    deny_root: true         # block user=root on vm_exec
-
-services:
-  admin:
-    mcp:
-      allow_tools: ["*"]       # override: full access
-      allow_binaries: ["*"]
-      deny_root: false
 ```
-
-| Setting | Scope | Semantics |
-|---|---|---|
-| `hide_tools` | global | Tools removed from the MCP listing entirely |
-| `allow_tools` | per-VM + global default | Which MCP tools work on this VM. `["*"]` = unrestricted, `[]` = none. |
-| `allow_binaries` | per-VM + global default | Which commands `vm_exec` and `vm_exec_bg` allow. Matches the binary name (path-stripped). |
-| `deny_root` | per-VM + global default | Block `user: root` on exec tools. |
-
-Per-VM settings override the global default. Absent settings inherit from `defaults.mcp`.
 
 ## Architecture
 

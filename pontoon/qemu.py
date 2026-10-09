@@ -17,7 +17,7 @@ from typing import Any, BinaryIO
 from pontoon.compose import parse_memory
 from pontoon.environment import render_guest_env
 from pontoon.network import cfg_tap, mac_for_vm
-from pontoon.paths import ensure_dir, give_to_owner, sudo_ids
+from pontoon.paths import LINKS_DIR_NAME, ensure_dir, give_to_owner, sudo_ids
 
 QEMU = "qemu-system-x86_64"
 
@@ -85,10 +85,6 @@ def console_sock(vm_name: str) -> str:
 
 def mcp_sock(vm_name: str) -> str:
     return f"{vm_dir(vm_name)}/mcp.sock"
-
-
-# A VM may not take this name: its directory would be the link sockets'.
-LINKS_DIR_NAME = "links"
 
 
 def links_dir() -> str:
@@ -295,7 +291,7 @@ def write_booted(vm_name: str, cfg: dict[str, Any]) -> None:
     mtime = initrd_mtime_ns(cfg, vm_name)
     digest = env_digest(cfg["services"][vm_name])
     path = booted_file(vm_name)
-    _remove_share_entry(path)
+    remove_share_entry(path)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w") as f:
         f.write(f"initrd_mtime_ns {'-' if mtime is None else mtime}\nenv {digest or '-'}\n")
@@ -471,7 +467,7 @@ def build_qemu_cmd(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any]) -> li
 # ── guest environment ─────────────────────────────────────────────────────────
 
 
-def _remove_share_entry(path: str) -> None:
+def remove_share_entry(path: str) -> None:
     """Remove whatever the guest may have left at `path`, never following a link it planted."""
     try:
         if os.path.isdir(path) and not os.path.islink(path):
@@ -490,7 +486,7 @@ def write_guest_env(vm_name: str, svc: dict[str, Any]) -> None:
     anything the guest wrote to the share in its place is discarded.
     """
     path = guest_env_file(vm_name)
-    _remove_share_entry(path)
+    remove_share_entry(path)
     env = svc.get("environment") or {}
     if not env:
         return
