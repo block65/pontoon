@@ -247,6 +247,56 @@ def test_restarting_one_end_of_a_link_is_refused(tiered):
     assert commands.running_vms(["web"]), "web was stopped before the restart was refused"
 
 
+def test_up_of_one_vm_starts_it_with_its_dependencies_only(tiered, monkeypatch, tmp_path):
+    cfg, events = tiered
+    kernel = tmp_path / "vmlinuz"
+    kernel.write_bytes(b"")
+    cfg.update(defaults={"kernel": str(kernel)}, _base=str(tmp_path))
+    monkeypatch.setattr(commands, "check_network", lambda cfg: None)
+    monkeypatch.setattr(commands, "_cleanup_stale_processes", lambda cfg: pytest.fail("cleaned up a live project"))
+    commands._kill_parallel(dict.fromkeys(cfg["services"], 1))
+    commands.cmd_up(cfg, ["app"])
+    assert [e for e in events if e[0] == "launch"] == [("launch", ("db",)), ("launch", ("app",))]
+
+
+def test_rm_refuses_a_running_vm_unless_told_to_stop_it(tiered, monkeypatch, tmp_path):
+    cfg, _ = tiered
+    monkeypatch.setattr(commands, "vm_dir", lambda vm: str(tmp_path / vm))
+    monkeypatch.setattr(commands, "vm_status", lambda vm: "running" if commands.running_vms([vm]) else "exited")
+    for vm in cfg["services"]:
+        (tmp_path / vm).mkdir()
+    with pytest.raises(SystemExit):
+        commands.cmd_rm(cfg, ["web"])
+    assert (tmp_path / "web").exists()
+    commands.cmd_rm(cfg, ["web"], stop=True)
+    assert not (tmp_path / "web").exists() and not commands.running_vms(["web"])
+
+
+def test_rm_of_every_vm_skips_the_running_ones(tiered, monkeypatch, tmp_path):
+    cfg, _ = tiered
+    monkeypatch.setattr(commands, "vm_dir", lambda vm: str(tmp_path / vm))
+    monkeypatch.setattr(commands, "vm_status", lambda vm: "running" if commands.running_vms([vm]) else "exited")
+    for vm in cfg["services"]:
+        (tmp_path / vm).mkdir()
+    commands._kill_parallel({"db": 1})
+    commands.cmd_rm(cfg)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["app", "web"]
+
+
+def test_down_of_named_vms_leaves_the_rest_of_the_project(tiered, monkeypatch, tmp_path):
+    cfg, _ = tiered
+    monkeypatch.setattr(commands, "vm_dir", lambda vm: str(tmp_path / "run" / vm))
+    monkeypatch.setattr(commands, "vm_state_dir", lambda vm: str(tmp_path / "state" / vm))
+    for vm in cfg["services"]:
+        (tmp_path / "run" / vm).mkdir(parents=True)
+        (tmp_path / "state" / vm).mkdir(parents=True)
+    (tmp_path / "run" / "links").mkdir()
+    commands.cmd_down(cfg, purge=True, vm_names=["web"])
+    assert commands.running_vms(list(cfg["services"])) == {"db": 1, "app": 1}
+    assert sorted(p.name for p in (tmp_path / "run").iterdir()) == ["app", "db", "links"]
+    assert sorted(p.name for p in (tmp_path / "state").iterdir()) == ["app", "db"]
+
+
 # build-kernel.
 
 

@@ -8,6 +8,7 @@ import hashlib
 import os
 import shutil
 import socket
+import stat
 import struct
 import subprocess
 import time
@@ -477,6 +478,41 @@ def remove_share_entry(path: str) -> None:
             os.unlink(path)
     except FileNotFoundError:
         pass
+
+
+def copy_into_share(src: str, dest: str) -> int:
+    """Copy a host file to `dest` in a VM's share, never following a link the guest planted there.
+
+    Returns the file's permission bits.
+    """
+    remove_share_entry(dest)
+    with open(src, "rb", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW)) as fin:
+        st = os.fstat(fin.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{src} is not a regular file")
+        fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, st.st_mode & 0o777)
+        with os.fdopen(fd, "wb") as fout:
+            ids = sudo_ids()
+            if ids:
+                os.fchown(fout.fileno(), *ids)
+            shutil.copyfileobj(fin, fout)
+    return st.st_mode & 0o777
+
+
+def copy_from_share(src: str, dest: str) -> None:
+    """Copy a file the guest left at `src` in its share to `dest` on the host.
+
+    The guest controls the share, so a link, FIFO or directory it put at
+    `src` is refused rather than followed or read.
+    """
+    fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(fd, "rb") as fin:
+        st = os.fstat(fin.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("the guest did not leave a regular file in the share")
+        out = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC, st.st_mode & 0o777)
+        with os.fdopen(out, "wb") as fout:
+            shutil.copyfileobj(fin, fout)
 
 
 def write_guest_env(vm_name: str, svc: dict[str, Any]) -> None:

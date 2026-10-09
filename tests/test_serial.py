@@ -374,7 +374,7 @@ def _exec_compose(tmp_path):
 
 
 def test_cli_exec_exits_with_guest_exit_status(pty_guest, monkeypatch, capsys, tmp_path):
-    argv = ["pontoon", "-f", str(_exec_compose(tmp_path)), "exec", pty_guest, "--user", "root"]
+    argv = ["pontoon", "-f", str(_exec_compose(tmp_path)), "exec", "--user", "root", pty_guest]
     monkeypatch.setattr(sys, "argv", [*argv, "echo out; (exit 7)"])
     with pytest.raises(SystemExit) as excinfo:
         cli.main()

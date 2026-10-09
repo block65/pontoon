@@ -7,14 +7,11 @@ import io
 import json
 import os
 import shlex
-import shutil
-import stat
 import sys
 from typing import Any
 
 from pontoon.compose import resolve_vm
-from pontoon.paths import sudo_ids
-from pontoon.qemu import read_log_tail, remove_share_entry, running_vms, share_dir, vm_log
+from pontoon.qemu import copy_into_share, read_log_tail, remove_share_entry, running_vms, share_dir, vm_log
 from pontoon.serial import EXEC_TIMEOUT_S, serial_exec, serial_fire_forget, serial_read_duration, serial_send_recv
 
 TOOLS: dict[str, dict[str, Any]] = {
@@ -241,25 +238,6 @@ def _topology_without_secrets(cfg: dict[str, Any]) -> dict[str, Any]:
     return {**cfg, "services": services}
 
 
-def _copy_into_share(src: str, dest: str) -> bool:
-    """Copy a host file to `dest` in a VM's share, never following a link the guest planted there.
-
-    Returns whether `src` is executable.
-    """
-    remove_share_entry(dest)
-    with open(src, "rb", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW)) as fin:
-        st = os.fstat(fin.fileno())
-        if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"{src} is not a regular file")
-        fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, st.st_mode & 0o777)
-        with os.fdopen(fd, "wb") as fout:
-            ids = sudo_ids()
-            if ids:
-                os.fchown(fout.fileno(), *ids)
-            shutil.copyfileobj(fin, fout)
-    return bool(st.st_mode & 0o111)
-
-
 def _capture_output(fn: Any) -> str:
     buf = io.StringIO()
     old_stdout = sys.stdout
@@ -412,7 +390,7 @@ def handle_tool_call(name: str, args: dict[str, Any], cfg: dict[str, Any]) -> di
             os.makedirs(share, exist_ok=True)
             basename = os.path.basename(real_src)
             host_dest = os.path.join(share, basename)
-            is_exec = _copy_into_share(real_src, host_dest)
+            is_exec = copy_into_share(real_src, host_dest) & 0o111
             try:
                 cp_cmd = f"cp {shlex.quote('/mnt/share/' + basename)} {dst}"
                 if is_exec:

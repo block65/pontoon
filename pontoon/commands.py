@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import resource
+import secrets
 import shlex
 import shutil
 import signal
@@ -34,16 +36,22 @@ from pontoon.qemu import (
     booted_stale,
     close_link_sockets,
     console_sock,
+    copy_from_share,
+    copy_into_share,
     env_changed,
     launch_vms,
     log_contains,
     open_link_sockets,
     qemu_log,
     read_log_tail,
+    remove_share_entry,
     run_dir,
     running_vms,
+    share_dir,
     state_dir,
+    vm_dir,
     vm_log,
+    vm_state_dir,
     vm_status,
 )
 from pontoon.serial import BOOT_TOKEN, mcp_disconnect, mcp_disconnect_all, wait_healthy, wait_ready
@@ -257,15 +265,16 @@ def cmd_doctor(cfg: dict[str, Any]) -> None:
         raise SystemExit(1)
 
 
-def cmd_build(cfg: dict[str, Any], vm: str | None = None) -> None:
+def cmd_build(cfg: dict[str, Any], vm_names: list[str] | None = None) -> None:
     """Build per-VM initrds from layer definitions."""
     for key, val in cfg.get("build", {}).get("env", {}).items():
         os.environ.setdefault(key, str(val))
-    if vm and vm not in cfg["services"]:
-        print(f"error: unknown VM {vm!r}", file=sys.stderr)
-        raise SystemExit(1)
     base_dir = Path(cfg["_base"])
-    build_layers(cfg, base_dir, only=vm)
+    if not vm_names:
+        build_layers(cfg, base_dir)
+        return
+    for vm in _resolve_vm_names(cfg, vm_names):
+        build_layers(cfg, base_dir, only=vm)
 
 
 def kernel_path(cfg: dict[str, Any]) -> Path:
@@ -317,6 +326,18 @@ def _resolve_vm_names(cfg: dict[str, Any], names: list[str] | None) -> list[str]
             print(f"error: unknown VM {name!r}", file=sys.stderr)
             raise SystemExit(1)
     return names
+
+
+def with_dependencies(cfg: dict[str, Any], vm_names: list[str]) -> list[str]:
+    """`vm_names` and everything they depend on, transitively, in pontoon.yml order."""
+    wanted: set[str] = set()
+    pending = list(vm_names)
+    while pending:
+        vm = pending.pop()
+        if vm not in wanted:
+            wanted.add(vm)
+            pending.extend(cfg["services"][vm].get("depends_on") or {})
+    return [vm for vm in cfg["services"] if vm in wanted]
 
 
 def _check_links(cfg: dict[str, Any], vms: list[str]) -> dict[str, int]:
@@ -504,7 +525,8 @@ def cmd_teardown_net(cfg: dict[str, Any]) -> None:
     print("teardown-net: done", flush=True)
 
 
-def cmd_up(cfg: dict[str, Any]) -> None:
+def cmd_up(cfg: dict[str, Any], vm_names: list[str] | None = None) -> None:
+    targets = with_dependencies(cfg, _resolve_vm_names(cfg, vm_names))
     kernel = cfg.get("defaults", {}).get("kernel", "")
     if not kernel or not os.path.exists(kernel):
         print(
@@ -517,7 +539,7 @@ def cmd_up(cfg: dict[str, Any]) -> None:
     missing = [
         vm
         for vm, svc in cfg["services"].items()
-        if svc.get("layers") and not (base_dir / "vm" / "build" / f"initrd-{vm}.gz").exists()
+        if vm in targets and svc.get("layers") and not (base_dir / "vm" / "build" / f"initrd-{vm}.gz").exists()
     ]
     if missing:
         print(
@@ -528,7 +550,7 @@ def cmd_up(cfg: dict[str, Any]) -> None:
 
     check_network(cfg)
 
-    running = running_vms(list(cfg["services"]))
+    running = running_vms(targets)
 
     stale = {vm: pid for vm, pid in running.items() if booted_stale(vm, cfg)}
     if stale:
@@ -552,7 +574,7 @@ def cmd_up(cfg: dict[str, Any]) -> None:
         names = " ".join(unbooted)
         print(warn(f"up: {names} running but never finished booting; `pontoon restart {names}` retries"), flush=True)
 
-    to_start = [vm for vm in cfg["services"] if vm not in running]
+    to_start = [vm for vm in targets if vm not in running]
 
     if not to_start:
         print("up: all VMs up to date", flush=True)
@@ -560,7 +582,7 @@ def cmd_up(cfg: dict[str, Any]) -> None:
 
     if running:
         print(f"up: {len(running)} already running, starting {len(to_start)} new...", flush=True)
-    else:
+    elif len(targets) == len(cfg["services"]):
         # Nothing runs, so whatever the runtime directory holds is left over.
         _cleanup_stale_processes(cfg)
         shutil.rmtree(run_dir(), ignore_errors=True)
@@ -607,7 +629,10 @@ def _kill_parallel(pids: dict[str, int], timeout: float = 3.0) -> None:
             time.sleep(0.05)
 
 
-def cmd_down(cfg: dict[str, Any], purge: bool = False) -> None:
+def cmd_down(cfg: dict[str, Any], purge: bool = False, vm_names: list[str] | None = None) -> None:
+    if vm_names:
+        _down_vms(cfg, _resolve_vm_names(cfg, vm_names), purge)
+        return
     mcp_disconnect_all()
 
     to_kill = {
@@ -628,6 +653,92 @@ def cmd_down(cfg: dict[str, Any], purge: bool = False) -> None:
         print(f"down: logs and captures kept in {state_dir()} (`pontoon down --purge` removes them)", flush=True)
 
 
+def _down_vms(cfg: dict[str, Any], vms: list[str], purge: bool) -> None:
+    """Stop and remove only `vms`; links and runtime files the rest of the project shares are left in place."""
+    to_kill = {
+        **{f"orphan {vm}": pid for vm, pid in orphaned_vms(cfg).items() if vm in vms},
+        **running_vms(vms),
+    }
+    _stop(to_kill, "down")
+    for vm in vms:
+        shutil.rmtree(vm_dir(vm), ignore_errors=True)
+        if purge:
+            shutil.rmtree(vm_state_dir(vm), ignore_errors=True)
+    print(f"down: {', '.join(vms)} stopped and removed", flush=True)
+
+
+def cmd_rm(cfg: dict[str, Any], vm_names: list[str] | None = None, stop: bool = False) -> None:
+    """Remove stopped VMs' runtime directories; logs and captures are kept."""
+    targets = _resolve_vm_names(cfg, vm_names)
+    running = running_vms(targets)
+    if running and stop:
+        _stop(running, "rm")
+    elif running and vm_names:
+        names = " ".join(running)
+        print(f"error: {names} running; `pontoon rm -s {names}` stops them first", file=sys.stderr)
+        raise SystemExit(1)
+    removed = [vm for vm in targets if vm_status(vm) == EXITED]
+    if not removed:
+        print("rm: no stopped VMs to remove", flush=True)
+        return
+    for vm in removed:
+        shutil.rmtree(vm_dir(vm), ignore_errors=True)
+    print(f"rm: removed {', '.join(removed)}", flush=True)
+
+
+def _cp_endpoint(cfg: dict[str, Any], arg: str) -> tuple[str | None, str]:
+    """Split `SERVICE:PATH` into its service and path; a host path has no service."""
+    service, sep, path = arg.partition(":")
+    if not sep or not service or "/" in service:
+        return None, arg
+    if service not in cfg["services"]:
+        print(f"error: unknown VM {service!r}", file=sys.stderr)
+        raise SystemExit(1)
+    return service, path
+
+
+def cmd_cp(cfg: dict[str, Any], src: str, dest: str) -> None:
+    """Copy one file between the host and a VM through the VM's 9p share."""
+    from pontoon.serial import serial_exec
+
+    src_vm, src_path = _cp_endpoint(cfg, src)
+    dest_vm, dest_path = _cp_endpoint(cfg, dest)
+    if (src_vm is None) == (dest_vm is None):
+        print("error: exactly one of SRC and DEST must be SERVICE:PATH", file=sys.stderr)
+        raise SystemExit(1)
+    vm = src_vm or dest_vm
+    if not running_vms([vm]):
+        print(f"error: {vm} is not running", file=sys.stderr)
+        raise SystemExit(1)
+
+    name = f".pontoon-cp-{secrets.token_hex(8)}"
+    staged = os.path.join(share_dir(vm), name)
+    try:
+        if dest_vm:
+            mode = copy_into_share(os.path.realpath(src_path), staged)
+            target = shlex.quote(dest_path)
+            basename = shlex.quote(os.path.basename(os.path.realpath(src_path)))
+            command = (
+                f'd={target}; if [ -d "$d" ]; then d="$d"/{basename}; fi; '
+                f'cp /mnt/share/{name} "$d" && chmod {mode:o} "$d"'
+            )
+        else:
+            command = f"cp {shlex.quote(src_path)} /mnt/share/{name}"
+        output, status = serial_exec(vm, command, user="root")
+        if status:
+            print(f"error: cp in {vm} exited {status}: {printable(output.strip())}", file=sys.stderr)
+            raise SystemExit(1)
+        if src_vm:
+            if os.path.isdir(dest_path):
+                dest_path = os.path.join(dest_path, posixpath.basename(src_path.rstrip("/")))
+            copy_from_share(staged, dest_path)
+    except (OSError, ValueError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        raise SystemExit(1) from e
+    finally:
+        remove_share_entry(staged)
+
+
 def _exit_reason(vm: str, lines: int = 3) -> list[str]:
     """The last lines QEMU, or failing that the guest console, wrote before the VM exited."""
     for path in (qemu_log(vm), vm_log(vm)):
@@ -640,11 +751,11 @@ def _exit_reason(vm: str, lines: int = 3) -> list[str]:
     return []
 
 
-def cmd_status(cfg: dict[str, Any]) -> None:
-    vms = list(cfg["services"])
+def cmd_status(cfg: dict[str, Any], vm_names: list[str] | None = None) -> None:
+    vms = _resolve_vm_names(cfg, vm_names)
     statuses = {vm: vm_status(vm) for vm in vms}
     running = running_vms(vms)
-    orphans = orphaned_vms(cfg)
+    orphans = {vm: pid for vm, pid in orphaned_vms(cfg).items() if vm in vms}
 
     link_nets = set(cfg.get("_links", {}).keys())
     others = other_projects(cfg)
@@ -701,17 +812,19 @@ def _print_other_projects(others: list[tuple[str, str, int]]) -> None:
         print(f"    {hi(f'[{name}]')} {live} VMs running ({owner})", flush=True)
 
 
-def cmd_logs(cfg: dict[str, Any], vm_name: str | None = None, lines: int = 50) -> None:
-    if vm_name:
+def cmd_logs(cfg: dict[str, Any], vm_names: list[str] | None = None, lines: int = 50) -> None:
+    vms = _resolve_vm_names(cfg, vm_names)
+    if len(vm_names or []) == 1:
+        vm_name = vms[0]
         log_path = vm_log(vm_name)
         if not os.path.exists(log_path):
             print(f"no log found for {vm_name} at {log_path}", file=sys.stderr)
             return
         print(printable(read_log_tail(log_path, lines)), end="")
     else:
-        targets = {vm: vm_log(vm) for vm in cfg["services"]}
+        targets = {vm: vm_log(vm) for vm in vms}
         audit = audit_log()
-        if os.path.exists(audit):
+        if not vm_names and os.path.exists(audit):
             targets["mcp"] = audit
 
         if not any(os.path.exists(p) for p in targets.values()):
