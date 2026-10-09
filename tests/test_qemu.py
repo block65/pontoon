@@ -59,6 +59,7 @@ def test_qemu_cmd_paths_and_taps_are_project_scoped(active_project):
     cmd = " ".join(argv)
     assert f"path={active_project}/vm/console.sock," in cmd
     assert f"path={active_project}/vm/mcp.sock," in cmd
+    assert f"path={active_project}/vm/agent.sock," in cmd
     assert f"path={active_project}/vm/share," in cmd
     assert f"logfile={active_project}/vm/console.log" in cmd
     assert argv[argv.index("-pidfile") + 1] == f"{active_project}/vm/pid"

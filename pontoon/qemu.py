@@ -88,6 +88,15 @@ def mcp_sock(vm_name: str) -> str:
     return f"{vm_dir(vm_name)}/mcp.sock"
 
 
+def agent_sock(vm_name: str) -> str:
+    """The guest exec agent's virtio-serial port (see pontoon/agent)."""
+    return f"{vm_dir(vm_name)}/agent.sock"
+
+
+# The name the guest agent finds its port by in /sys/class/virtio-ports.
+AGENT_PORT_NAME = "pontoon.agent"
+
+
 def links_dir() -> str:
     return f"{run_dir()}/{LINKS_DIR_NAME}"
 
@@ -419,6 +428,7 @@ def build_qemu_cmd(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any]) -> li
 
     sock = console_sock(vm_name)
     mcp = mcp_sock(vm_name)
+    agent = agent_sock(vm_name)
     log = vm_log(vm_name)
 
     return [
@@ -447,13 +457,18 @@ def build_qemu_cmd(vm_name: str, svc: dict[str, Any], cfg: dict[str, Any]) -> li
         f"socket,id=char0,path={sock},server=on,wait=off,logfile={log}",
         "-serial",
         "chardev:char0",
-        # Secondary serial (virtio-console hvc0) → unix socket (MCP agent exclusive)
+        # Secondary serial (virtio-console hvc0) → unix socket: the exec shell when the agent is absent
         "-chardev",
         f"socket,id=char1,path={mcp},server=on,wait=off",
         "-device",
         "virtio-serial-device",
         "-device",
         "virtconsole,chardev=char1",
+        # Guest exec agent's port; the console above stays as its fallback.
+        "-chardev",
+        f"socket,id=char2,path={agent},server=on,wait=off",
+        "-device",
+        f"virtserialport,chardev=char2,name={AGENT_PORT_NAME}",
         # 9p virtio share for vm_cp
         "-fsdev",
         f"local,id=fs0,path={share},security_model=none",

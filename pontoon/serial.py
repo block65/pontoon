@@ -12,8 +12,27 @@ import socket
 import time
 from typing import Any
 
+from pontoon.agent_client import (
+    EXIT_CODE,
+    EXIT_SIGNAL,
+    EXIT_TIMEOUT,
+    AgentConnection,
+    AgentUnavailable,
+    exec_request,
+)
+from pontoon.agent_client import connect as agent_connect
 from pontoon.color import err, good, hi, warn
-from pontoon.qemu import audit_log, console_sock, mcp_sock, qemu_log, read_log_tail, scan_log, vm_log, vm_pid
+from pontoon.qemu import (
+    agent_sock,
+    audit_log,
+    console_sock,
+    mcp_sock,
+    qemu_log,
+    read_log_tail,
+    scan_log,
+    vm_log,
+    vm_pid,
+)
 from pontoon.term import printable
 
 BOOT_TOKEN = "BOOT_COMPLETE_V2"
@@ -301,12 +320,12 @@ def _probe(s: socket.socket, timeout_s: float) -> tuple[int, bool]:
     return _drain(s, until=marker.encode(), max_seconds=timeout_s)
 
 
-def _console_busy(vm_name: str, cause: str) -> ConnectionError:
-    return ConnectionError(f"console busy: another pontoon process holds {vm_name}'s console ({cause})")
+def _console_busy(vm_name: str, cause: str, channel: str = "console") -> ConnectionError:
+    return ConnectionError(f"{channel} busy: another pontoon process holds {vm_name}'s {channel} ({cause})")
 
 
-def _lock_console(vm_name: str) -> int:
-    """Take this process's claim on a VM's console, waiting up to the connect timeout.
+def _lock_channel(vm_name: str, sock_path: str, channel: str) -> int:
+    """Take this process's claim on a VM's console or agent port, waiting up to the connect timeout.
 
     The chardev serves one client and parks the next in its listen backlog,
     where connect() succeeds and the command then waits out the whole exec
@@ -314,7 +333,7 @@ def _lock_console(vm_name: str) -> int:
     the console, and refuse by holder pid, instead of racing into that
     backlog. The kernel drops it when the holder exits, however it exits.
     """
-    path = mcp_sock(vm_name) + ".lock"
+    path = sock_path + ".lock"
     try:
         fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
     except PermissionError:
@@ -332,13 +351,17 @@ def _lock_console(vm_name: str) -> int:
             who = f"pid {holder}" if holder.isdigit() else "another process"
             if time.time() >= deadline:
                 os.close(fd)
-                log.debug("%s: console lock still held by %s after %.2fs, giving up", vm_name, who, time.time() - start)
-                raise _console_busy(vm_name, f"lock held by {who} for over {MCP_CONNECT_TIMEOUT_S:g}s") from None
+                log.debug(
+                    "%s: %s lock still held by %s after %.2fs, giving up", vm_name, channel, who, time.time() - start
+                )
+                raise _console_busy(
+                    vm_name, f"lock held by {who} for over {MCP_CONNECT_TIMEOUT_S:g}s", channel
+                ) from None
             if not contended:
-                log.debug("%s: console lock held by %s, waiting", vm_name, who)
+                log.debug("%s: %s lock held by %s, waiting", vm_name, channel, who)
                 contended = True
             time.sleep(0.1)
-    log.debug("%s: console lock acquired in %.2fs", vm_name, time.time() - start)
+    log.debug("%s: %s lock acquired in %.2fs", vm_name, channel, time.time() - start)
     try:
         os.ftruncate(fd, 0)
         os.pwrite(fd, f"{os.getpid()}\n".encode(), 0)
@@ -444,7 +467,7 @@ def _mcp_connect(vm_name: str) -> socket.socket:
             log.debug("%s: cached console is dead, reconnecting", vm_name)
             mcp_disconnect(vm_name)
 
-    lock_fd = _lock_console(vm_name)
+    lock_fd = _lock_channel(vm_name, mcp_sock(vm_name), "console")
     try:
         s = _mcp_open(vm_name)
     except BaseException:
@@ -474,6 +497,77 @@ def mcp_disconnect_all() -> None:
         mcp_disconnect(vm_name)
 
 
+# ── guest exec agent ──────────────────────────────────────────────────────────
+
+# An agent answers at once; a guest without one (its own init, an initrd built
+# before the agent) never does, and pays this once per QEMU before the console.
+AGENT_HELLO_TIMEOUT_S = 2.0
+# How long past the command's timeout, which the agent enforces, the host waits for its report.
+AGENT_REPORT_GRACE_S = 5.0
+# What the console shell's exec environment adds to the guest's.
+AGENT_EXEC_ENV = {"PAGER": "cat", "TERM": "dumb"}
+# Timeout for a command that only starts something in the background.
+FIRE_FORGET_TIMEOUT_S = 5
+
+# vm → pid of its QEMU whose guest did not answer on the agent port.
+_agent_absent: dict[str, int] = {}
+
+
+def _agent_exec(vm_name: str, command: str, timeout_s: float, user: str) -> tuple[str, int]:
+    """Run a command through the VM's exec agent. Returns (output, exit status).
+
+    Raises AgentUnavailable, before anything could have run, when the
+    console must be used instead.
+    """
+    path = agent_sock(vm_name)
+    if not os.path.exists(path):
+        raise AgentUnavailable(f"no agent port at {path}")
+    pid = vm_pid(vm_name)
+    if pid is not None and _agent_absent.get(vm_name) == pid:
+        raise AgentUnavailable("agent did not answer this boot")
+    request = exec_request(command, user or "root", timeout_s, AGENT_EXEC_ENV)
+    out = _CappedOutput(EXEC_OUTPUT_HEAD_BYTES, EXEC_OUTPUT_TAIL_BYTES)
+    start = time.monotonic()
+    lock_fd = _lock_channel(vm_name, path, "agent")
+    try:
+        sock = agent_connect(path, MCP_CONNECT_TIMEOUT_S)
+        try:
+            conn = AgentConnection(sock)
+            try:
+                conn.hello(AGENT_HELLO_TIMEOUT_S)
+            except AgentUnavailable:
+                if pid is not None:
+                    _agent_absent[vm_name] = pid
+                raise
+            try:
+                result = conn.run(request, out, time.monotonic() + timeout_s + AGENT_REPORT_GRACE_S)
+            except TimeoutError:
+                raise TimeoutError(f"vm_exec timeout after {timeout_s}s on {vm_name}: agent did not report") from None
+        finally:
+            sock.close()
+    finally:
+        os.close(lock_fd)
+
+    received = len(out.head) + len(out.tail) + out.dropped
+    log.debug(
+        "%s: agent exit kind=%d value=%d after %.2fs, %d bytes",
+        vm_name,
+        result.kind,
+        result.value,
+        time.monotonic() - start,
+        received,
+    )
+    output = out.text().rstrip("\n")
+    _audit_log(vm_name, "RES", output)
+    if result.kind == EXIT_CODE:
+        return output, result.value
+    if result.kind == EXIT_SIGNAL:
+        return output, 128 + result.value
+    if result.kind == EXIT_TIMEOUT:
+        raise TimeoutError(f"vm_exec timeout after {timeout_s}s on {vm_name}: command killed")
+    raise RuntimeError(f"{vm_name}: {result.message or 'agent could not run the command'}")
+
+
 # ── serial console interaction ─────────────────────────────────────────────────
 
 
@@ -483,8 +577,15 @@ def serial_send_recv(vm_name: str, command: str, timeout_s: int = EXEC_TIMEOUT_S
 
 
 def serial_exec(vm_name: str, command: str, timeout_s: int = EXEC_TIMEOUT_S, user: str = "pontoon") -> tuple[str, int]:
-    """Run a command in a VM via the MCP serial channel. Returns (output, exit status)."""
+    """Run a command in a VM through its exec agent, or the MCP serial channel without one.
+
+    Returns (output, exit status).
+    """
     _audit_log(vm_name, "REQ", command)
+    try:
+        return _agent_exec(vm_name, command, timeout_s, user)
+    except AgentUnavailable as e:
+        log.debug("%s: %s; using the console", vm_name, e)
 
     sentinel = _marker("END")
 
@@ -582,6 +683,11 @@ def serial_fire_forget(vm_name: str, command: str, user: str = "root") -> None:
     shell to receive it.
     """
     _audit_log(vm_name, "BG", command)
+    try:
+        _agent_exec(vm_name, command, FIRE_FORGET_TIMEOUT_S, user)
+        return
+    except AgentUnavailable as e:
+        log.debug("%s: %s; using the console", vm_name, e)
 
     s = _mcp_connect(vm_name)
     _drain(s)
