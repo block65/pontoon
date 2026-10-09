@@ -194,7 +194,6 @@ fn network(args: &Args, env: &Environ, warnings: &mut Vec<String>) -> Result<()>
     let up = match words.first().map(AsRef::as_ref) {
         Some("up") => true,
         Some("down") => false,
-        Some("tcpdump") => bail!("`pontoon network tcpdump` is not available in this build"),
         Some(other) => return Err(UsageError(format!("network: unknown action {other:?}")).into()),
         None => return Err(UsageError("network: up or down is required".to_owned()).into()),
     };

@@ -402,13 +402,11 @@ fn network_command_line_is_checked() {
         &["network"][..],
         &["network", "sideways"],
         &["network", "up", "extra"],
+        &["network", "tcpdump", "lan"],
     ] {
         let output = pontoon(&topology.compose(), &name, args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
     }
-    let output = pontoon(&topology.compose(), &name, &["network", "tcpdump", "lan"]);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("not available"));
 }
 
 /// An interface as the namespace shell script reports it.
