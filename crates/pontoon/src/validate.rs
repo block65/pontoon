@@ -90,6 +90,37 @@ pub fn shapes(networks: &mut Map, services: &mut Map) -> Result<()> {
     Ok(())
 }
 
+/// Every service names the layers its initrd is built from: a non-empty list of layer directory names.
+///
+/// # Errors
+/// A service with no layers, or a layer that is not a plain directory name.
+pub fn layers(services: &Map) -> Result<()> {
+    for (vm, svc) in services_of(services) {
+        let layers = match svc.get("layers") {
+            None => bail!(
+                "{vm}: no layers; a VM boots the initrd `pontoon build` makes from them, \
+                 so list at least one, as `layers: [base]`"
+            ),
+            Some(Node::Seq(layers)) if !layers.is_empty() => layers,
+            Some(other) => bail!(
+                "{vm}: layers must be a non-empty list of layer names, got {}",
+                other.py_repr()
+            ),
+        };
+        for layer in layers {
+            match layer.as_str() {
+                Some(name)
+                    if !name.is_empty() && !name.contains('/') && name != "." && name != ".." => {}
+                _ => bail!(
+                    "{vm}: layer {} is not a layer directory name",
+                    layer.py_repr()
+                ),
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Refuse service and network names that are not a plain path component, or that pontoon's own files take.
 ///
 /// # Errors

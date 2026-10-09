@@ -1,6 +1,7 @@
 services:
-  job: {}
+  job: {layers: [base]}
   web:
+    layers: [base]
     depends_on:
       job:
         condition: service_completed_successfully

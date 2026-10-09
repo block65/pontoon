@@ -3,7 +3,11 @@
   "defaults": {},
   "networks": {},
   "services": {
-    "vm": {}
+    "vm": {
+      "layers": [
+        "base"
+      ]
+    }
   },
   "build": {},
   "vsock": {}

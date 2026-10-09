@@ -1,4 +1,5 @@
 services:
   vm:
+    layers: [base]
     healthcheck:
       test: ["CMD", "echo", "${A"]

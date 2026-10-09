@@ -8,6 +8,9 @@
   },
   "services": {
     "web": {
+      "layers": [
+        "base"
+      ],
       "networks": {
         "lan": {
           "ipv4_address": "10.34.0.30"
@@ -23,6 +26,9 @@
       }
     },
     "db": {
+      "layers": [
+        "base"
+      ],
       "networks": {
         "lan": {
           "ipv4_address": "10.34.0.10"
@@ -37,6 +43,9 @@
       }
     },
     "cache": {
+      "layers": [
+        "base"
+      ],
       "networks": {
         "lan": {
           "ipv4_address": "10.34.0.20"
@@ -49,6 +58,9 @@
       }
     },
     "worker": {
+      "layers": [
+        "base"
+      ],
       "networks": {
         "lan": {
           "ipv4_address": "10.34.0.40"
@@ -64,6 +76,9 @@
       }
     },
     "standalone": {
+      "layers": [
+        "base"
+      ],
       "networks": {
         "lan": {
           "ipv4_address": "10.34.0.50"

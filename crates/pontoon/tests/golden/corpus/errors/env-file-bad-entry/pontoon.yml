@@ -1,4 +1,5 @@
 services:
   vm:
+    layers: [base]
     env_file:
       - {path: a.env, optional: true}

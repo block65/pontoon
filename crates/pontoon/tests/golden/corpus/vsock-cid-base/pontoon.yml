@@ -2,7 +2,9 @@ vsock:
   cid_base: 100
 services:
   first:
+    layers: [base]
     vsock: true
-  second: {}
+  second: {layers: [base]}
   third:
+    layers: [base]
     vsock: true

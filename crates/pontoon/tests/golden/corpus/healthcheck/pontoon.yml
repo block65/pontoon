@@ -3,12 +3,14 @@ networks:
     subnet: 10.33.0.0/24
 services:
   string-test:
+    layers: [base]
     networks:
       lan:
         ipv4_address: 10.33.0.10
     healthcheck:
       test: pg_isready
   cmd-list:
+    layers: [base]
     networks:
       lan:
         ipv4_address: 10.33.0.11
@@ -19,6 +21,7 @@ services:
       retries: 7
       start_period: 45s
   plain-list:
+    layers: [base]
     networks:
       lan:
         ipv4_address: 10.33.0.12
@@ -29,6 +32,7 @@ services:
       retries: "2"
       start_period: "0.25"
   upper-units:
+    layers: [base]
     networks:
       lan:
         ipv4_address: 10.33.0.13
@@ -38,18 +42,21 @@ services:
       timeout: 10S
       start_period: 0s
   quoted-argv:
+    layers: [base]
     networks:
       lan:
         ipv4_address: 10.33.0.14
     healthcheck:
       test: ["CMD", "sh", "-c", "redis-cli ping | grep -q PONG"]
   shell-list:
+    layers: [base]
     networks:
       lan:
         ipv4_address: 10.33.0.15
     healthcheck:
       test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
   disabled:
+    layers: [base]
     networks:
       lan:
         ipv4_address: 10.33.0.16

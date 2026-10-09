@@ -190,7 +190,7 @@ fn service_json(dir: &Path, env: &Environ, vm: &str) -> Value {
 #[test]
 fn interpolation_takes_the_shell_over_dotenv() {
     let dir = project_dir(
-        "services:\n  vm:\n    kernel_args: {a: '${PT_SHELL}', b: '${PT_DOTENV}', c: '$$PT_SHELL'}\n",
+        "services:\n  vm:\n    layers: [base]\n    kernel_args: {a: '${PT_SHELL}', b: '${PT_DOTENV}', c: '$$PT_SHELL'}\n",
         &[(".env", "PT_SHELL=dotenv\nPT_DOTENV=dotenv\n")],
     );
     let env: Environ = [("PT_SHELL", "shell")].into_iter().collect();
@@ -203,7 +203,7 @@ fn interpolation_takes_the_shell_over_dotenv() {
 #[test]
 fn dotenv_does_not_reach_the_vm() {
     let dir = project_dir(
-        "services:\n  vm: {}\n",
+        "services:\n  vm: {layers: [base]}\n",
         &[(".env", "PT_ONLY_INTERPOLATION=1\n")],
     );
     assert!(
@@ -216,7 +216,7 @@ fn dotenv_does_not_reach_the_vm() {
 #[test]
 fn environment_overrides_env_files_and_later_files_win() {
     let dir = project_dir(
-        "services:\n  vm:\n    env_file: [one.env, {path: two.env}, {path: missing.env, required: false}]\n    \
+        "services:\n  vm:\n    layers: [base]\n    env_file: [one.env, {path: two.env}, {path: missing.env, required: false}]\n    \
          environment: {BOTH: environment, NUM: 5, FLAG: true, PT_FROM_HOST: null}\n",
         &[
             ("one.env", "ONE=1\nBOTH=one\nSHARED=one\n"),
@@ -233,7 +233,7 @@ fn environment_overrides_env_files_and_later_files_win() {
 #[test]
 fn environment_values_keep_the_text_written() {
     let dir = project_dir(
-        "services:\n  vm:\n    environment: {DEBUG: yes, VERSION: 3.20, ON: on, HEX: 0x1F}\n",
+        "services:\n  vm:\n    layers: [base]\n    environment: {DEBUG: yes, VERSION: 3.20, ON: on, HEX: 0x1F}\n",
         &[],
     );
     assert_eq!(
@@ -245,7 +245,7 @@ fn environment_values_keep_the_text_written() {
 #[test]
 fn environment_list_form() {
     let dir = project_dir(
-        "services:\n  vm:\n    environment: [A=1, B=x=y, EMPTY=, PT_PASSED, PT_NOT_SET]\n",
+        "services:\n  vm:\n    layers: [base]\n    environment: [A=1, B=x=y, EMPTY=, PT_PASSED, PT_NOT_SET]\n",
         &[],
     );
     let env: Environ = [("PT_PASSED", "through")].into_iter().collect();
@@ -258,7 +258,7 @@ fn environment_list_form() {
 #[test]
 fn bare_key_takes_its_value_from_dotenv_too() {
     let dir = project_dir(
-        "services:\n  vm:\n    environment: [PT_IN_DOTENV]\n",
+        "services:\n  vm:\n    layers: [base]\n    environment: [PT_IN_DOTENV]\n",
         &[(".env", "PT_IN_DOTENV=dotenv\n")],
     );
     assert_eq!(
@@ -270,7 +270,7 @@ fn bare_key_takes_its_value_from_dotenv_too() {
 #[test]
 fn env_file_values_interpolate_from_the_project() {
     let dir = project_dir(
-        "services:\n  vm:\n    env_file: '${PT_WHICH:-svc}.env'\n",
+        "services:\n  vm:\n    layers: [base]\n    env_file: '${PT_WHICH:-svc}.env'\n",
         &[(
             "svc.env",
             "URL=postgres://${PT_HOST}/${PT_DB:-app}\nLIT='${PT_HOST}'\n",
@@ -296,7 +296,10 @@ fn bad_environment_is_an_error() {
         ),
         ("kernel_args: {x: '${PT_NEED:?set PT_NEED}'}", "set PT_NEED"),
     ] {
-        let dir = project_dir(&format!("services:\n  vm:\n    {service}\n"), &[]);
+        let dir = project_dir(
+            &format!("services:\n  vm:\n    layers: [base]\n    {service}\n"),
+            &[],
+        );
         let error = format!("{:#}", load(dir.path(), &Environ::default()).unwrap_err());
         assert!(error.contains(message), "{service}: {error}");
     }
@@ -305,7 +308,7 @@ fn bad_environment_is_an_error() {
 #[test]
 fn unset_variable_warns() {
     let dir = project_dir(
-        "services:\n  vm:\n    kernel_args: {x: '${PT_UNSET}'}\n",
+        "services:\n  vm:\n    layers: [base]\n    kernel_args: {x: '${PT_UNSET}'}\n",
         &[],
     );
     let (_, warnings) = load(dir.path(), &Environ::default()).unwrap();
@@ -318,7 +321,7 @@ fn unset_variable_warns() {
 #[test]
 fn config_shows_the_resolved_environment() {
     let dir = project_dir(
-        "services:\n  vm:\n    env_file: a.env\n    environment: {B: '2'}\n",
+        "services:\n  vm:\n    layers: [base]\n    env_file: a.env\n    environment: {B: '2'}\n",
         &[("a.env", "A=1\n")],
     );
     let svc = service_json(dir.path(), &Environ::default(), "vm");

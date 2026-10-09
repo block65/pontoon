@@ -10,6 +10,7 @@ networks:
   z:
 services:
   vm:
+    layers: [base]
     networks:
       a:
         ipv4_address: 10.36.0.10

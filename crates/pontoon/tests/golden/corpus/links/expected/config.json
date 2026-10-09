@@ -16,6 +16,9 @@
   },
   "services": {
     "edge-router-with-long-name": {
+      "layers": [
+        "base"
+      ],
       "networks": {
         "lan-with-a-long-name": {
           "ipv4_address": "10.35.1.1"
@@ -36,6 +39,9 @@
       }
     },
     "far_router": {
+      "layers": [
+        "base"
+      ],
       "networks": {
         "p2p": {
           "ipv4_address": "10.35.0.2",
@@ -45,6 +51,9 @@
       "vsock": true
     },
     "host-1": {
+      "layers": [
+        "base"
+      ],
       "memory": "1g",
       "cpus": 2,
       "networks": {

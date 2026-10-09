@@ -8,6 +8,9 @@
   },
   "services": {
     "string-test": {
+      "layers": [
+        "base"
+      ],
       "networks": {
         "lan": {
           "ipv4_address": "10.33.0.10"
@@ -22,6 +25,9 @@
       }
     },
     "cmd-list": {
+      "layers": [
+        "base"
+      ],
       "networks": {
         "lan": {
           "ipv4_address": "10.33.0.11"
@@ -36,6 +42,9 @@
       }
     },
     "plain-list": {
+      "layers": [
+        "base"
+      ],
       "networks": {
         "lan": {
           "ipv4_address": "10.33.0.12"
@@ -50,6 +59,9 @@
       }
     },
     "upper-units": {
+      "layers": [
+        "base"
+      ],
       "networks": {
         "lan": {
           "ipv4_address": "10.33.0.13"
@@ -64,6 +76,9 @@
       }
     },
     "quoted-argv": {
+      "layers": [
+        "base"
+      ],
       "networks": {
         "lan": {
           "ipv4_address": "10.33.0.14"
@@ -78,6 +93,9 @@
       }
     },
     "shell-list": {
+      "layers": [
+        "base"
+      ],
       "networks": {
         "lan": {
           "ipv4_address": "10.33.0.15"
@@ -92,6 +110,9 @@
       }
     },
     "disabled": {
+      "layers": [
+        "base"
+      ],
       "networks": {
         "lan": {
           "ipv4_address": "10.33.0.16"

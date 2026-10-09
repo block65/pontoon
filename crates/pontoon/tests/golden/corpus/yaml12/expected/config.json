@@ -10,6 +10,9 @@
   },
   "services": {
     "vm": {
+      "layers": [
+        "base"
+      ],
       "memory": "512",
       "networks": {
         "lan": {

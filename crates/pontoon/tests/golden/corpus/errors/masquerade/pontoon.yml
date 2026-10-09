@@ -3,6 +3,7 @@ networks:
     subnet: 10.0.2.0/24
 services:
   router:
+    layers: [base]
     networks:
       wan:
         ipv4_address: 10.0.2.1

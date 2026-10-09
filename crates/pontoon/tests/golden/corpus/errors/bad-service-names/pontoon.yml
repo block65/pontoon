@@ -1,10 +1,10 @@
 services:
-  ../escape: {}
-  .hidden: {}
-  Upper: {}
-  -lead: {}
-  "a b": {}
-  "web\n": {}
-  "it's": {}
-  7: {}
-  good: {}
+  ../escape: {layers: [base]}
+  .hidden: {layers: [base]}
+  Upper: {layers: [base]}
+  -lead: {layers: [base]}
+  "a b": {layers: [base]}
+  "web\n": {layers: [base]}
+  "it's": {layers: [base]}
+  7: {layers: [base]}
+  good: {layers: [base]}

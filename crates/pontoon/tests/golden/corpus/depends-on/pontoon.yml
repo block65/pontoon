@@ -3,6 +3,7 @@ networks:
     subnet: 10.34.0.0/24
 services:
   web:
+    layers: [base]
     networks:
       lan:
         ipv4_address: 10.34.0.30
@@ -10,12 +11,14 @@ services:
       - db
       - cache
   db:
+    layers: [base]
     networks:
       lan:
         ipv4_address: 10.34.0.10
     healthcheck:
       test: pg_isready
   cache:
+    layers: [base]
     networks:
       lan:
         ipv4_address: 10.34.0.20
@@ -23,6 +26,7 @@ services:
       db:
         condition: service_healthy
   worker:
+    layers: [base]
     networks:
       lan:
         ipv4_address: 10.34.0.40
@@ -31,6 +35,7 @@ services:
       web:
         condition: service_started
   standalone:
+    layers: [base]
     networks:
       lan:
         ipv4_address: 10.34.0.50

@@ -112,6 +112,7 @@ impl Compose {
         compose.normalize_defaults()?;
         validate::shapes(&mut compose.networks, &mut compose.services)?;
         validate::names(&compose.networks, &compose.services)?;
+        validate::layers(&compose.services)?;
         validate::declared_networks(&compose.networks, &compose.services)?;
         compose.resolve_environments(&vars)?;
         compose.links = validate::links(&compose.networks, &compose.services)?;

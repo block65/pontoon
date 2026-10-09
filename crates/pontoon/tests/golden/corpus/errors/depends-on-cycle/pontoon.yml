@@ -1,7 +1,10 @@
 services:
   a:
+    layers: [base]
     depends_on: [b]
   b:
+    layers: [base]
     depends_on: [c]
   c:
+    layers: [base]
     depends_on: [a]

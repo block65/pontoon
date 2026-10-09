@@ -156,7 +156,7 @@ Each service is a QEMU microVM. Service and network names, like project names, a
 |---|---|
 | `memory` | RAM allocation (`64m`, `128m`, `256m`, `1g`) |
 | `cpus` | vCPU count |
-| `layers` | List of layer names composing the VM rootfs |
+| `layers` | List of layer names composing the VM rootfs; required, at least one |
 | `networks` | Network attachments with IP, gateway, capture |
 | `kernel_args` | Extra kernel command line parameters |
 | `environment` | Variables for the VM's services and `pontoon exec`, as a map or a list of `KEY=VALUE` |

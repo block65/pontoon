@@ -47,6 +47,7 @@ fn compose_in(dir: &Path, vms: &[&str], extra: &str) -> PathBuf {
         let _ = writeln!(
             yml,
             "  {vm}:
+    layers: [base]
     networks: {{net: {{ipv4_address: 10.10.0.{}}}}}",
             i + 10
         );
@@ -259,7 +260,7 @@ fn overlong_link_socket_path_is_rejected() {
     let path = dir.path().join("pontoon.yml");
     fs::write(
         &path,
-        format!("networks:\n  {net}: {{link: true}}\nservices:\n  a: {{networks: {{{net}: {{}}}}}}\n  b: {{networks: {{{net}: {{}}}}}}\n"),
+        format!("networks:\n  {net}: {{link: true}}\nservices:\n  a: {{layers: [base], networks: {{{net}: {{}}}}}}\n  b: {{layers: [base], networks: {{{net}: {{}}}}}}\n"),
     )
     .unwrap();
     let error = project(&path, Some("p"), &roots.env())
@@ -342,7 +343,7 @@ fn cli_warnings_go_to_stderr_and_data_to_stdout() {
     let path = dir.path().join("pontoon.yml");
     fs::write(
         &path,
-        "services:\n  vm: {kernel_args: {x: '${PT_UNSET}'}}\n",
+        "services:\n  vm: {layers: [base], kernel_args: {x: '${PT_UNSET}'}}\n",
     )
     .unwrap();
     let out = pontoon(

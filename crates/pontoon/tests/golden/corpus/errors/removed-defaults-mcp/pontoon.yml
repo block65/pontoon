@@ -2,4 +2,4 @@ defaults:
   mcp:
     hide_tools: [vm_exec]
 services:
-  vm: {}
+  vm: {layers: [base]}

@@ -1,5 +1,6 @@
 services:
   vm:
+    layers: [base]
     healthcheck:
       test: "true"
       interval: 1h

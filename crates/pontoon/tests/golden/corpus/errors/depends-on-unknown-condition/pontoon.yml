@@ -1,6 +1,7 @@
 services:
-  db: {}
+  db: {layers: [base]}
   web:
+    layers: [base]
     depends_on:
       db:
         condition: service_ready

@@ -64,7 +64,7 @@ fn kernel_path_resolves_against_the_compose_directory() {
     fs::write(dir.path().join("vmlinuz"), b"").unwrap();
     let path = write(
         dir.path(),
-        "defaults: {kernel: ./vmlinuz}\nservices:\n  vm: {}\n",
+        "defaults: {kernel: ./vmlinuz}\nservices:\n  vm: {layers: [base]}\n",
     );
     let compose = Compose::load(&path, &Environ::default(), &mut Vec::new()).unwrap();
     let kernel = fs::canonicalize(dir.path().join("vmlinuz")).unwrap();
@@ -78,8 +78,8 @@ fn kernel_path_resolves_against_the_compose_directory() {
 #[test]
 fn link_network_resolves_listener_and_connector() {
     let compose = load(
-        "networks:\n  wire: {link: true}\nservices:\n  entry:\n    networks: {wire: {ipv4_address: 10.99.9.1}}\n  \
-         exit:\n    networks: {wire: {ipv4_address: 10.99.9.2}}\n",
+        "networks:\n  wire: {link: true}\nservices:\n  entry:\n    layers: [base]\n    networks: {wire: {ipv4_address: 10.99.9.1}}\n  \
+         exit:\n    layers: [base]\n    networks: {wire: {ipv4_address: 10.99.9.2}}\n",
     )
     .unwrap();
     let link = compose.link("wire").unwrap();
@@ -92,20 +92,20 @@ fn link_network_resolves_listener_and_connector() {
 
 #[test]
 fn link_network_takes_exactly_two_vms() {
-    let one = "networks:\n  wire: {link: true}\nservices:\n  entry:\n    networks: {wire: {}}\n";
+    let one = "networks:\n  wire: {link: true}\nservices:\n  entry:\n    layers: [base]\n    networks: {wire: {}}\n";
     assert_eq!(
         error(one),
         "link network 'wire' must connect exactly 2 services, got 1: ['entry']"
     );
-    let three = "networks:\n  wire: {link: true}\nservices:\n  a: {networks: {wire: {}}}\n  b: {networks: {wire: {}}}\n  \
-                 c: {networks: {wire: {}}}\n";
+    let three = "networks:\n  wire: {link: true}\nservices:\n  a: {layers: [base], networks: {wire: {}}}\n  b: {layers: [base], networks: {wire: {}}}\n  \
+                 c: {layers: [base], networks: {wire: {}}}\n";
     assert!(error(three).contains("got 3: ['a', 'b', 'c']"));
 }
 
 fn two_vms(net_b: &str) -> String {
     format!(
         "networks:\n  lan: {{subnet: 10.9.0.0/24}}\n  dmz: {{subnet: 10.9.0.0/24}}\nservices:\n  \
-         a: {{networks: {{lan: {{ipv4_address: 10.9.0.5}}}}}}\n  b: {{networks: {{{net_b}: {{ipv4_address: 10.9.0.5}}}}}}\n"
+         a: {{layers: [base], networks: {{lan: {{ipv4_address: 10.9.0.5}}}}}}\n  b: {{layers: [base], networks: {{{net_b}: {{ipv4_address: 10.9.0.5}}}}}}\n"
     )
 }
 
@@ -124,7 +124,8 @@ fn same_address_on_different_networks_is_allowed() {
 
 #[test]
 fn vsock_is_off_unless_a_service_asks() {
-    let compose = load("services:\n  a: {}\n  b: {vsock: true}\n").unwrap();
+    let compose =
+        load("services:\n  a: {layers: [base]}\n  b: {layers: [base], vsock: true}\n").unwrap();
     assert_eq!(service(&compose, "a").get("vsock"), None);
     assert_eq!(service(&compose, "b")["vsock"], json!(true));
 }
@@ -133,8 +134,10 @@ fn vsock_is_off_unless_a_service_asks() {
 fn vsock_must_be_a_boolean() {
     for bad in ["yes", "1", "{cid: 5}"] {
         assert!(
-            error(&format!("services:\n  a: {{vsock: {bad}}}\n"))
-                .starts_with("a: vsock must be true or false"),
+            error(&format!(
+                "services:\n  a: {{layers: [base], vsock: {bad}}}\n"
+            ))
+            .starts_with("a: vsock must be true or false"),
             "{bad}"
         );
     }
@@ -172,7 +175,7 @@ fn bad_service_name_is_rejected() {
 fn bad_network_name_is_rejected() {
     for bad in BAD_NAMES {
         let yml = format!(
-            "networks:\n  {bad}: {{subnet: 10.0.0.0/24}}\nservices:\n  vm:\n    networks: {{{bad}: {{}}}}\n"
+            "networks:\n  {bad}: {{subnet: 10.0.0.0/24}}\nservices:\n  vm:\n    layers: [base]\n    networks: {{{bad}: {{}}}}\n"
         );
         let message = error(&yml);
         assert!(
@@ -185,7 +188,7 @@ fn bad_network_name_is_rejected() {
 #[test]
 fn bad_network_name_only_attached_is_rejected() {
     assert!(
-        error("services:\n  vm:\n    networks: {../x: {capture: true}}\n")
+        error("services:\n  vm:\n    layers: [base]\n    networks: {../x: {capture: true}}\n")
             .contains("invalid network name '../x'")
     );
 }
@@ -193,7 +196,9 @@ fn bad_network_name_only_attached_is_rejected() {
 #[test]
 fn undeclared_network_is_rejected() {
     assert_eq!(
-        error("networks: {lan: {}}\nservices:\n  vm:\n    networks: {lan: {}, wan: {}}\n"),
+        error(
+            "networks: {lan: {}}\nservices:\n  vm:\n    layers: [base]\n    networks: {lan: {}, wan: {}}\n"
+        ),
         "vm: networks.wan is not declared under the top-level networks"
     );
 }
@@ -243,7 +248,9 @@ fn parse_duration_forms() {
 
 #[test]
 fn depends_on_short_form_becomes_long_form() {
-    let compose = load("services:\n  db: {}\n  web: {depends_on: [db]}\n").unwrap();
+    let compose =
+        load("services:\n  db: {layers: [base]}\n  web: {layers: [base], depends_on: [db]}\n")
+            .unwrap();
     assert_eq!(
         service(&compose, "web")["depends_on"],
         json!({"db": {"condition": "service_started"}})
@@ -253,7 +260,7 @@ fn depends_on_short_form_becomes_long_form() {
 #[test]
 fn depends_on_long_form() {
     let compose =
-        load("services:\n  db: {healthcheck: {test: pg_isready}}\n  web: {depends_on: {db: {condition: service_healthy}}}\n")
+        load("services:\n  db: {layers: [base], healthcheck: {test: pg_isready}}\n  web: {layers: [base], depends_on: {db: {condition: service_healthy}}}\n")
             .unwrap();
     assert_eq!(
         service(&compose, "web")["depends_on"]["db"]["condition"],
@@ -264,21 +271,25 @@ fn depends_on_long_form() {
 #[test]
 fn depends_on_is_checked() {
     assert_eq!(
-        error("services:\n  web: {depends_on: [nonexistent]}\n"),
+        error("services:\n  web: {layers: [base], depends_on: [nonexistent]}\n"),
         "web: depends_on references unknown service 'nonexistent'"
     );
     assert_eq!(
-        error("services:\n  db: {}\n  web: {depends_on: {db: {condition: service_healthy}}}\n"),
+        error(
+            "services:\n  db: {layers: [base]}\n  web: {layers: [base], depends_on: {db: {condition: service_healthy}}}\n"
+        ),
         "web: depends_on 'db' with condition 'service_healthy' but 'db' has no healthcheck"
     );
     assert_eq!(
         error(
-            "services:\n  db: {}\n  web: {depends_on: {db: {condition: service_completed_successfully}}}\n"
+            "services:\n  db: {layers: [base]}\n  web: {layers: [base], depends_on: {db: {condition: service_completed_successfully}}}\n"
         ),
         "web: condition 'service_completed_successfully' not supported (VMs are long-running)"
     );
     assert_eq!(
-        error("services:\n  db: {}\n  web: {depends_on: {db: {condition: service_ready}}}\n"),
+        error(
+            "services:\n  db: {layers: [base]}\n  web: {layers: [base], depends_on: {db: {condition: service_ready}}}\n"
+        ),
         "web: depends_on 'db' has unknown condition 'service_ready': use service_started or service_healthy"
     );
 }
@@ -286,7 +297,7 @@ fn depends_on_is_checked() {
 #[test]
 fn masquerade_rejected_with_what_to_do_instead() {
     let message = error(
-        "networks: {lan: {}, wan: {}}\nservices:\n  router:\n    networks: {lan: {ipv4_address: 10.0.1.1}, \
+        "networks: {lan: {}, wan: {}}\nservices:\n  router:\n    layers: [base]\n    networks: {lan: {ipv4_address: 10.0.1.1}, \
          wan: {ipv4_address: 10.0.2.1, masquerade: true}}\n",
     );
     assert!(message.contains("router: networks.wan.masquerade is not supported"));
@@ -298,7 +309,7 @@ fn masquerade_rejected_with_what_to_do_instead() {
 fn circular_dependency_is_named() {
     assert_eq!(
         error(
-            "services:\n  a: {depends_on: [b]}\n  b: {depends_on: [c]}\n  c: {depends_on: [a]}\n"
+            "services:\n  a: {layers: [base], depends_on: [b]}\n  b: {layers: [base], depends_on: [c]}\n  c: {layers: [base], depends_on: [a]}\n"
         ),
         "circular dependency: a -> b -> c -> a"
     );
@@ -307,20 +318,28 @@ fn circular_dependency_is_named() {
 #[test]
 fn launch_order_tiers() {
     let order = |yml: &str| load(yml).unwrap().launch_order;
-    assert_eq!(order("services:\n  a: {}\n  b: {}\n"), [vec!["a", "b"]]);
     assert_eq!(
-        order("services:\n  db: {}\n  cache: {}\n  web: {depends_on: [db, cache]}\n"),
+        order("services:\n  a: {layers: [base]}\n  b: {layers: [base]}\n"),
+        [vec!["a", "b"]]
+    );
+    assert_eq!(
+        order(
+            "services:\n  db: {layers: [base]}\n  cache: {layers: [base]}\n  web: {layers: [base], depends_on: [db, cache]}\n"
+        ),
         [vec!["db", "cache"], vec!["web"]]
     );
     assert_eq!(
-        order("services:\n  c: {depends_on: [b]}\n  b: {depends_on: [a]}\n  a: {}\n"),
+        order(
+            "services:\n  c: {layers: [base], depends_on: [b]}\n  b: {layers: [base], depends_on: [a]}\n  a: {layers: [base]}\n"
+        ),
         [vec!["a"], vec!["b"], vec!["c"]]
     );
 }
 
 #[test]
 fn healthcheck_defaults() {
-    let compose = load("services:\n  db: {healthcheck: {test: pg_isready}}\n").unwrap();
+    let compose =
+        load("services:\n  db: {layers: [base], healthcheck: {test: pg_isready}}\n").unwrap();
     assert_eq!(
         service(&compose, "db")["healthcheck"],
         json!({"test": "pg_isready", "interval": 10, "timeout": 5, "retries": 3, "start_period": 0})
@@ -330,7 +349,7 @@ fn healthcheck_defaults() {
 #[test]
 fn healthcheck_custom_values() {
     let compose = load(
-        "services:\n  db:\n    healthcheck: {test: pg_isready, interval: 15s, timeout: 3s, retries: 5, start_period: 30s}\n",
+        "services:\n  db:\n    layers: [base]\n    healthcheck: {test: pg_isready, interval: 15s, timeout: 3s, retries: 5, start_period: 30s}\n",
     )
     .unwrap();
     assert_eq!(
@@ -341,8 +360,10 @@ fn healthcheck_custom_values() {
 
 #[test]
 fn healthcheck_cmd_list_form() {
-    let compose =
-        load("services:\n  db: {healthcheck: {test: [CMD, pg_isready, -U, postgres]}}\n").unwrap();
+    let compose = load(
+        "services:\n  db: {layers: [base], healthcheck: {test: [CMD, pg_isready, -U, postgres]}}\n",
+    )
+    .unwrap();
     assert_eq!(
         service(&compose, "db")["healthcheck"]["test"],
         json!("pg_isready -U postgres")
@@ -353,7 +374,7 @@ fn healthcheck_cmd_list_form() {
 fn healthcheck_test_forms_follow_compose() {
     let test = |form: &str| {
         let compose = load(&format!(
-            "services:\n  db: {{healthcheck: {{test: {form}}}}}\n"
+            "services:\n  db: {{layers: [base], healthcheck: {{test: {form}}}}}\n"
         ))
         .unwrap();
         service(&compose, "db")["healthcheck"]["test"].clone()
@@ -376,7 +397,7 @@ fn healthcheck_test_forms_follow_compose() {
 
 #[test]
 fn healthcheck_none_disables_it() {
-    let compose = load("services:\n  db: {healthcheck: {test: [NONE]}}\n").unwrap();
+    let compose = load("services:\n  db: {layers: [base], healthcheck: {test: [NONE]}}\n").unwrap();
     assert_eq!(service(&compose, "db").get("healthcheck"), None);
 }
 
@@ -390,7 +411,7 @@ fn healthcheck_list_must_say_how_it_runs() {
         "[]",
     ] {
         let error = error(&format!(
-            "services:\n  db: {{healthcheck: {{test: {bad}}}}}\n"
+            "services:\n  db: {{layers: [base], healthcheck: {{test: {bad}}}}}\n"
         ));
         assert!(
             error.starts_with("db: healthcheck test must be a shell command, [\"CMD\""),
@@ -402,7 +423,7 @@ fn healthcheck_list_must_say_how_it_runs() {
 #[test]
 fn healthcheck_durations_are_whole_seconds_however_written() {
     let compose = load(
-        "services:\n  db: {healthcheck: {test: pg_isready, interval: 5, timeout: 5s, start_period: \"5\"}}\n",
+        "services:\n  db: {layers: [base], healthcheck: {test: pg_isready, interval: 5, timeout: 5s, start_period: \"5\"}}\n",
     )
     .unwrap();
     let hc = &service(&compose, "db")["healthcheck"];
@@ -410,7 +431,8 @@ fn healthcheck_durations_are_whole_seconds_however_written() {
         assert_eq!(hc[key], json!(5), "{key}");
     }
     let compose =
-        load("services:\n  db: {healthcheck: {test: pg_isready, interval: 1.5}}\n").unwrap();
+        load("services:\n  db: {layers: [base], healthcheck: {test: pg_isready, interval: 1.5}}\n")
+            .unwrap();
     assert_eq!(
         service(&compose, "db")["healthcheck"]["interval"],
         json!(1.5)
@@ -420,11 +442,11 @@ fn healthcheck_durations_are_whole_seconds_however_written() {
 #[test]
 fn bad_healthcheck_duration_names_the_vm_and_field() {
     assert_eq!(
-        error("services:\n  vm: {healthcheck: {test: \"true\", timeout: 1h}}\n"),
+        error("services:\n  vm: {layers: [base], healthcheck: {test: \"true\", timeout: 1h}}\n"),
         "vm: healthcheck timeout '1h' is not a duration like 30s, 2m or 1m30s"
     );
     assert_eq!(
-        error("services:\n  vm: {healthcheck: {test: \"true\", interval: true}}\n"),
+        error("services:\n  vm: {layers: [base], healthcheck: {test: \"true\", interval: true}}\n"),
         "vm: healthcheck interval True is not a duration like 30s, 2m or 1m30s"
     );
 }
@@ -432,21 +454,21 @@ fn bad_healthcheck_duration_names_the_vm_and_field() {
 #[test]
 fn healthcheck_requires_test() {
     assert_eq!(
-        error("services:\n  vm: {healthcheck: {interval: 1s}}\n"),
+        error("services:\n  vm: {layers: [base], healthcheck: {interval: 1s}}\n"),
         "vm: healthcheck requires 'test'"
     );
 }
 
 #[test]
 fn yaml_1_2_scalars_keep_their_text_where_pontoon_reads_text() {
-    let compose = load("defaults: {alpine: 3.20}\nservices:\n  vm: {memory: 512, kernel_args: {flag: yes, num: 3.10}}\n").unwrap();
+    let compose = load("defaults: {alpine: 3.20}\nservices:\n  vm: {layers: [base], memory: 512, kernel_args: {flag: yes, num: 3.10}}\n").unwrap();
     assert_eq!(
         compose.defaults.get("alpine").and_then(Node::as_str),
         Some("3.20")
     );
     assert_eq!(
         service(&compose, "vm"),
-        json!({"memory": "512", "kernel_args": {"flag": "yes", "num": "3.10"}})
+        json!({"layers": ["base"], "memory": "512", "kernel_args": {"flag": "yes", "num": "3.10"}})
     );
 }
 
@@ -473,4 +495,26 @@ fn quickstart_example_parses() {
         json!("wget -qO- http://127.0.0.1/")
     );
     assert_eq!(compose.launch_order, [vec!["router"], vec!["web"]]);
+}
+
+#[test]
+fn a_service_without_layers_is_rejected() {
+    assert_eq!(
+        error("services:\n  vm: {}\n"),
+        "vm: no layers; a VM boots the initrd `pontoon build` makes from them, \
+         so list at least one, as `layers: [base]`"
+    );
+    for (bad, shown) in [("[]", "[]"), ("base", "'base'"), ("~", "None")] {
+        assert_eq!(
+            error(&format!("services:\n  vm: {{layers: {bad}}}\n")),
+            format!("vm: layers must be a non-empty list of layer names, got {shown}")
+        );
+    }
+    for bad in ["../up", ".", "a/b", "''", "7"] {
+        assert!(
+            error(&format!("services:\n  vm: {{layers: [base, {bad}]}}\n"))
+                .ends_with("is not a layer directory name"),
+            "{bad}"
+        );
+    }
 }

@@ -3,10 +3,12 @@ networks:
     subnet: 10.9.0.0/24
 services:
   a:
+    layers: [base]
     networks:
       lan:
         ipv4_address: 10.9.0.5
   b:
+    layers: [base]
     networks:
       lan:
         ipv4_address: 10.9.0.5

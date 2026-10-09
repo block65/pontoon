@@ -8,6 +8,9 @@
   },
   "services": {
     "vm": {
+      "layers": [
+        "base"
+      ],
       "networks": {
         "lan": {
           "ipv4_address": "10.31.0.10"

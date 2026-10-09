@@ -1,3 +1,4 @@
 services:
   vm:
+    layers: [base]
     initrd: ./initrd.gz

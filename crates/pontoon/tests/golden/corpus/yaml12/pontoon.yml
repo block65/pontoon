@@ -5,6 +5,7 @@ networks:
     subnet: 10.39.0.0/24
 services:
   vm:
+    layers: [base]
     memory: 512
     networks:
       lan:

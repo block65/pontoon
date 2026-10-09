@@ -2,4 +2,4 @@ defaults:
   kernel: ./vmlinuz
   initrd: ./initrd.gz
 services:
-  vm: {}
+  vm: {layers: [base]}

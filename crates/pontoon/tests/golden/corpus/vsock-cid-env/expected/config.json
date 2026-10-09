@@ -4,9 +4,15 @@
   "networks": {},
   "services": {
     "first": {
+      "layers": [
+        "base"
+      ],
       "vsock": true
     },
     "second": {
+      "layers": [
+        "base"
+      ],
       "vsock": false
     }
   },

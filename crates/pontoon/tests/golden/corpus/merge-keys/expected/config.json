@@ -8,6 +8,9 @@
   },
   "services": {
     "one": {
+      "layers": [
+        "base"
+      ],
       "memory": "64m",
       "cpus": 1,
       "kernel_args": {
@@ -23,14 +26,14 @@
       }
     },
     "two": {
+      "layers": [
+        "web"
+      ],
       "memory": "128m",
       "cpus": 1,
       "kernel_args": {
         "svc.start": "web"
       },
-      "layers": [
-        "web"
-      ],
       "networks": {
         "lan": {
           "ipv4_address": "10.37.0.11"
@@ -43,13 +46,13 @@
     "three": {
       "cpus": 1,
       "extra": "x",
+      "layers": [
+        "web"
+      ],
       "memory": "64m",
       "kernel_args": {
         "svc.start": "web"
       },
-      "layers": [
-        "web"
-      ],
       "networks": {
         "lan": {
           "ipv4_address": "10.37.0.12"
