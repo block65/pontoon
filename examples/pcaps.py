@@ -40,3 +40,11 @@ def tcp_flow(frame: bytes) -> tuple[str, str, str, int, str, int] | None:
     sport, dport = struct.unpack_from("!HH", frame, 14 + ihl)
     mac = [":".join(f"{x:02x}" for x in frame[a : a + 6]) for a in (6, 0)]
     return mac[0], mac[1], hosts[0], sport, hosts[1], dport
+
+
+def tcp_payload(frame: bytes) -> bytes:
+    """The TCP payload of an Ethernet IPv4 TCP frame, as far as the capture holds it."""
+    ihl = (frame[14] & 0x0F) * 4
+    total_len = int.from_bytes(frame[16:18], "big")
+    data_off = (frame[14 + ihl + 12] >> 4) * 4
+    return frame[14 + ihl + data_off : 14 + total_len]

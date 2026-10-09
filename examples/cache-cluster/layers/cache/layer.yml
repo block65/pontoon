@@ -1,0 +1,21 @@
+# One layer for the primary and both replicas; REDIS_REPLICAOF ("HOST PORT")
+# in a service's environment makes it a replica, as redis.conf's replicaof does.
+packages:
+  - redis
+run:
+  - rm -f /usr/bin/redis-benchmark
+# Measured in 64 MB VMs with the cache at maxmemory: redis peaks at 8.4 MB RSS
+# on the primary and 10.2 MB on a replica through a full resync (swapdb holds
+# the old and new copy), leaving 23 MB available. A Lua script that writes
+# megabytes at once outruns eviction and can take redis to 16 MB.
+runtime_memory: 11m
+# The guest root is RAM, so redis writes nothing to it: no RDB or AOF, and a
+# replica loads the primary's stream straight into memory. maxmemory caps the
+# keys; the primary evicts and replicas follow. protected-mode would refuse
+# every client but loopback, replicas included, as no password is set.
+start: |
+  redis-server --bind 0.0.0.0 --protected-mode no \
+    --save '' --appendonly no --repl-diskless-load swapdb --dir /tmp \
+    --maxmemory 4mb --maxmemory-policy allkeys-lru \
+    --logfile /tmp/redis.log --daemonize yes \
+    ${REDIS_REPLICAOF:+--replicaof $REDIS_REPLICAOF}
