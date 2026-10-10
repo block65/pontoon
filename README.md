@@ -278,7 +278,7 @@ Pontoon ships these layers:
 | `mariadb` | MariaDB |
 | `prometheus` | Prometheus monitoring |
 | `samba` | Samba file server |
-| `squid` | Tinyproxy HTTP proxy |
+| `tinyproxy` | Tinyproxy HTTP proxy |
 | `vsftpd` | FTP server |
 | `dante` | SOCKS proxy |
 
