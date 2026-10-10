@@ -83,6 +83,9 @@ mkdir -p /mnt/share
 mount -t 9p -o trans=virtio,version=9p2000.L hostshare /mnt/share 2>/dev/null || true
 
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# The kernel starts init with HOME=/. Services run as root, so give them the
+# environment `pontoon exec -u root` gets, and both find the same ~/ paths.
+export HOME=/root USER=root LOGNAME=root SHELL=/bin/sh
 
 # The service's environment (pontoon.yml environment: and env_file:), written
 # to the share for this boot as `export NAME='value'` lines. It comes this way
