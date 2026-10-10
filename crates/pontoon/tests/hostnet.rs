@@ -61,6 +61,11 @@ services:
     networks: {lan: {}}
 ";
 
+/// Both VMs of [`TWO_ON_LAN`], or of any two-VM topology named `a` and `b`.
+fn both() -> Vec<String> {
+    vec!["a".to_owned(), "b".to_owned()]
+}
+
 /// A directory laid out as /sys/class/net.
 struct FakeSys(tempfile::TempDir);
 
@@ -201,7 +206,7 @@ services:
         plan_up(&topology.project, FakeSys::new().path(), &[], 0).unwrap(),
         []
     );
-    check(&topology.project, FakeSys::new().path()).unwrap();
+    check(&topology.project, &both(), FakeSys::new().path()).unwrap();
 }
 
 #[test]
@@ -301,7 +306,7 @@ fn network_down_goes_by_alias_taps_first_and_leaves_others() {
 fn launch_refuses_missing_taps_and_names_the_fix() {
     let name = random_project();
     let topology = Topology::new(&name, TWO_ON_LAN);
-    let error = check(&topology.project, FakeSys::new().path())
+    let error = check(&topology.project, &both(), FakeSys::new().path())
         .unwrap_err()
         .to_string();
     assert!(
@@ -315,6 +320,30 @@ fn launch_refuses_missing_taps_and_names_the_fix() {
 }
 
 #[test]
+fn launch_checks_only_the_taps_of_the_vms_it_launches() {
+    let name = random_project();
+    let topology = Topology::new(&name, TWO_ON_LAN);
+    let ours = topology.project.alias();
+    let br = bridge(&name, "lan");
+    let sys = FakeSys::new();
+    sys.add(&br, &ours, None, true)
+        .add(&tap(&name, 0, "a", 0), &ours, Some(&br), false);
+    check(&topology.project, &["a".to_owned()], sys.path()).unwrap();
+    let error = check(&topology.project, &["b".to_owned()], sys.path())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains(&format!("sudo pontoon -p {name} network up")),
+        "{error}"
+    );
+    assert!(
+        error.contains(&format!("missing: {}", tap(&name, 1, "b", 0))),
+        "{error}"
+    );
+    assert!(!error.contains(&tap(&name, 0, "a", 0)), "{error}");
+}
+
+#[test]
 fn launch_refuses_a_tap_on_another_bridge() {
     let name = random_project();
     let topology = Topology::new(&name, TWO_ON_LAN);
@@ -324,7 +353,7 @@ fn launch_refuses_a_tap_on_another_bridge() {
     sys.add(&br, &ours, None, true)
         .add(&tap(&name, 0, "a", 0), &ours, Some(&br), false)
         .add(&tap(&name, 1, "b", 0), &ours, Some("pbxxxx-dmz"), false);
-    let error = check(&topology.project, sys.path())
+    let error = check(&topology.project, &both(), sys.path())
         .unwrap_err()
         .to_string();
     assert!(error.contains("wrong bridge"), "{error}");
@@ -357,7 +386,7 @@ fn launch_refuses_a_tap_another_project_owns() {
             Some(&br),
             false,
         );
-    let error = check(&topology.project, sys.path())
+    let error = check(&topology.project, &both(), sys.path())
         .unwrap_err()
         .to_string();
     assert!(error.contains("pontoon other"), "{error}");
@@ -373,7 +402,7 @@ fn launch_accepts_the_project_s_own_taps_on_their_bridges() {
     sys.add(&br, &ours, None, true)
         .add(&tap(&name, 0, "a", 0), &ours, Some(&br), false)
         .add(&tap(&name, 1, "b", 0), &ours, Some(&br), false);
-    check(&topology.project, sys.path()).unwrap();
+    check(&topology.project, &both(), sys.path()).unwrap();
 }
 
 fn pontoon(compose: &Path, project: &str, args: &[&str]) -> Output {

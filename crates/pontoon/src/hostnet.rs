@@ -160,6 +160,7 @@ struct Bridge {
 /// A VM interface's TAP and the bridge it belongs on.
 #[derive(Debug, Clone, PartialEq)]
 struct Tap {
+    vm: String,
     name: String,
     bridge: String,
     internal: bool,
@@ -194,6 +195,7 @@ fn taps(project: &Project) -> Vec<Tap> {
                 continue;
             };
             out.push(Tap {
+                vm: vm.to_owned(),
                 name: crate::network::tap(&project.name, index, vm, iface),
                 bridge: bridge.name.clone(),
                 internal: bridge.internal,
@@ -239,14 +241,18 @@ fn network_up_hint(project: &Project) -> String {
     format!("run: sudo pontoon -p {} network up", project.name)
 }
 
-/// Before launching VMs: every TAP exists, is this project's, and is on its network's bridge.
+/// Before launching `vms`: each of their TAPs exists and is on its network's
+/// bridge, and none of the project's interfaces belongs to something else.
 ///
 /// `sys` is `/sys/class/net`, or a tree laid out like it.
 ///
 /// # Errors
-/// A TAP is missing, owned by something else, or on the wrong bridge.
-pub fn check(project: &Project, sys: &Path) -> Result<()> {
-    let taps = taps(project);
+/// A TAP of `vms` is missing or on the wrong bridge, or a project interface is owned by something else.
+pub fn check(project: &Project, vms: &[String], sys: &Path) -> Result<()> {
+    let taps: Vec<Tap> = taps(project)
+        .into_iter()
+        .filter(|tap| vms.contains(&tap.vm))
+        .collect();
     let missing: Vec<&Tap> = taps
         .iter()
         .filter(|tap| !sys.join(&tap.name).exists())
@@ -259,6 +265,7 @@ pub fn check(project: &Project, sys: &Path) -> Result<()> {
         lines.extend(missing.iter().map(|tap| format!("  missing: {}", tap.name)));
         bail!(lines.join("\n"));
     }
+    // Project-wide: a foreign alias on any of our names means the name hash collides with another project.
     if let Some(error) = foreign(project, sys) {
         return Err(error);
     }

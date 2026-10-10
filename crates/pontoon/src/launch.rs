@@ -216,7 +216,7 @@ pub fn with_dependencies(project: &Project, vms: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// What launching `vms` needs on the host: the kernel, their initrds, and the project's TAPs.
+/// What launching `vms` needs on the host: the kernel, their initrds, and their TAPs.
 fn preflight(project: &Project, vms: &[String]) -> Result<()> {
     let kernel = kernel_path(&project.compose);
     if !kernel.is_file() {
@@ -236,7 +236,7 @@ fn preflight(project: &Project, vms: &[String]) -> Result<()> {
             missing.join(", ")
         );
     }
-    hostnet::check(project, Path::new(hostnet::SYS_CLASS_NET))
+    hostnet::check(project, vms, Path::new(hostnet::SYS_CLASS_NET))
 }
 
 /// Both ends of a link network launch together: each QEMU takes its end of
