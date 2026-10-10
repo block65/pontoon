@@ -17,7 +17,7 @@ use pontoon::logfile::{LOG_SCAN_CHUNK_BYTES, log_contains};
 use pontoon::paths::getuid;
 use pontoon::project::Project;
 use pontoon::ps::{BOOT_TOKEN, ps};
-use pontoon::vmstate::{QEMU, VmState, lock_holder, named_qemus, qemu_name};
+use pontoon::vmstate::{QEMU, VmState, lock_holder, named_qemus, proc_cmdline, qemu_name};
 
 /// A process holding the lock QEMU's -pidfile takes (`lockf` `F_TLOCK`: a POSIX
 /// write lock on the whole file), with whatever `-name` a test gives it in its argv.
@@ -55,7 +55,12 @@ impl Holder {
                 });
             }
         }
-        Self(command.spawn().expect("lock holder"))
+        let holder = Self(command.spawn().expect("lock holder"));
+        // spawn returns once exec has closed the child's CLOEXEC descriptors, before the
+        // kernel has set its new argv: /proc cmdline can still read empty. QEMU takes its
+        // lock after exec, so wait for the argv it would already have.
+        wait_for(|| proc_cmdline(holder.pid()).first().map(String::as_str) == Some(argv0));
+        holder
     }
 
     fn pid(&self) -> i32 {
