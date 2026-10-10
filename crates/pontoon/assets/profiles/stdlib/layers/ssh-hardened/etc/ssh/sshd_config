@@ -1,5 +1,5 @@
 Protocol 2
-PermitRootLogin yes
+PermitRootLogin no
 PasswordAuthentication yes
 PermitEmptyPasswords no
 X11Forwarding no

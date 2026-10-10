@@ -4,6 +4,5 @@ packages:
 configs:
   - etc/ssh/sshd_config
 start: |
-  echo "root:password" | chpasswd 2>/dev/null || true
   ssh-keygen -A 2>/dev/null
   /usr/sbin/sshd -D -e &
