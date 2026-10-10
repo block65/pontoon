@@ -17,7 +17,8 @@
   "services": {
     "edge-router-with-long-name": {
       "layers": [
-        "base"
+        "base",
+        "router"
       ],
       "networks": {
         "lan-with-a-long-name": {

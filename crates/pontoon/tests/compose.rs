@@ -615,3 +615,31 @@ fn kernel_args_values_must_be_scalars() {
         json!({"flag": "", "n": "1"})
     );
 }
+
+#[test]
+fn started_services_must_be_layers_of_the_vm() {
+    assert_eq!(
+        error(
+            "services:\n  vm: {layers: [base, web], kernel_args: {svc.pre: router, svc.start: web}}\n"
+        ),
+        "vm: kernel_args.svc.pre names 'router', which is not one of its layers; the stdlib init runs \
+         /svc/router/start.sh, built from that layer's start:, so add router to layers"
+    );
+    assert!(
+        error("services:\n  vm: {layers: [base, web], kernel_args: {svc.start: 'web, db'}}\n")
+            .starts_with("vm: kernel_args.svc.start names 'db'")
+    );
+    load("services:\n  vm: {layers: [base, router, web], kernel_args: {svc.pre: router, svc.start: 'web,router'}}\n")
+        .unwrap();
+}
+
+#[test]
+fn a_project_init_reads_started_services_its_own_way() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("init.sh"), "#!/bin/sh\n").unwrap();
+    let path = write(
+        dir.path(),
+        "services:\n  vm: {layers: [base], kernel_args: {svc.start: web}}\n",
+    );
+    Compose::load(&path, &Environ::default(), &mut Vec::new()).unwrap();
+}

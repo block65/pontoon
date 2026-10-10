@@ -9,6 +9,7 @@ use crate::depends::{normalize_depends_on, resolve_launch_order};
 use crate::environ::Environ;
 use crate::environment::{ProjectVars, service_environment};
 use crate::healthcheck::normalize_healthchecks;
+use crate::initrd;
 use crate::interpolate::{interpolate_map, unset_warnings};
 use crate::paths::resolve;
 use crate::validate;
@@ -133,6 +134,13 @@ impl Compose {
         normalize_depends_on(&mut compose.services)?;
         compose.launch_order = resolve_launch_order(&compose.services)?;
         validate::scalars(&mut compose.services)?;
+        // A project's own init reads its kernel_args its own way.
+        if matches!(
+            initrd::resolve_init(&compose.base),
+            initrd::Source::Embedded(_)
+        ) {
+            validate::started_layers_listed(&compose.services)?;
+        }
         Ok(compose)
     }
 

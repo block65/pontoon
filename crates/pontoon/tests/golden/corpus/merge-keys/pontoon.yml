@@ -1,5 +1,5 @@
 x-base: &base
-  layers: [base]
+  layers: [base, web]
   memory: 64m
   cpus: 1
   kernel_args:

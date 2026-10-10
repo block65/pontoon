@@ -192,29 +192,38 @@ fn check_relative(path: &str) -> Result<()> {
     Ok(())
 }
 
+/// Each service the stdlib init starts, with the `kernel_args` key naming it, in the order named.
+///
+/// The init splits each value on commas and whitespace.
+#[must_use]
+pub fn started_services(svc: &Map) -> Vec<(&'static str, String)> {
+    let Some(kernel_args) = svc.get("kernel_args").and_then(Node::as_map) else {
+        return Vec::new();
+    };
+    ["svc.pre", "svc.start"]
+        .into_iter()
+        .filter_map(|key| Some((key, kernel_args.get(key)?.to_text())))
+        .flat_map(|(key, value)| {
+            value
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|name| !name.is_empty())
+                .map(|name| (key, name.to_owned()))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 /// The VM's layers whose start script its init runs, through `svc.pre` or `svc.start`, in `layers` order.
 #[must_use]
 pub fn started_layers(svc: &Map) -> Vec<String> {
-    let kernel_args = svc.get("kernel_args").and_then(Node::as_map);
-    let named: Vec<String> = ["svc.pre", "svc.start"]
-        .iter()
-        .filter_map(|key| kernel_args?.get(key))
-        .flat_map(|value| {
-            value
-                .to_text()
-                .split(',')
-                .map(|name| name.trim().to_owned())
-                .collect::<Vec<_>>()
-        })
-        .filter(|name| !name.is_empty())
-        .collect();
+    let named = started_services(svc);
     let Some(Node::Seq(layers)) = svc.get("layers") else {
         return Vec::new();
     };
     layers
         .iter()
         .map(Node::to_text)
-        .filter(|layer| named.contains(layer))
+        .filter(|layer| named.iter().any(|(_, name)| name == layer))
         .collect()
 }
 

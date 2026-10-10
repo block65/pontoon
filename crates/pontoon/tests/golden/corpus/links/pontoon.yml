@@ -10,7 +10,7 @@ networks:
     internal: true
 services:
   edge-router-with-long-name:
-    layers: [base]
+    layers: [base, router]
     networks:
       lan-with-a-long-name:
         ipv4_address: 10.35.1.1

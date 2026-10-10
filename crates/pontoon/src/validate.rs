@@ -3,6 +3,7 @@
 use anyhow::{Result, bail};
 
 use crate::compose::{Link, attachments};
+use crate::layers::started_services;
 use crate::paths::{RESERVED_NAMES, valid_name};
 use crate::yaml::{Kind, Map, Node, Scalar, repr_str};
 
@@ -533,6 +534,32 @@ pub fn scalars(services: &mut Map) -> Result<()> {
             }
             Some(args) if args.is_null() => {}
             Some(other) => bail!("{vm}: kernel_args must be a mapping, got {}", other.repr()),
+        }
+    }
+    Ok(())
+}
+
+/// Every service `svc.pre` or `svc.start` names is one of the VM's layers, whose
+/// `start:` the build puts at `/svc/<name>/start.sh` for the stdlib init to run.
+///
+/// # Errors
+/// The first service named that is not in its VM's `layers`.
+pub fn started_layers_listed(services: &Map) -> Result<()> {
+    for (vm, svc) in services_of(services) {
+        let Some(Node::Seq(layers)) = svc.get("layers") else {
+            continue;
+        };
+        for (key, name) in started_services(svc) {
+            if !layers
+                .iter()
+                .any(|layer| layer.as_str() == Some(name.as_str()))
+            {
+                bail!(
+                    "{vm}: kernel_args.{key} names {}, which is not one of its layers; the stdlib init runs \
+                     /svc/{name}/start.sh, built from that layer's start:, so add {name} to layers",
+                    repr_str(&name)
+                );
+            }
         }
     }
     Ok(())

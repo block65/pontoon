@@ -9,7 +9,8 @@
   "services": {
     "one": {
       "layers": [
-        "base"
+        "base",
+        "web"
       ],
       "memory": "64m",
       "cpus": 1,
