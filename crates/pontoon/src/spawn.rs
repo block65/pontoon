@@ -193,22 +193,27 @@ mod tests {
 
     #[test]
     fn dropping_to_a_user_keeps_their_supplementary_groups() {
-        // SAFETY: getuid, getgid and getgroups have no preconditions; the buffer's length is passed.
-        let (uid, gid, mut own) = unsafe {
-            let mut groups = vec![0; 256];
-            let count = libc::getgroups(256, groups.as_mut_ptr());
-            groups.truncate(usize::try_from(count).unwrap());
-            (libc::getuid(), libc::getgid(), groups)
-        };
+        // SAFETY: getuid and getgid have no preconditions.
+        let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+        // `id -G USER` reads the group database, not this process's groups,
+        // which are stale until the next login after a group change.
+        let out = std::process::Command::new("id")
+            .args(["-G", &uid.to_string()])
+            .output()
+            .unwrap();
+        let mut want: Vec<libc::gid_t> = String::from_utf8(out.stdout)
+            .unwrap()
+            .split_whitespace()
+            .map(|g| g.parse().unwrap())
+            .collect();
+        want.sort_unstable();
+        want.dedup();
         let run_as = RunAs::new(Some((uid, gid)));
         let mut got = run_as.groups().to_vec();
         assert!(got.contains(&gid), "{got:?}");
         got.sort_unstable();
         got.dedup();
-        own.push(gid);
-        own.sort_unstable();
-        own.dedup();
-        assert_eq!(got, own, "the group database and this login disagree");
+        assert_eq!(got, want);
     }
 
     #[test]
