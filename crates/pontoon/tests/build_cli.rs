@@ -1,4 +1,4 @@
-//! `pontoon build` and `pontoon build-kernel` with a fake `docker` on PATH and the real find, cpio and gzip.
+//! `pontoon build` and `pontoon build-kernel` with a fake `docker` on PATH and the real tar, cpio and gzip.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
@@ -6,13 +6,33 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 /// Records each run's arguments; exports what the real build would from the context it is given.
+///
+/// An image exports as a PAX tar of its context, owned by root but for
+/// /home/pontoon (1000:1000), with a hard link, a symlink and a long name.
 const FAKE_DOCKER: &str = r#"#!/bin/sh
 echo "$*" >> "$FAKE_DOCKER_DIR/log"
 [ -n "$FAKE_DOCKER_FAIL" ] && exit 1
 for arg; do
-  case $arg in type=local,dest=*) dest=${arg#type=local,dest=} ;; esac
+  case $arg in
+    type=local,dest=*) dest=${arg#type=local,dest=} ;;
+    type=tar,dest=*) tar=${arg#type=tar,dest=} ;;
+  esac
   ctx=$arg
 done
+if [ -n "$tar" ]; then
+  image=$(mktemp -d)
+  cp -r "$ctx/." "$image/"
+  mkdir -p "$image/home/pontoon" "$image/$LONG_DIR"
+  echo long > "$image/$LONG_DIR/file"
+  ln "$image/init" "$image/init-link"
+  ln -s /init "$image/init-symlink"
+  chmod 2755 "$image/home/pontoon"
+  set -- --format=pax --numeric-owner -f "$tar" -C "$image"
+  tar "$@" --owner=0 --group=0 --exclude=./home/pontoon -c .
+  tar "$@" --owner=1000 --group=1000 -r ./home/pontoon
+  rm -rf "$image"
+  exit
+fi
 mkdir -p "$dest"
 if [ -f "$ctx/Cargo.toml" ]; then
   (cd "$ctx" && find . -type f -exec stat -c '%a %n' {} + | sort) > "$FAKE_DOCKER_DIR/agent-context"
@@ -20,11 +40,11 @@ if [ -f "$ctx/Cargo.toml" ]; then
 elif grep -q tinyconfig "$ctx/Dockerfile"; then
   printf 'new kernel' > "$dest/vmlinuz"
   echo CONFIG_NF_CONNTRACK=y > "$dest/kernel.config"
-else
-  cp -r "$ctx/." "$dest/"
-  chmod 700 "$dest"
 fi
 "#;
+
+/// A directory path past ustar's 100-byte name field.
+const LONG_DIR: &str = "deep/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 struct Fixture {
     dir: tempfile::TempDir,
@@ -65,6 +85,7 @@ impl Fixture {
             .current_dir(self.dir.path())
             .env("PATH", path)
             .env("FAKE_DOCKER_DIR", self.dir.path().join("docker"))
+            .env("LONG_DIR", LONG_DIR)
             .env_remove("FAKE_DOCKER_FAIL")
             .env_remove("WALLHACK_BINARY")
             .env("XDG_RUNTIME_DIR", self.dir.path().join("run"))
@@ -99,11 +120,11 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-/// `cpio -itv` of a gzip initrd: one line per entry.
+/// `cpio -itv` of a gzip initrd, owners as numbers: one line per entry.
 fn initrd_listing(initrd: &Path) -> String {
     let output = Command::new("sh")
         .arg("-c")
-        .arg("gzip -dc \"$1\" | cpio -itv --quiet")
+        .arg("gzip -dc \"$1\" | cpio -itv --quiet --numeric-uid-gid")
         .arg("sh")
         .arg(initrd)
         .output()
@@ -142,7 +163,7 @@ fn one_vm() -> Fixture {
 }
 
 #[test]
-fn build_packs_every_layer_into_a_root_owned_initrd() {
+fn build_packs_every_layer_into_an_initrd() {
     let fixture = one_vm();
     let output = fixture.build(&["build"], &[]);
     assert!(output.status.success(), "{}", stderr(&output));
@@ -176,20 +197,65 @@ COPY --chmod=755 binaries/app/tool /usr/local/bin/tool
         "binaries/app/tool",
         "configs/ssh-hardened/etc/ssh/sshd_config",
     ] {
-        let line = listing
-            .lines()
-            .find(|line| line.ends_with(&format!(" {entry}")))
-            .unwrap_or_else(|| panic!("{entry} not in the initrd:\n{listing}"));
-        assert!(line.contains(" root "), "{line}");
+        let line = entry_line(&listing, entry);
+        assert!(line.contains(" 0        0 "), "{line}");
     }
-    let rootfs = fixture.build_dir().join("rootfs-vm");
-    assert_eq!(
-        fs::metadata(&rootfs).unwrap().permissions().mode() & 0o777,
-        0o755
-    );
     let start =
         fs::read_to_string(fixture.build_dir().join("ctx-vm/services/app/start.sh")).unwrap();
     assert_eq!(start, "#!/bin/sh\ntool &\n");
+}
+
+fn entry_line<'a>(listing: &'a str, entry: &str) -> &'a str {
+    listing
+        .lines()
+        .find(|line| line.ends_with(&format!(" {entry}")))
+        .unwrap_or_else(|| panic!("{entry} not in the initrd:\n{listing}"))
+}
+
+#[test]
+fn the_initrd_keeps_the_images_owners_modes_and_links() {
+    let fixture = one_vm();
+    let output = fixture.build(&["build"], &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let initrd = fixture.build_dir().join("initrd-vm.gz");
+    let listing = initrd_listing(&initrd);
+    let root = listing.lines().next().unwrap();
+    assert!(
+        root.starts_with("drwxr-xr-x ")
+            && root.ends_with(" 0        0               0 Jan  1  1970 ."),
+        "the root is first, 0755 and root's: {root}"
+    );
+    let home = entry_line(&listing, "home/pontoon");
+    assert!(
+        home.starts_with("drwxr-sr-x ") && home.contains(" 1000     1000 "),
+        "{home}"
+    );
+    assert!(entry_line(&listing, "home").contains(" 0        0 "));
+    assert!(entry_line(&listing, "init-symlink -> /init").starts_with("lrwxrwxrwx"));
+
+    let unpacked = tempfile::tempdir().unwrap();
+    let output = Command::new("sh")
+        .arg("-c")
+        .arg("gzip -dc \"$1\" | cpio -id --quiet --no-preserve-owner")
+        .arg("sh")
+        .arg(&initrd)
+        .current_dir(unpacked.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    let init = fs::read(fixture.build_dir().join("ctx-vm/init")).unwrap();
+    for name in ["init", "init-link"] {
+        let path = unpacked.path().join(name);
+        assert_eq!(fs::read(&path).unwrap(), init, "{name}");
+        assert_eq!(
+            std::os::unix::fs::MetadataExt::nlink(&fs::metadata(&path).unwrap()),
+            2
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(unpacked.path().join(LONG_DIR).join("file")).unwrap(),
+        "long\n"
+    );
 }
 
 #[test]

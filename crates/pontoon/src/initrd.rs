@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, anyhow, bail};
 
@@ -20,7 +20,7 @@ pub const AGENT_GUEST_PATH: &str = "/sbin/pontoon-agent";
 /// The Alpine release images build on unless `defaults.alpine` names another.
 pub const DEFAULT_ALPINE: &str = "3.21";
 
-/// Where `pontoon build` writes its contexts, rootfs trees and initrds.
+/// Where `pontoon build` writes its contexts, rootfs tars and initrds.
 #[must_use]
 pub fn build_dir(compose: &Compose) -> PathBuf {
     compose.base.join("vm").join("build")
@@ -360,19 +360,25 @@ fn shown(command: &Command) -> String {
         .join(" ")
 }
 
-/// `docker build --output type=local,dest=<out> <context>`, with any extra arguments before them.
+/// `docker build --output <output> <context>`, with any extra arguments before them.
 ///
 /// # Errors
 /// Docker cannot run or the build fails.
-pub fn docker_build(extra: &[&str], out: &Path, context: &Path) -> Result<()> {
+pub fn docker_build(extra: &[&str], output: &str, context: &Path) -> Result<()> {
     let mut command = Command::new("docker");
     command
         .arg("build")
         .args(extra)
         .arg("--output")
-        .arg(format!("type=local,dest={}", out.display()))
+        .arg(output)
         .arg(context);
     run_status(&mut command)
+}
+
+/// The `--output` of a build exported as files into `dir`.
+#[must_use]
+pub fn local_output(dir: &Path) -> String {
+    format!("type=local,dest={}", dir.display())
 }
 
 /// Build the guest exec agent from its embedded source into `build_dir/pontoon-agent`. Docker caches it after once.
@@ -384,7 +390,7 @@ pub fn build_agent(build_dir: &Path) -> Result<PathBuf> {
     let context = work.path().join("context");
     let out = work.path().join("out");
     assets::materialise(AGENT_CONTEXT, &context)?;
-    docker_build(&["-q"], &out, &context).context("building the guest agent")?;
+    docker_build(&["-q"], &local_output(&out), &context).context("building the guest agent")?;
     let agent = build_dir.join("pontoon-agent");
     std::fs::rename(out.join("pontoon-agent"), &agent).with_context(|| {
         format!(
@@ -395,63 +401,34 @@ pub fn build_agent(build_dir: &Path) -> Result<PathBuf> {
     Ok(agent)
 }
 
-/// Pack `rootfs` into a gzip-compressed newc cpio at `initrd`, every file owned by root.
-///
-/// As `find . | cpio -o -H newc --owner 0:0 | gzip -1`, every stage's exit status checked.
+/// Pack the rootfs tar `rootfs` into a gzip-compressed newc cpio at `initrd`, owners and modes as the image has them.
 ///
 /// # Errors
-/// A stage cannot start or fails.
+/// The tar cannot be read or repacked, or gzip cannot start or fails.
 pub fn pack_initrd(rootfs: &Path, initrd: &Path) -> Result<()> {
+    let mut tar = std::io::BufReader::new(
+        File::open(rootfs).with_context(|| format!("cannot open {}", rootfs.display()))?,
+    );
     let out =
         File::create(initrd).with_context(|| format!("cannot create {}", initrd.display()))?;
-    let mut stages = Vec::new();
-    let spawned = spawn_pack(rootfs, out, &mut stages);
-    let mut failures = Vec::new();
-    for (name, mut child) in stages {
-        match child.wait() {
-            Ok(status) if status.success() => {}
-            Ok(status) => failures.push(format!("{name} failed ({status})")),
-            Err(error) => failures.push(format!("{name}: {error}")),
-        }
-    }
-    spawned.with_context(|| format!("packing {}", initrd.display()))?;
-    if let Some(first) = failures.first() {
-        bail!("packing {}: {first}", initrd.display());
-    }
-    Ok(())
-}
-
-/// Start the pack pipeline's stages into `stages`.
-///
-/// Each `Command` is a temporary, so the parent keeps no pipe end: a stage
-/// whose reader exits gets EPIPE rather than blocking on a full pipe.
-fn spawn_pack(rootfs: &Path, out: File, stages: &mut Vec<(&'static str, Child)>) -> Result<()> {
-    let mut find = Command::new("find")
-        .arg(".")
-        .current_dir(rootfs)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()
-        .context("cannot run find")?;
-    let find_out = find.stdout.take().context("find has no stdout")?;
-    stages.push(("find", find));
-    let mut cpio = Command::new("cpio")
-        .args(["-o", "-H", "newc", "--quiet", "--owner", "0:0"])
-        .current_dir(rootfs)
-        .stdin(find_out)
-        .stdout(Stdio::piped())
-        .spawn()
-        .context("cannot run cpio")?;
-    let cpio_out = cpio.stdout.take().context("cpio has no stdout")?;
-    stages.push(("cpio", cpio));
-    let gzip = Command::new("gzip")
+    let mut gzip = Command::new("gzip")
         .arg("-1")
-        .stdin(cpio_out)
+        .stdin(Stdio::piped())
         .stdout(out)
         .spawn()
         .context("cannot run gzip")?;
-    stages.push(("gzip", gzip));
-    Ok(())
+    let stdin = gzip.stdin.take().context("gzip has no stdin")?;
+    let mut writer = std::io::BufWriter::new(stdin);
+    let written = crate::newc::tar_to_newc(&mut tar, &mut writer)
+        .and_then(|()| writer.flush().map_err(Into::into));
+    // Closes gzip's input, so it finishes rather than waits.
+    drop(writer);
+    let status = gzip.wait().context("gzip")?;
+    // gzip failing explains a write that failed under it.
+    if !status.success() {
+        bail!("packing {}: gzip failed ({status})", initrd.display());
+    }
+    written.with_context(|| format!("packing {} into {}", rootfs.display(), initrd.display()))
 }
 
 /// Build the initrds of `vms` (every VM when empty), writing status to `status`.
@@ -499,13 +476,15 @@ pub fn build(
         writeln!(status, "build: [{vm}] layers {}", names.join(", "))?;
         let ctx_dir = build_dir.join(format!("ctx-{vm}"));
         context.write(&ctx_dir)?;
-        // A local export adds the image's files but never prunes old ones, so
-        // a dropped layer's files would otherwise stay in the initrd.
-        let rootfs = build_dir.join(format!("rootfs-{vm}"));
-        remove_dir(&rootfs)?;
-        docker_build(&[], &rootfs, &ctx_dir).with_context(|| format!("{vm}: image build"))?;
-        // The export leaves the tree's root 0700; the guest's / must be 0755.
-        assets::set_mode(&rootfs, 0o755)?;
+        // A tar, not a local export: that drops every owner, and adds the
+        // image's files without pruning a dropped layer's.
+        let rootfs = build_dir.join(format!("rootfs-{vm}.tar"));
+        docker_build(
+            &[],
+            &format!("type=tar,dest={}", rootfs.display()),
+            &ctx_dir,
+        )
+        .with_context(|| format!("{vm}: image build"))?;
         let initrd = initrd_path(compose, vm);
         let partial = build_dir.join(format!(".initrd-{vm}.gz.partial"));
         let packed = pack_initrd(&rootfs, &partial).and_then(|()| {

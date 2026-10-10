@@ -33,6 +33,7 @@ pub mod mcp;
 pub mod mcp_tools;
 pub mod netlink;
 pub mod network;
+pub mod newc;
 pub mod paths;
 pub mod project;
 pub mod ps;

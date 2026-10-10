@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 
 use crate::assets::{self, KERNEL_CONTEXT};
 use crate::compose::Compose;
-use crate::initrd::{TempDir, build_dir, docker_build};
+use crate::initrd::{TempDir, build_dir, docker_build, local_output};
 use crate::yaml::Node;
 
 /// Where the project boots its kernel from: `defaults.kernel`, else `vm/build/vmlinuz` beside pontoon.yml.
@@ -48,7 +48,7 @@ pub fn build_kernel(compose: &Compose, rebuild: bool, status: &mut impl Write) -
     let context = work.path().join("context");
     let out = work.path().join("out");
     assets::materialise(KERNEL_CONTEXT, &context)?;
-    docker_build(&[], &out, &context).context("building the kernel")?;
+    docker_build(&[], &local_output(&out), &context).context("building the kernel")?;
     let config = vmlinuz.with_file_name(format!(
         "{}.config",
         vmlinuz.file_name().unwrap_or_default().to_string_lossy()
