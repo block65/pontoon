@@ -13,6 +13,7 @@ examples/*/vm/build/
 
 # Editor / agent local config
 .claude/
+.mcp.json
 
 # Guest agent build output
 crates/pontoon-agent/target/
