@@ -1,8 +1,9 @@
 //! The host side of a project's networks: a bridge per bridged network and a
 //! TAP per VM interface on one, each carrying the project's alias.
 //!
-//! `network up` and `network down` change them and need root; [`check`] only
-//! reads sysfs, so `up` and `start` can run it before launching VMs.
+//! `network up` and `network down` change them, and the host rules
+//! [`crate::egress`] makes, and need root; [`check`] only reads sysfs, so `up`
+//! and `start` can run it before launching VMs.
 
 use std::fmt;
 use std::io::{self, Write};
@@ -12,6 +13,7 @@ use std::path::Path;
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::compose::attachments;
+use crate::egress;
 use crate::netlink::{self, Netlink, Request};
 use crate::project::Project;
 use crate::yaml::{Node, repr_str};
@@ -98,6 +100,15 @@ impl Cidr {
         u32::from(self.address) & Self::mask(prefix)
     }
 
+    /// The network itself, host bits cleared: `10.0.0.7/24` is `10.0.0.0/24`.
+    #[must_use]
+    pub fn network(self) -> Self {
+        Self {
+            address: Ipv4Addr::from(self.network_bits(self.prefix)),
+            prefix: self.prefix,
+        }
+    }
+
     /// Whether the two networks share an address.
     #[must_use]
     pub fn overlaps(self, other: Self) -> bool {
@@ -154,7 +165,16 @@ struct Bridge {
     network: String,
     name: String,
     internal: bool,
+    egress: bool,
     subnet: Option<String>,
+}
+
+impl Bridge {
+    /// Whether the host keeps IPv6 off it and its TAPs: an internal network
+    /// gives the host no address on it, and an egress network forwards IPv4 only.
+    fn no_ipv6(&self) -> bool {
+        self.internal || self.egress
+    }
 }
 
 /// A VM interface's TAP and the bridge it belongs on.
@@ -163,7 +183,7 @@ struct Tap {
     vm: String,
     name: String,
     bridge: String,
-    internal: bool,
+    no_ipv6: bool,
 }
 
 fn bridges(project: &Project) -> Vec<Bridge> {
@@ -176,10 +196,13 @@ fn bridges(project: &Project) -> Vec<Bridge> {
                 cfg.and_then(|cfg| cfg.get(key))
                     .filter(|value| value.truthy())
             };
+            let flag = |key: &str| field(key).and_then(Node::as_bool) == Some(true);
             Bridge {
                 network: network.to_owned(),
                 name: project.bridge(network),
-                internal: field("internal").and_then(Node::as_bool) == Some(true),
+                internal: flag("internal"),
+                // The one place that decides which networks get egress.
+                egress: flag("egress"),
                 subnet: field("subnet").map(Node::to_text),
             }
         })
@@ -198,7 +221,7 @@ fn taps(project: &Project) -> Vec<Tap> {
                 vm: vm.to_owned(),
                 name: crate::network::tap(&project.name, index, vm, iface),
                 bridge: bridge.name.clone(),
-                internal: bridge.internal,
+                no_ipv6: bridge.no_ipv6(),
             });
         }
     }
@@ -341,20 +364,25 @@ pub fn plan_up(
     }
     let alias = project.alias();
     let mut steps = Vec::new();
-    // An internal network gives the host no address on it, IPv4 or IPv6: the
-    // bridge and its TAPs have IPv6 switched off before they come up, so no
-    // link-local address appears for a guest to reach the host on.
-    for bridge in bridges(project) {
+    // An internal network gives the host no address on it, IPv4 or IPv6, and
+    // an egress network carries no IPv6: the bridge and its TAPs have IPv6
+    // switched off before they come up, so no link-local address appears.
+    let bridges = bridges(project);
+    for bridge in &bridges {
         if sys.join(&bridge.name).exists() {
+            // A network given egress after its bridge was made loses IPv6 now.
+            if bridge.egress {
+                steps.push(Step::DisableIpv6(bridge.name.clone()));
+            }
             continue;
         }
         let host_address = match (&bridge.subnet, bridge.internal) {
-            (Some(subnet), false) => Some(host_address(&bridge, subnet, addresses)?),
+            (Some(subnet), false) => Some(host_address(bridge, subnet, addresses)?),
             _ => None,
         };
         steps.push(Step::CreateBridge(bridge.name.clone()));
         steps.push(Step::SetAlias(bridge.name.clone(), alias.clone()));
-        if bridge.internal {
+        if bridge.no_ipv6() {
             steps.push(Step::DisableIpv6(bridge.name.clone()));
         }
         steps.push(Step::Up(bridge.name.clone()));
@@ -363,11 +391,17 @@ pub fn plan_up(
         }
     }
     for tap in taps(project) {
+        let egress = bridges
+            .iter()
+            .any(|bridge| bridge.egress && bridge.name == tap.bridge);
+        if egress && sys.join(&tap.name).exists() {
+            steps.push(Step::DisableIpv6(tap.name.clone()));
+        }
         match Iface::read(sys, &tap.name) {
             None => {
                 steps.push(Step::CreateTap(tap.name.clone(), owner));
                 steps.push(Step::SetAlias(tap.name.clone(), alias.clone()));
-                if tap.internal {
+                if tap.no_ipv6 {
                     steps.push(Step::DisableIpv6(tap.name.clone()));
                 }
                 steps.push(Step::SetMaster(tap.name.clone(), tap.bridge));
@@ -482,11 +516,12 @@ fn refused(what: &dyn fmt::Display, error: &io::Error) -> anyhow::Error {
 }
 
 /// `pontoon network up`: create the project's bridges and TAPs, TAPs owned by
-/// `owner`, and move TAPs back to their bridges. Status goes to `status`.
+/// `owner`, and move TAPs back to their bridges; with `iptables`, set up
+/// egress as [`crate::egress`] describes. Status goes to `status`.
 ///
 /// # Errors
-/// A refusal from [`plan_up`], or the kernel refusing a change.
-pub fn up(project: &Project, owner: u32, status: &mut impl Write) -> Result<()> {
+/// A refusal from [`plan_up`], or the kernel or iptables refusing a change.
+pub fn up(project: &Project, owner: u32, iptables: bool, status: &mut impl Write) -> Result<()> {
     let sys = Path::new(SYS_CLASS_NET);
     let mut netlink = Netlink::open().context("cannot open a netlink socket")?;
     let addresses = host_addresses(&mut netlink)?;
@@ -507,14 +542,114 @@ pub fn up(project: &Project, owner: u32, status: &mut impl Write) -> Result<()> 
         }
     }
     writeln!(status, "network up: bridges and TAPs ready")?;
+    if iptables {
+        egress_up(project, sys, &addresses, status)?;
+    }
     Ok(())
 }
 
-/// `pontoon network down`: remove every interface carrying the project's alias.
+/// The networks given egress, with their subnets.
+fn egress_networks(project: &Project) -> Result<Vec<egress::Network>> {
+    bridges(project)
+        .into_iter()
+        .filter(|bridge| bridge.egress)
+        .map(|bridge| {
+            let subnet = bridge.subnet.as_deref().unwrap_or_default();
+            let subnet = Cidr::parse(subnet).ok_or_else(|| {
+                anyhow!(
+                    "network {} subnet {subnet} is not an IPv4 ADDRESS/PREFIX",
+                    repr_str(&bridge.network)
+                )
+            })?;
+            Ok(egress::Network {
+                bridge: bridge.name,
+                subnet,
+            })
+        })
+        .collect()
+}
+
+/// Forwarding on and the project's egress rules in place; with no egress
+/// network, any left from an earlier `up` removed.
+fn egress_up(
+    project: &Project,
+    sys: &Path,
+    addresses: &[(String, Cidr)],
+    status: &mut impl Write,
+) -> Result<()> {
+    let networks = egress_networks(project)?;
+    let mut ipt = egress::HostIptables::new();
+    if networks.is_empty() {
+        // A project that never asked for egress must not need iptables to come up.
+        match egress::down(&mut ipt, &project.name) {
+            Ok(removed) => {
+                for chain in removed {
+                    writeln!(status, "network up: removed iptables chain {chain}")?;
+                }
+            }
+            Err(error) => writeln!(
+                status,
+                "network up: warning: cannot check for egress rules left by an earlier up: {error}"
+            )?,
+        }
+        return Ok(());
+    }
+    if egress::enable_forwarding(Path::new(egress::IP_FORWARD))
+        .map_err(|error| refused(&"turn on IPv4 forwarding", &error))?
+    {
+        writeln!(status, "network up: turned on IPv4 forwarding")?;
+    }
+    let routes = std::fs::read_to_string(egress::ROUTES)
+        .with_context(|| format!("cannot read {}", egress::ROUTES))?;
+    let uplinks = egress::uplinks(&routes, &|iface| egress::made_by_pontoon(sys, iface));
+    egress::up(
+        &mut ipt,
+        &project.name,
+        &networks,
+        &uplinks,
+        &egress::denied(
+            &addresses
+                .iter()
+                .filter(|(iface, _)| !egress::made_by_pontoon(sys, iface))
+                .cloned()
+                .collect::<Vec<_>>(),
+        ),
+    )?;
+    egress::report(&networks, &uplinks, status)?;
+    Ok(())
+}
+
+/// The project's egress rules removed. Failing to look for them fails only a
+/// project that has egress networks, so one that never had any needs no iptables.
+fn egress_down(project: &Project, status: &mut impl Write) -> Result<()> {
+    let mut ipt = egress::HostIptables::new();
+    match egress::down(&mut ipt, &project.name) {
+        Ok(removed) => {
+            for chain in removed {
+                writeln!(status, "network down: removed iptables chain {chain}")?;
+            }
+            Ok(())
+        }
+        Err(error) if egress_networks(project).is_ok_and(|nets| nets.is_empty()) => {
+            writeln!(
+                status,
+                "network down: warning: cannot check for egress rules: {error}"
+            )?;
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// `pontoon network down`: with `iptables`, remove the project's egress
+/// rules; then remove every interface carrying the project's alias.
 ///
 /// # Errors
-/// The kernel refusing a removal; the others are still attempted.
-pub fn down(project: &Project, status: &mut impl Write) -> Result<()> {
+/// iptables or the kernel refusing a removal; the other interfaces are still attempted.
+pub fn down(project: &Project, iptables: bool, status: &mut impl Write) -> Result<()> {
+    if iptables {
+        egress_down(project, status)?;
+    }
     let names = plan_down(project, &Iface::list(Path::new(SYS_CLASS_NET))?);
     if names.is_empty() {
         writeln!(status, "network down: no interfaces to remove")?;

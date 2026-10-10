@@ -1,0 +1,8 @@
+networks:
+  out:
+    egress: true
+services:
+  vm:
+    layers: [base]
+    networks:
+      out:

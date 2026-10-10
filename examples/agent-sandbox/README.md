@@ -51,6 +51,10 @@ agent's link. The policy is the images' own, from the example's layers:
 
 Both networks are `internal`: the host holds no address on either, so nothing
 in the example reaches the host or the real internet.
+To put gateway on the real internet, replace `wan` with a network that has
+`egress: true` (see the README's Internet egress), give gateway's attachment
+the host's `.254` as its `gateway`, and point dnsmasq at a public resolver
+instead of inet.
 
 The examples share the kernel built in `../single/vm/build/`.
 

@@ -171,6 +171,39 @@ fn host_addressed_bridge_keeps_ipv6_and_takes_254() {
 }
 
 #[test]
+fn egress_bridge_and_taps_lose_ipv6_and_keep_254() {
+    let name = random_project();
+    let topology = Topology::new(
+        &name,
+        &one_vm_on("out", "{subnet: 10.9.6.0/24, egress: true}"),
+    );
+    let sys = FakeSys::new();
+    let steps = plan_up(&topology.project, sys.path(), &[], 1000).unwrap();
+    let br = bridge(&name, "out");
+    for dev in [br.clone(), tap(&name, 0, "vm", 0)] {
+        assert!(
+            position(&steps, &Step::DisableIpv6(dev.clone())) < position(&steps, &Step::Up(dev)),
+            "{steps:#?}"
+        );
+    }
+    let added = Step::AddAddress(br.clone(), Cidr::parse("10.9.6.254/24").unwrap());
+    assert!(steps.contains(&added), "{steps:#?}");
+
+    // Made before the network asked for egress: IPv6 goes off all the same.
+    let ours = topology.project.alias();
+    sys.add(&br, &ours, None, true)
+        .add(&tap(&name, 0, "vm", 0), &ours, Some(&br), false);
+    let again = plan_up(&topology.project, sys.path(), &[], 1000).unwrap();
+    assert_eq!(
+        again,
+        [
+            Step::DisableIpv6(br),
+            Step::DisableIpv6(tap(&name, 0, "vm", 0))
+        ]
+    );
+}
+
+#[test]
 fn a_new_tap_is_owned_marked_and_attached_before_it_comes_up() {
     let name = random_project();
     let topology = Topology::new(&name, TWO_ON_LAN);
@@ -651,4 +684,250 @@ dump clash
     assert!(output.contains("clash: 1"), "{output}");
     assert!(output.contains("d0: 10.9.8.9/24"), "{output}");
     assert_eq!(dumps["clash"].len(), 2, "{output}");
+}
+
+/// An egress network beside an internal one, and an uplink with the default route.
+const EGRESS: &str = "\
+networks:
+  out: {subnet: 10.9.9.0/24, egress: true}
+  lan: {subnet: 10.9.10.0/24, internal: true}
+services:
+  gateway:
+    layers: [base]
+    networks: {out: {}, lan: {}}
+";
+
+/// Run [`EGRESS`] through `network up` and `down` with the switch off and on,
+/// iptables dumped after each by label; the whole output and the dumps.
+fn egress_rules_by_label(name: &str, compose: &Path) -> (String, BTreeMap<String, Vec<String>>) {
+    let script = format!(
+        r#"
+F={compose}; P={name}
+rules() {{ echo "-- $1"; iptables -S; iptables -t nat -S; echo "ip_forward $(cat /proc/sys/net/ipv4/ip_forward)"; }}
+# A stand-in for Docker: its chain, its jump and its DROP policy, which pontoon leaves alone.
+iptables -N DOCKER-USER && iptables -A DOCKER-USER -j RETURN && iptables -A FORWARD -j DOCKER-USER
+iptables -P FORWARD DROP
+ip link add up0 type dummy && ip addr add 192.0.2.1/24 dev up0 && ip link set up0 up
+ip route add default via 192.0.2.254
+echo 0 > /proc/sys/net/ipv4/ip_forward
+PONTOON_IPTABLES=false "$PONTOON" -f "$F" -p "$P" network up 2>&1 | sed 's/^/off: /'
+rules off
+"$PONTOON" -f "$F" -p "$P" network up
+rules up
+"$PONTOON" -f "$F" -p "$P" network up 2>&1 | sed 's/^/again: /'
+rules again
+PONTOON_IPTABLES=false "$PONTOON" -f "$F" -p "$P" network down >/dev/null 2>&1
+rules kept
+"$PONTOON" -f "$F" -p "$P" network down
+rules down
+"$PONTOON" -f "$F" -p "$P" network down 2>&1 | sed 's/^/down again: /'
+"#,
+        compose = compose.display(),
+    );
+    let output = in_netns(&script);
+    let section = |label: &str| -> Vec<String> {
+        output
+            .split(&format!("-- {label}\n"))
+            .nth(1)
+            .unwrap_or_default()
+            .lines()
+            .take_while(|line| !line.starts_with("-- "))
+            .filter(|line| line.starts_with('-') || line.starts_with("ip_forward"))
+            .map(str::to_owned)
+            .collect()
+    };
+    let dumps = ["off", "up", "again", "kept", "down"]
+        .into_iter()
+        .map(|label| (label.to_owned(), section(label)))
+        .collect();
+    (output, dumps)
+}
+
+#[test]
+fn egress_rules_for_real() {
+    if Command::new("iptables").arg("--version").output().is_err() {
+        println!("skipped: no iptables on this host");
+        return;
+    }
+    let name = random_project();
+    let topology = Topology::new(&name, EGRESS);
+    let (output, dumps) = egress_rules_by_label(&name, &topology.compose());
+    let section = |label: &str| dumps[label].clone();
+    let out = bridge(&name, "out");
+    let fwd = pontoon::egress::Hook::Forward.chain(&name);
+    let input = pontoon::egress::Hook::Input.chain(&name);
+    let nat = pontoon::egress::Hook::Nat.chain(&name);
+    let mentions_ours = |lines: &[String]| lines.iter().any(|line| line.contains("PONTOON-"));
+
+    let off = section("off");
+    assert!(!mentions_ours(&off), "{output}");
+    assert!(off.contains(&"ip_forward 0".to_owned()), "{output}");
+
+    let up = section("up");
+    for want in [
+        format!("-A FORWARD -j {fwd}"),
+        "-A FORWARD -j DOCKER-USER".to_owned(),
+        "-A DOCKER-USER -j RETURN".to_owned(),
+        "-P FORWARD DROP".to_owned(),
+        format!("-A INPUT -j {input}"),
+        format!("-A POSTROUTING -j {nat}"),
+        format!("-A {fwd} -s 10.9.9.0/24 -i {out} -o up0 -j ACCEPT"),
+        format!("-A {fwd} -d 192.0.2.0/24 -i {out} -j DROP"),
+        format!("-A {fwd} -d 10.0.0.0/8 -i {out} -j DROP"),
+        format!("-A {fwd} -i {out} -j DROP"),
+        format!("-A {nat} -s 10.9.9.0/24 -o up0 -j MASQUERADE"),
+        "ip_forward 1".to_owned(),
+    ] {
+        assert!(up.contains(&want), "missing {want}\n{output}");
+    }
+    let forward_jumps = |lines: &[String]| {
+        lines
+            .iter()
+            .filter(|line| **line == format!("-A FORWARD -j {fwd}"))
+            .count()
+    };
+    assert_eq!(
+        up.iter()
+            .position(|line| *line == format!("-A FORWARD -j {fwd}")),
+        up.iter().position(|line| line.starts_with("-A FORWARD")),
+        "pontoon's jump comes first\n{output}"
+    );
+    assert!(
+        !up.iter()
+            .any(|line| line.contains("pb") && line.contains(&bridge(&name, "lan"))),
+        "the internal network gets no rules\n{output}"
+    );
+    assert!(output.contains(&format!(
+        "network up: egress on {out} to public IPv4 via up0"
+    )));
+
+    let again = section("again");
+    assert_eq!(forward_jumps(&again), 1, "{output}");
+    assert_eq!(again, up, "a second up changes nothing\n{output}");
+    assert_eq!(
+        section("kept"),
+        up,
+        "the switch off leaves the rules\n{output}"
+    );
+
+    let down = section("down");
+    assert!(!mentions_ours(&down), "{output}");
+    for kept in [
+        "-A FORWARD -j DOCKER-USER",
+        "-A DOCKER-USER -j RETURN",
+        "-P FORWARD DROP",
+        "ip_forward 1",
+    ] {
+        assert!(down.contains(&kept.to_owned()), "missing {kept}\n{output}");
+    }
+    assert!(
+        !output.contains("down again: network down: removed"),
+        "{output}"
+    );
+}
+
+#[test]
+fn egress_forwards_only_public_traffic_for_real() {
+    if Command::new("iptables").arg("--version").output().is_err() {
+        println!("skipped: no iptables on this host");
+        return;
+    }
+    let name = random_project();
+    let topology = Topology::new(&name, EGRESS);
+    // A VM stand-in on the bridge, and an "internet" namespace behind the
+    // uplink holding a public address and the host's LAN gateway.
+    let script = format!(
+        r#"
+F={compose}; P={name}; BR={out}
+mount -t tmpfs tmpfs /run
+iptables -P FORWARD DROP
+ip netns add inet; ip netns add vm
+ip link add up0 type veth peer name wan0 netns inet
+ip addr add 192.0.2.1/24 dev up0; ip link set up0 up
+ip -n inet addr add 192.0.2.254/24 dev wan0; ip -n inet link set wan0 up; ip -n inet link set lo up
+ip -n inet addr add 198.51.100.1/32 dev lo
+ip route add default via 192.0.2.254
+"$PONTOON" -f "$F" -p "$P" network up 2>/dev/null
+ip link add vport type veth peer name eth0 netns vm
+ip link set vport master "$BR"; ip link set vport up
+ip -n vm addr add 10.9.9.2/24 dev eth0; ip -n vm addr add 10.77.0.5/24 dev eth0
+ip -n vm link set eth0 up; ip -n vm route add default via 10.9.9.254
+try() {{ if ip netns exec vm ping -c1 -W1 "$@" >/dev/null 2>&1; then echo reached; else echo blocked; fi; }}
+echo "public: $(try 198.51.100.1)"
+echo "host lan: $(try 192.0.2.254)"
+echo "host on the bridge: $(try 10.9.9.254)"
+echo "host on the uplink: $(try 192.0.2.1)"
+echo "spoofed source: $(try -I 10.77.0.5 198.51.100.1)"
+"$PONTOON" -f "$F" -p "$P" network down 2>/dev/null
+"#,
+        compose = topology.compose().display(),
+        out = bridge(&name, "out"),
+    );
+    let output = in_netns(&script);
+    for want in [
+        "public: reached",
+        "host lan: blocked",
+        "host on the bridge: blocked",
+        "host on the uplink: blocked",
+        "spoofed source: blocked",
+    ] {
+        assert!(output.contains(want), "missing {want}\n{output}");
+    }
+}
+
+/// Whether `program` runs here, for tests that need a tool the host may lack.
+fn have(program: &str) -> bool {
+    Command::new(program).arg("--version").output().is_ok()
+}
+
+#[test]
+fn a_capability_binary_hands_net_admin_only_to_a_trusted_iptables_with_a_clean_environment() {
+    if !(have("iptables") && have("setcap") && have("setpriv")) {
+        println!("skipped: needs iptables, setcap and setpriv");
+        return;
+    }
+    let name = random_project();
+    let topology = Topology::new(&name, EGRESS);
+    // Not /tmp: a tmpfs may not keep file capabilities.
+    let work = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    // pontoon as installed: CAP_NET_ADMIN from its file, run by a user who is
+    // not root. A planted iptables earlier in PATH, and LD_PRELOAD, must not
+    // reach anything it runs; the real iptables, wrapped to record what it
+    // was given, must get the capability and pontoon must keep none ambient.
+    let script = format!(
+        r#"
+W={work}; F={compose}; P={name}
+cp "$PONTOON" "$W/pontoon-cap" && setcap cap_net_admin=ep "$W/pontoon-cap" || exit 96
+REAL=$(readlink -f "$(command -v iptables)")
+cp "$REAL" "$W/multi"
+mkdir "$W/planted"
+printf '#!/bin/sh\ntouch %s/planted-ran\n' "$W" > "$W/planted/iptables"; chmod 755 "$W/planted/iptables"
+printf '%s\n' '#!/bin/sh' \
+  "{{ grep CapAmb /proc/\$\$/status; grep CapAmb /proc/\$PPID/status | sed s/CapAmb/ParentAmb/; echo \"env \$(tr '\\0' ' ' < /proc/\$\$/environ)\"; }} >> $W/log" \
+  "exec $W/multi iptables \"\$@\"" > "$W/wrapper"
+chmod 755 "$W/wrapper"
+mount --bind "$W/wrapper" "$REAL" || exit 95
+PATH="$W/planted:$PATH" LD_PRELOAD=/nonexistent.so setpriv --securebits +noroot,+noroot_locked \
+  --inh-caps -all --ambient-caps -all -- "$W/pontoon-cap" -f "$F" -p "$P" network up > "$W/up.out" 2>&1
+echo "up: $?"
+grep -v LD_PRELOAD "$W/up.out"
+"$W/multi" iptables -S | grep -c "^-N PONTOON-" | sed 's/^/chains: /'
+test -e "$W/planted-ran" && echo "planted ran"
+sort -u "$W/log"
+"#,
+        work = work.path().display(),
+        compose = topology.compose().display(),
+    );
+    let output = in_netns(&script);
+    for want in [
+        "up: 0",
+        "chains: 2",
+        "CapAmb:\t0000000000001000",
+        "ParentAmb:\t0000000000000000",
+        "env LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin \n",
+    ] {
+        assert!(output.contains(want), "missing {want:?}\n{output}");
+    }
+    assert!(!output.contains("planted ran"), "{output}");
+    assert!(!output.contains("LD_PRELOAD="), "{output}");
 }

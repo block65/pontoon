@@ -1,0 +1,17 @@
+networks:
+  out:
+    subnet: 10.40.0.0/24
+    egress: true
+  lan:
+    subnet: 10.40.1.0/24
+    internal: true
+services:
+  gateway:
+    layers: [base]
+    networks:
+      out:
+        ipv4_address: 10.40.0.2
+        gateway: 10.40.0.254
+        capture: true
+      lan:
+        ipv4_address: 10.40.1.1

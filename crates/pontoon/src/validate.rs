@@ -14,7 +14,7 @@ const TOP_KEYS: [&str; 6] = ["name", "defaults", "networks", "services", "build"
 const DEFAULTS_KEYS: [&str; 2] = ["kernel", "alpine"];
 const BUILD_KEYS: [&str; 1] = ["env"];
 const VSOCK_KEYS: [&str; 1] = ["cid_base"];
-const NETWORK_KEYS: [&str; 3] = ["subnet", "internal", "link"];
+const NETWORK_KEYS: [&str; 4] = ["subnet", "internal", "link", "egress"];
 const SERVICE_KEYS: [&str; 10] = [
     "layers",
     "memory",
@@ -453,16 +453,16 @@ pub fn vsock(services: &Map) -> Result<()> {
     Ok(())
 }
 
-/// A network's `internal` and `link`, when given, are booleans.
+/// A network's `internal`, `link` and `egress`, when given, are booleans.
 ///
 /// # Errors
-/// A network whose `internal` or `link` is anything else.
+/// A network whose `internal`, `link` or `egress` is anything else.
 pub fn network_flags(networks: &Map) -> Result<()> {
     for (net, net_cfg) in networks.iter() {
         let Some(net_cfg) = net_cfg.as_map() else {
             continue;
         };
-        for flag in ["internal", "link"] {
+        for flag in ["internal", "link", "egress"] {
             if let Some(value) = net_cfg.get(flag).filter(|value| value.as_bool().is_none()) {
                 bail!(
                     "networks.{}.{flag} must be true or false, got {}",
@@ -470,6 +470,42 @@ pub fn network_flags(networks: &Map) -> Result<()> {
                     value.repr()
                 );
             }
+        }
+    }
+    Ok(())
+}
+
+/// An egress network is a host-addressed bridge: it has a subnet and is neither internal nor a link.
+///
+/// # Errors
+/// An egress network that is internal, a link, or has no subnet.
+pub fn egress(networks: &Map) -> Result<()> {
+    for (net, net_cfg) in networks.iter() {
+        let Some(net_cfg) = net_cfg.as_map() else {
+            continue;
+        };
+        let flag = |key: &str| net_cfg.get(key).and_then(Node::as_bool) == Some(true);
+        if !flag("egress") {
+            continue;
+        }
+        let net = net.to_text();
+        if flag("internal") {
+            bail!(
+                "networks.{net}: egress and internal contradict each other; internal keeps the host, \
+                 and so the internet, off the network"
+            );
+        }
+        if flag("link") {
+            bail!(
+                "networks.{net}: a link network cannot have egress; it is a socket between two VMs, \
+                 with no host bridge to route through"
+            );
+        }
+        if !net_cfg.get("subnet").is_some_and(Node::truthy) {
+            bail!(
+                "networks.{net}: egress needs a subnet; its VMs reach the internet through the host's \
+                 .254 address on it, as their gateway"
+            );
         }
     }
     Ok(())

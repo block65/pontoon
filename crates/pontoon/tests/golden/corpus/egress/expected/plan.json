@@ -1,0 +1,34 @@
+{
+  "project": "egress",
+  "cid_base": 3,
+  "launch_order": [
+    [
+      "gateway"
+    ]
+  ],
+  "links": {},
+  "bridges": {
+    "out": "pbdee9-out",
+    "lan": "pbdee9-lan"
+  },
+  "vms": {
+    "gateway": {
+      "index": 0,
+      "cid": 3,
+      "interfaces": [
+        {
+          "network": "out",
+          "mac": "52:54:00:00:00:00",
+          "tap": "tdee9gatewa-0e0"
+        },
+        {
+          "network": "lan",
+          "mac": "52:54:00:00:00:01",
+          "tap": "tdee9gatewa-0e1"
+        }
+      ],
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.40.0.2/24,eth1:10.40.1.1/24 net.gw=10.40.0.254",
+      "env_sha256": null
+    }
+  }
+}

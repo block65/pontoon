@@ -91,6 +91,7 @@ Every topology runs as a project, as in docker compose. The project name namespa
 | Bridge | `pb<hash>-<network>`; networks longer than 8 characters are shortened to their first 5 characters plus the first 3 hex digits of the SHA-1 of the network name |
 | TAP | `t<hash><vm>-<position>e<index>`; `<vm>` is the service name without punctuation, cut to fit 15 characters, `<position>` its place in `services` (from 0) and `<index>` the network's place in its `networks` |
 | MAC | `52:54:00:<position high byte>:<position low byte>:<index>`, in hex; not project-scoped, since each project has its own bridges |
+| iptables chains | `PONTOON-FWD-<hash8>`, `PONTOON-IN-<hash8>` and `PONTOON-NAT-<hash8>`, for [egress](#internet-egress); `<hash8>` is the first 8 hex digits of the SHA-1 of the project name |
 
 `<hash>` is the first 4 hex digits of the SHA-1 of the project name. Every bridge and TAP carries the interface alias `pontoon <project> <absolute path of pontoon.yml>`; `network up`, `up` and `start` refuse to use an interface whose alias names another project, and `network down` removes every interface carrying this project's alias and leaves the rest alone. `network up` also refuses a subnet that another host interface already routes with an equal or narrower prefix. `pontoon ps` lists other projects with running VMs.
 
@@ -191,7 +192,7 @@ The environment is not built into the initrd. Pontoon writes it at each launch t
 
 ### Networks
 
-Each network becomes a Linux bridge on the host. VMs attach via TAP interfaces. Set `internal: true` to prevent host-side routing.
+Each network becomes a Linux bridge on the host. VMs attach via TAP interfaces. Set `internal: true` to prevent host-side routing. Set `egress: true` to give the network's VMs the internet (see [Internet egress](#internet-egress)).
 
 A VM's interfaces are `eth0`, `eth1`, ... in the order of its `networks`. The stdlib init gives each its `ipv4_address`, installs a default route via the attachment's `gateway`, and adds static routes from a `net.route` kernel arg (`DEST=GW,DEST=GW`):
 
@@ -217,6 +218,29 @@ networks:
 ```
 
 The socket is one end of a Unix socketpair pontoon makes as it launches the two VMs, handed to each QEMU by descriptor. It has no path, so no other process can connect to it, and nothing listens on TCP. Because a running QEMU cannot be handed a new end, both VMs of a link launch together: `pontoon up`, `start` or `restart` of one end alone is refused, with the command that starts both. They may still sit in different `depends_on` tiers of the same launch. [`examples/two-sites`](examples/two-sites/) joins two routers with one.
+
+#### Internet egress
+
+A network with `egress: true` reaches public IPv4 addresses through the host, NATed, as a Docker network does. It needs a `subnet`, and its VMs route through the host's `.254` address on it:
+
+```yaml
+networks:
+  uplink:
+    subnet: 10.30.0.0/24
+    egress: true
+services:
+  gateway:
+    networks:
+      uplink:
+        ipv4_address: 10.30.0.2
+        gateway: 10.30.0.254
+```
+
+`network up` turns on `net.ipv4.ip_forward` and puts the rules in three chains of the project's own (see [Projects](#projects)), each jumped to from the top of filter `FORWARD`, filter `INPUT` or nat `POSTROUTING`. Traffic from the network's bridge with a source in its subnet is accepted out of the interfaces the host's default routes use, and masqueraded there. Everything else is dropped: private, CGNAT, loopback, link-local, multicast and reserved destinations, the networks of the host's own addresses, other bridges, connections to the host itself (including `.254`), and any connection into the network that is not a reply. The bridge and its TAPs have IPv6 off. The rules leave Docker's chains, `DOCKER-USER` included, untouched; a jump at the top of `FORWARD` runs before Docker's `DROP` policy. `network up` rebuilds the chains from the topology each time, and reads the default routes then: run it again after the host's uplink changes. `network down` removes the chains and their jumps and leaves `ip_forward` on. `egress` with `internal` or `link` is refused.
+
+Pontoon does not configure DNS in the guest: an image on an egress network names a public resolver in its own `/etc/resolv.conf`, since the host's resolver is not reachable.
+
+`PONTOON_IPTABLES=false` keeps `network up` and `network down` from touching iptables and `ip_forward` at all, as Docker's `"iptables": false` does; bridges and TAPs are made as before, and egress networks get no egress. It is a property of the host rather than the topology, so it is an environment variable; `sudo` drops it unless given on its command line: `sudo PONTOON_IPTABLES=false pontoon network up`. Egress needs the `iptables` command (the nf_tables one where pontoon has only `CAP_NET_ADMIN` rather than root). Pontoon runs the first one in `/usr/sbin`, `/usr/bin`, `/sbin` or `/bin` that no group or other user can write, never one found through `PATH`, with an environment of only `PATH` and `LC_ALL=C`, and passes `CAP_NET_ADMIN` to that process alone.
 
 ### Packet capture
 
@@ -331,8 +355,8 @@ Everything the console prints is also in the VM's `console.log`, which `pontoon 
 
 | Command | Description |
 |---|---|
-| `sudo pontoon network up` | Create host bridges and TAPs. |
-| `sudo pontoon network down` | Remove host bridges and TAPs. |
+| `sudo pontoon network up` | Create host bridges and TAPs, and egress rules. |
+| `sudo pontoon network down` | Remove host bridges and TAPs, and egress rules. |
 
 ### MCP Server
 

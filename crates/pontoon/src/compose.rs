@@ -122,6 +122,7 @@ impl Compose {
             &compose.vsock,
         )?;
         validate::network_flags(&compose.networks)?;
+        validate::egress(&compose.networks)?;
         validate::names(&compose.networks, &compose.services)?;
         validate::layers(&compose.services)?;
         validate::declared_networks(&compose.networks, &compose.services)?;

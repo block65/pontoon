@@ -12,6 +12,7 @@ use anyhow::{Context, Result, bail};
 use crate::commands::{self, UsageError};
 use crate::compose::Compose;
 use crate::config::config_json;
+use crate::egress;
 use crate::environ::Environ;
 use crate::hostnet;
 use crate::paths::owner_uid;
@@ -45,7 +46,8 @@ commands:
   kill [-s SIGNAL] [VM...]     send a signal to VMs (default: KILL)
   rm [-s] [VM...]              remove stopped VMs' runtime directories (-s: stop them first)
   down [VM...] [--purge]       stop VMs and remove their runtime files (--purge: logs too)
-  network up|down              create or remove the project's host bridges and TAPs (as root)
+  network up|down              create or remove the project's host bridges, TAPs and egress
+                               rules (as root; PONTOON_IPTABLES=false leaves iptables alone)
   mcp                          serve the project's VMs to an MCP client on stdin and stdout
   version                      show pontoon's version
 ";
@@ -203,12 +205,13 @@ fn network(args: &Args, env: &Environ, warnings: &mut Vec<String>) -> Result<()>
         let extra = words[1..].join(" ");
         return Err(UsageError(format!("unrecognized arguments: {extra}")).into());
     }
+    let iptables = egress::enabled(env.get(egress::ENV_IPTABLES))?;
     let project = load_project(args, env, warnings)?;
     let mut stderr = std::io::stderr().lock();
     if up {
-        hostnet::up(&project, owner_uid(env), &mut stderr)
+        hostnet::up(&project, owner_uid(env), iptables, &mut stderr)
     } else {
-        hostnet::down(&project, &mut stderr)
+        hostnet::down(&project, iptables, &mut stderr)
     }
 }
 

@@ -1,4 +1,4 @@
-//! Host interface names and guest MACs.
+//! Host interface and iptables chain names, and guest MACs.
 //!
 //! Bridges and TAPs are scoped by project name, through a short hash of it, so
 //! two projects never share one. MACs are not: each project has its own
@@ -71,6 +71,15 @@ pub fn bridge(project: &str, network: &str) -> String {
         format!("{head}{}", short_hash(network, 3))
     };
     format!("pb{}-{net}", short_hash(project, 4))
+}
+
+/// One of a project's iptables chains: "PONTOON-" + `kind` + "-" + project hash (8).
+///
+/// The hash is longer than an interface name's: two projects sharing a chain
+/// would rebuild and remove each other's rules, and no alias tells them apart.
+#[must_use]
+pub fn chain(project: &str, kind: &str) -> String {
+    format!("PONTOON-{kind}-{}", short_hash(project, 8))
 }
 
 /// The alias written on every bridge and TAP of a project, naming its owner:

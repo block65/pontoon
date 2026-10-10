@@ -1,0 +1,10 @@
+networks:
+  out:
+    subnet: 10.40.0.0/24
+    internal: true
+    egress: true
+services:
+  vm:
+    layers: [base]
+    networks:
+      out:

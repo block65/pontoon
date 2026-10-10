@@ -15,6 +15,7 @@ pub mod cp;
 pub mod depends;
 pub mod doctor;
 pub mod dotenv;
+pub mod egress;
 pub mod environ;
 pub mod environment;
 pub mod exec;
