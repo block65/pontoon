@@ -40,8 +40,9 @@ pub struct Caller {
     pub uid: u32,
 }
 
-/// `pontoon up`: launch the named VMs (default: all) and what they depend on;
-/// recreate those whose initrd was rebuilt; report the rest.
+/// `pontoon up`: launch the named VMs (default: all) and what they depend on
+/// that are not running. A running VM is left running; a rebuilt initrd or
+/// changed environment is reported with the `pontoon restart` that applies it.
 ///
 /// # Errors
 /// An unknown VM, a missing kernel, initrd or host interface, a link network
@@ -55,14 +56,7 @@ pub fn up(
 ) -> Result<()> {
     let targets = with_dependencies(project, &project.resolve_vm_names(vms)?);
     preflight(project, &targets)?;
-    let mut running = project.running_vms(&targets)?;
-    let mut stale = Vec::new();
-    for (vm, pid) in &running {
-        if booted::initrd_changed(project, vm)? {
-            stale.push((vm.clone(), *pid));
-        }
-    }
-    running.retain(|entry| !stale.contains(entry));
+    let running = project.running_vms(&targets)?;
     let to_start: Vec<String> = targets
         .iter()
         .filter(|vm| !running.iter().any(|(name, _)| name == *vm))
@@ -70,27 +64,28 @@ pub fn up(
         .collect();
     check_links(project, &to_start, "up")?;
 
-    if !stale.is_empty() {
-        let names: Vec<&str> = stale.iter().map(|(vm, _)| vm.as_str()).collect();
-        writeln!(
-            status,
-            "up: recreating {} VMs (initrd changed): {}",
-            stale.len(),
-            names.join(", ")
-        )?;
-        stop_running(&stale, "up", status)?;
-    }
-    // Unlike a rebuilt initrd, a changed environment does not recreate a
-    // running VM: it may hold state nobody asked to lose.
+    // A running VM is never stopped here, whatever changed: it may hold state
+    // nobody asked to lose.
+    let mut rebuilt = Vec::new();
     let mut changed = Vec::new();
     let mut unbooted = Vec::new();
     for (vm, _) in &running {
+        if booted::initrd_changed(project, vm)? {
+            rebuilt.push(vm.as_str());
+        }
         if booted::env_changed(project, vm)? {
             changed.push(vm.as_str());
         }
         if !log_contains(&project.vm_log(vm)?, BOOT_TOKEN) {
             unbooted.push(vm.as_str());
         }
+    }
+    if !rebuilt.is_empty() {
+        let names = rebuilt.join(" ");
+        writeln!(
+            status,
+            "up: initrd rebuilt since launch for {names}; `pontoon restart {names}` applies it"
+        )?;
     }
     if !changed.is_empty() {
         let names = changed.join(" ");

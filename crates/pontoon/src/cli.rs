@@ -33,7 +33,7 @@ commands:
   doctor                       check prerequisites, build state and memory sizing
   build [VM...]                build VMs' initrds from their layers
   build-kernel [--no-cache]    build the guest kernel (kept while it exists; --no-cache rebuilds)
-  up [VM...]                   launch VMs and what they depend on; recreate any whose initrd was rebuilt
+  up [VM...]                   launch VMs and what they depend on; report running ones that are out of date
   start [VM...]                launch VMs that are not running
   restart [VM...]              stop VMs and launch them again
   ps [VM...]                   show VM status

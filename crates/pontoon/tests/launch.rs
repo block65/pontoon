@@ -457,7 +457,7 @@ fn up_again_is_up_to_date_and_reports_a_changed_environment() {
     );
 }
 
-fn up_recreates_a_vm_whose_initrd_was_rebuilt_and_keeps_its_last_logs() {
+fn up_leaves_a_vm_whose_initrd_was_rebuilt_running_and_reports_it() {
     let range = Range::new(TOPOLOGY);
     range.ok(&["up"], &[]);
     let pid = range.pid("c");
@@ -465,19 +465,36 @@ fn up_recreates_a_vm_whose_initrd_was_rebuilt_and_keeps_its_last_logs() {
     fs::write(range.dir.path().join("vm/build/initrd-c.gz"), b"rebuilt").unwrap();
     let out = range.ok(&["up"], &[]);
     assert!(
-        out.contains("up: recreating 1 VMs (initrd changed): c\n"),
+        out.contains("up: initrd rebuilt since launch for c; `pontoon restart c` applies it\n"),
         "{out}"
     );
-    assert!(
-        out.contains("up: 2 already running, starting 1 new...\n"),
-        "{out}"
-    );
+    assert!(out.ends_with("up: all VMs up to date\n"), "{out}");
+    assert_eq!(range.pid("c"), pid, "a rebuilt initrd stopped c");
+    range.ok(&["restart", "c"], &[]);
     assert_ne!(range.pid("c"), pid);
     let state = range.state_dir("c");
     assert!(state.join("console.log.1").exists() && state.join("qemu.log.1").exists());
     assert_eq!(
         fs::metadata(state.join("qemu.log")).unwrap().mode() & 0o777,
         0o600
+    );
+    assert!(!range.ok(&["up"], &[]).contains("initrd rebuilt"));
+}
+
+fn up_leaves_a_vm_without_a_booted_record_running() {
+    let range = Range::new(TOPOLOGY);
+    range.ok(&["up"], &[]);
+    let pid = range.pid("c");
+    fs::remove_file(range.run_dir().join("c/booted")).unwrap();
+    let out = range.ok(&["up"], &[]);
+    assert!(
+        out.contains("up: initrd rebuilt since launch for c;"),
+        "{out}"
+    );
+    assert_eq!(
+        range.pid("c"),
+        pid,
+        "a VM without a booted record was stopped"
     );
 }
 
@@ -648,8 +665,12 @@ const TESTS: &[(&str, fn())] = &[
         up_again_is_up_to_date_and_reports_a_changed_environment,
     ),
     (
-        "up_recreates_a_vm_whose_initrd_was_rebuilt_and_keeps_its_last_logs",
-        up_recreates_a_vm_whose_initrd_was_rebuilt_and_keeps_its_last_logs,
+        "up_leaves_a_vm_whose_initrd_was_rebuilt_running_and_reports_it",
+        up_leaves_a_vm_whose_initrd_was_rebuilt_running_and_reports_it,
+    ),
+    (
+        "up_leaves_a_vm_without_a_booted_record_running",
+        up_leaves_a_vm_without_a_booted_record_running,
     ),
     (
         "up_of_one_vm_brings_its_dependencies",

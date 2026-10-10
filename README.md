@@ -137,7 +137,7 @@ $XDG_STATE_HOME/pontoon/             ~/.local/state/pontoon unless set
 - **Running:** QEMU holds a POSIX lock on its pidfile for as long as it runs, and the kernel drops it when QEMU dies, however it dies. A VM is running when that lock is held by a process whose `/proc/<pid>/cmdline` carries `-name guest=pontoon.<project>.<vm>`. A pid alone is never trusted.
 - **Exited:** the VM's directory exists and nothing holds the lock, after `stop`, `kill` or a crash. `pontoon ps` shows the last lines QEMU or the guest console wrote.
 - **Not created:** no directory for the VM.
-- **Rebuilt:** `up` compares each running VM's `booted` record with its initrd and recreates only VMs whose initrd changed; it reports, but does not apply, a changed environment.
+- **Rebuilt:** `up` compares each running VM's `booted` record with its initrd and environment, and reports, but does not apply, a change: it never stops a running VM, and names the `pontoon restart` that applies it. A VM launched without a `booted` record counts as rebuilt.
 - **Ownership:** the `compose` link names the `pontoon.yml` that owns the project; another file with the same project name is refused while the project has running VMs.
 
 `pontoon down` stops the project's VMs and removes its runtime directory. Logs and captures stay for a post-mortem; `pontoon down --purge` removes them too.
@@ -292,7 +292,7 @@ Commands follow `docker compose` conventions where applicable. Global options: `
 
 | Command | Description |
 |---|---|
-| `pontoon up [vm ...]` | Start all or specific VMs, with the VMs they `depends_on`. Detects and recreates VMs with changed initrds. |
+| `pontoon up [vm ...]` | Start all or specific VMs, with the VMs they `depends_on`. Reports, but never stops, running VMs whose initrd or environment changed. |
 | `pontoon down [--purge] [vm ...]` | Stop all or specific VMs and remove their runtime files. `--purge` also removes their logs and captures. Naming VMs leaves the rest of the project's runtime files in place. |
 | `pontoon restart [vm ...]` | Restart all or specific VMs, in `depends_on` order like `up`. |
 | `pontoon stop [vm ...]` | Stop VMs, keeping their runtime directories; `ps` shows them exited. |
@@ -432,7 +432,7 @@ The change lasts for the life of that shell. To apply it at every login, add a `
 
 | Docker Compose | Pontoon | Notes |
 |---|---|---|
-| `docker compose up` | `pontoon up` | Auto-recreates VMs with changed initrds |
+| `docker compose up` | `pontoon up` | Reports VMs with changed initrds; `pontoon restart` recreates them |
 | `docker compose down` | `pontoon down` | Keeps logs and captures; `--purge` removes them |
 | `docker compose restart` | `pontoon restart` | All or specific VMs |
 | `docker compose stop` | `pontoon stop` | |

@@ -1,8 +1,8 @@
 //! What a VM's current QEMU booted, and the environment it booted with.
 //!
 //! Each launch records its initrd's mtime and its environment's digest in the
-//! VM's runtime directory, so `up` can tell a rebuilt initrd (which it
-//! recreates the VM for) from a changed environment (which it only reports).
+//! VM's runtime directory, so `up` can report a running VM whose initrd was
+//! rebuilt or whose environment changed since it booted.
 
 use std::fs::OpenOptions;
 use std::io::Write as _;
