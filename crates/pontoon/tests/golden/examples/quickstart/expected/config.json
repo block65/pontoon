@@ -1,7 +1,7 @@
 {
   "name": "quickstart",
   "defaults": {
-    "kernel": "{base}/vm/build/vmlinuz",
+    "kernel": "{repo}/examples/single/vm/build/vmlinuz",
     "alpine": "3.21"
   },
   "networks": {
@@ -14,7 +14,7 @@
   },
   "services": {
     "router": {
-      "memory": "128m",
+      "memory": "64m",
       "cpus": 1,
       "layers": [
         "base",
@@ -36,7 +36,7 @@
       }
     },
     "web": {
-      "memory": "256m",
+      "memory": "64m",
       "cpus": 1,
       "layers": [
         "base",

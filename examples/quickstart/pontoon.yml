@@ -1,7 +1,7 @@
 version: "1"
 
 defaults:
-  kernel: ./vm/build/vmlinuz
+  kernel: ../single/vm/build/vmlinuz  # one kernel shared by the examples
   alpine: "3.21"
 
 networks:
@@ -12,7 +12,7 @@ networks:
 
 services:
   router:
-    memory: 128m
+    memory: 64m
     cpus: 1
     layers:
       - base
@@ -28,7 +28,7 @@ services:
       svc.pre: router
 
   web:
-    memory: 256m
+    memory: 64m
     cpus: 1
     layers:
       - base
