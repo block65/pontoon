@@ -309,7 +309,7 @@ fn cli_rejects_invalid_project_name() {
     compose_in(&dir.path().join("d"), &["vm"], "");
     let out = pontoon(&["-p", "Bad Name", "config"], &dir.path().join("d"), &[]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(out.stdout.is_empty());
+    assert_eq!(out.stdout, b"");
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
         stderr.starts_with("error: invalid project name 'Bad Name' from -p/--project-name"),

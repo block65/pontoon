@@ -294,7 +294,7 @@ mod tests {
 
     #[test]
     fn console_drops_dcs_sos_pm_and_apc() {
-        for opener in [b'P', b'X', b'^', b'_'] {
+        for opener in *b"PX^_" {
             let mut data = b"a\x1b".to_vec();
             data.push(opener);
             data.extend_from_slice(b"+q544e\x1b\\b");

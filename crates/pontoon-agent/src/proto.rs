@@ -197,7 +197,7 @@ mod tests {
         let mut partial = buf[..7].to_vec();
         assert_eq!(take_frame(&mut partial), None);
         assert_eq!(take_frame(&mut buf), Some(Ok((HELLO, b"nonce".to_vec()))));
-        assert!(buf.is_empty());
+        assert_eq!(buf, b"");
 
         let mut oversized = vec![EXEC];
         oversized.extend_from_slice(&(u32::try_from(MAX_REQUEST + 1).unwrap()).to_be_bytes());

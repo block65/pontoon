@@ -25,7 +25,7 @@ fn lines_split_on_lf_cr_and_crlf_keeping_their_endings() {
         split_lines(b"a\nb\r\nc\rd"),
         [&b"a\n"[..], b"b\r\n", b"c\r", b"d"]
     );
-    assert!(split_lines(b"").is_empty());
+    assert_eq!(split_lines(b""), [] as [&[u8]; 0]);
 }
 
 #[test]

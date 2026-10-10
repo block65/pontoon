@@ -505,8 +505,8 @@ mod tests {
         assert_eq!(parsed.iter().map(|r| r.seq).collect::<Vec<_>>(), [1, 2]);
         let mut short = Request::delete_link("a").encode(1, 0);
         short.truncate(20);
-        assert!(replies(&short).is_empty());
-        assert!(attrs(&[8, 0, 1, 0, 1]).is_empty());
+        assert_eq!(replies(&short), []);
+        assert_eq!(attrs(&[8, 0, 1, 0, 1]), []);
     }
 
     #[test]

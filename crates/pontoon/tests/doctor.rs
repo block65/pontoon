@@ -179,10 +179,9 @@ fn runtime_memory_counts_only_started_layers() {
     );
     let svc = service("layers: [db, tools, plain]\nkernel_args: {svc.pre: tools, svc.start: db}\n");
     assert_eq!(started_layers(&svc), ["db", "tools"]);
-    assert!(
-        runtime_memory_mb(dir.path(), &service("layers: [db]\n"))
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        runtime_memory_mb(dir.path(), &service("layers: [db]\n")).unwrap(),
+        []
     );
 }
 

@@ -163,7 +163,7 @@ fn cp_to_a_vm_refuses_a_source_that_is_not_a_regular_file() {
         format!("{error:#}").contains("not a regular file"),
         "{error:#}"
     );
-    assert!(vm.sent().is_empty());
+    assert_eq!(vm.sent(), Vec::<String>::new());
     assert!(vm.share_is_empty());
 }
 

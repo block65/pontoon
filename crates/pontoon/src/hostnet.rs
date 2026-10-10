@@ -561,7 +561,10 @@ mod tests {
 
     #[test]
     fn own_interface_is_not_a_conflict() {
-        assert!(conflicts("10.10.0.0/24", &[("pbabcd-lan", "10.10.0.254/24")]).is_empty());
+        assert_eq!(
+            conflicts("10.10.0.0/24", &[("pbabcd-lan", "10.10.0.254/24")]),
+            []
+        );
     }
 
     #[test]
@@ -575,13 +578,13 @@ mod tests {
     #[test]
     fn broader_overlap_is_not_a_conflict() {
         // A VPN's /8 loses to the bridge's more specific route.
-        assert!(conflicts("10.10.0.0/24", &[("wg0", "10.1.2.3/8")]).is_empty());
+        assert_eq!(conflicts("10.10.0.0/24", &[("wg0", "10.1.2.3/8")]), []);
     }
 
     #[test]
     fn disjoint_subnet_is_not_a_conflict() {
-        assert!(conflicts("10.10.0.0/24", &[("eth0", "10.10.1.5/24")]).is_empty());
-        assert!(conflicts("0.0.0.0/0", &[("eth0", "10.10.1.5/24")]).len() == 1);
+        assert_eq!(conflicts("10.10.0.0/24", &[("eth0", "10.10.1.5/24")]), []);
+        assert_eq!(conflicts("0.0.0.0/0", &[("eth0", "10.10.1.5/24")]).len(), 1);
     }
 
     #[test]

@@ -247,7 +247,7 @@ mod tests {
         assert_eq!(args.compose, Some(PathBuf::from("x.yml")));
         assert_eq!(args.project_name.as_deref(), Some("demo"));
         assert_eq!(args.command.as_deref(), Some("config"));
-        assert!(args.rest.is_empty());
+        assert_eq!(args.rest, Vec::<OsString>::new());
         assert_eq!(
             parse(&["--compose", "y.yml", "-pdemo", "version"]).compose,
             Some(PathBuf::from("y.yml"))

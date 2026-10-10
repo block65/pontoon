@@ -257,7 +257,7 @@ fn named_qemus_finds_this_projects_qemus_by_name() {
     let found = named_qemus("st-named", getuid());
     assert!(found.contains(&(ours.pid(), "vm".to_owned())), "{found:?}");
     assert!(!found.iter().any(|(pid, _)| *pid == other.pid()));
-    assert!(named_qemus("st-named", getuid() + 1).is_empty());
+    assert_eq!(named_qemus("st-named", getuid() + 1), []);
 }
 
 #[test]
