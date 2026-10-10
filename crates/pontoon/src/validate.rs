@@ -8,6 +8,119 @@ use crate::yaml::{Kind, Map, Node, Scalar, repr_str};
 
 const BOOT_FROM_LAYERS: &str = "each VM boots the initrd `pontoon build` makes from its layers";
 
+/// The keys pontoon reads at each level of a pontoon.yml; any other is refused.
+const TOP_KEYS: [&str; 6] = ["name", "defaults", "networks", "services", "build", "vsock"];
+const DEFAULTS_KEYS: [&str; 2] = ["kernel", "alpine"];
+const BUILD_KEYS: [&str; 1] = ["env"];
+const VSOCK_KEYS: [&str; 1] = ["cid_base"];
+const NETWORK_KEYS: [&str; 3] = ["subnet", "internal", "link"];
+const SERVICE_KEYS: [&str; 10] = [
+    "layers",
+    "memory",
+    "cpus",
+    "vsock",
+    "kernel_args",
+    "networks",
+    "environment",
+    "env_file",
+    "healthcheck",
+    "depends_on",
+];
+const ATTACHMENT_KEYS: [&str; 3] = ["ipv4_address", "gateway", "capture"];
+const HEALTHCHECK_KEYS: [&str; 5] = ["test", "interval", "timeout", "retries", "start_period"];
+const DEPENDENCY_KEYS: [&str; 1] = ["condition"];
+
+/// Refuse a top-level key pontoon does not read. `x-` keys are compose's
+/// extension fields, kept as somewhere to hold YAML anchors.
+///
+/// # Errors
+/// `version`, or any other key not in the top-level set.
+pub fn top_level_keys(root: &Map) -> Result<()> {
+    if root.contains("version") {
+        bail!("version is not supported: a pontoon.yml has no format version, so remove it");
+    }
+    if let Some(unknown) = root.keys().find(|key| {
+        key.as_str()
+            .is_none_or(|key| !TOP_KEYS.contains(&key) && !key.starts_with("x-"))
+    }) {
+        bail!(
+            "unknown key {}; the top level takes {} and x- extension fields",
+            unknown.repr(),
+            TOP_KEYS.join(", ")
+        );
+    }
+    Ok(())
+}
+
+fn known_keys(map: &Map, known: &[&str], place: &str, what: &str) -> Result<()> {
+    if let Some(unknown) = map
+        .keys()
+        .find(|key| key.as_str().is_none_or(|key| !known.contains(&key)))
+    {
+        bail!(
+            "{place}: unknown key {}; {what} takes {}",
+            unknown.repr(),
+            known.join(", ")
+        );
+    }
+    Ok(())
+}
+
+/// Refuse a key pontoon does not read in any section, rather than ignore it.
+/// Mappings whose keys are the user's own (`environment`, `kernel_args`,
+/// `build.env`) are not checked; sections of the wrong shape are left to the
+/// checks on their shape.
+///
+/// # Errors
+/// The first unknown key, with where it is.
+pub fn section_keys(
+    defaults: &Map,
+    networks: &Map,
+    services: &Map,
+    build: &Node,
+    vsock: &Node,
+) -> Result<()> {
+    known_keys(defaults, &DEFAULTS_KEYS, "defaults", "defaults")?;
+    if let Some(build) = build.as_map() {
+        known_keys(build, &BUILD_KEYS, "build", "build")?;
+    }
+    if let Some(vsock) = vsock.as_map() {
+        known_keys(vsock, &VSOCK_KEYS, "vsock", "vsock")?;
+    }
+    for (net, net_cfg) in networks.iter() {
+        if let Some(net_cfg) = net_cfg.as_map() {
+            let place = format!("networks.{}", net.to_text());
+            known_keys(net_cfg, &NETWORK_KEYS, &place, "a network")?;
+        }
+    }
+    for (vm, svc) in services_of(services) {
+        known_keys(svc, &SERVICE_KEYS, vm, "a service")?;
+        for (net, attachment) in attachments(svc) {
+            if let Some(attachment) = attachment.as_map() {
+                let place = format!("{vm}: networks.{net}");
+                known_keys(attachment, &ATTACHMENT_KEYS, &place, "a network attachment")?;
+            }
+        }
+        if let Some(hc) = svc.get("healthcheck").and_then(Node::as_map) {
+            known_keys(
+                hc,
+                &HEALTHCHECK_KEYS,
+                &format!("{vm}: healthcheck"),
+                "a healthcheck",
+            )?;
+        }
+        if let Some(deps) = svc.get("depends_on").and_then(Node::as_map) {
+            for (dep, dep_cfg) in deps.iter() {
+                if let Some(dep_cfg) = dep_cfg.as_map() {
+                    let place = format!("{vm}: depends_on.{}", dep.to_text());
+                    known_keys(dep_cfg, &DEPENDENCY_KEYS, &place, "a dependency")?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Refuse keys pontoon no longer reads, rather than ignore them.
 ///
 /// # Errors
@@ -334,6 +447,28 @@ pub fn vsock(services: &Map) -> Result<()> {
     for (vm, svc) in services_of(services) {
         if let Some(vsock) = svc.get("vsock").filter(|vsock| vsock.as_bool().is_none()) {
             bail!("{vm}: vsock must be true or false, got {}", vsock.repr());
+        }
+    }
+    Ok(())
+}
+
+/// A network's `internal` and `link`, when given, are booleans.
+///
+/// # Errors
+/// A network whose `internal` or `link` is anything else.
+pub fn network_flags(networks: &Map) -> Result<()> {
+    for (net, net_cfg) in networks.iter() {
+        let Some(net_cfg) = net_cfg.as_map() else {
+            continue;
+        };
+        for flag in ["internal", "link"] {
+            if let Some(value) = net_cfg.get(flag).filter(|value| value.as_bool().is_none()) {
+                bail!(
+                    "networks.{}.{flag} must be true or false, got {}",
+                    net.to_text(),
+                    value.repr()
+                );
+            }
         }
     }
     Ok(())

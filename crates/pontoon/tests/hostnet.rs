@@ -143,18 +143,26 @@ fn internal_bridge_and_taps_lose_ipv6_before_coming_up() {
 
 #[test]
 fn host_addressed_bridge_keeps_ipv6_and_takes_254() {
-    let name = random_project();
-    let topology = Topology::new(&name, &one_vm_on("wan", "{subnet: 10.9.4.0/24}"));
-    let steps = plan_up(&topology.project, FakeSys::new().path(), &[], 1000).unwrap();
-    let br = bridge(&name, "wan");
-    assert!(
-        !steps
-            .iter()
-            .any(|step| matches!(step, Step::DisableIpv6(_))),
-        "{steps:#?}"
-    );
-    let added = Step::AddAddress(br.clone(), Cidr::parse("10.9.4.254/24").unwrap());
-    assert!(position(&steps, &Step::Up(br)) < position(&steps, &added));
+    for cfg in [
+        "{subnet: 10.9.4.0/24}",
+        "{subnet: 10.9.4.0/24, internal: false}",
+    ] {
+        let name = random_project();
+        let topology = Topology::new(&name, &one_vm_on("wan", cfg));
+        let steps = plan_up(&topology.project, FakeSys::new().path(), &[], 1000).unwrap();
+        let br = bridge(&name, "wan");
+        assert!(
+            !steps
+                .iter()
+                .any(|step| matches!(step, Step::DisableIpv6(_))),
+            "{cfg}: {steps:#?}"
+        );
+        let added = Step::AddAddress(br.clone(), Cidr::parse("10.9.4.254/24").unwrap());
+        assert!(
+            position(&steps, &Step::Up(br)) < position(&steps, &added),
+            "{cfg}"
+        );
+    }
 }
 
 #[test]

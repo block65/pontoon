@@ -1,0 +1,9 @@
+services:
+  db:
+    layers: [base]
+  web:
+    layers: [base]
+    depends_on:
+      db:
+        condition: service_started
+        restart: true

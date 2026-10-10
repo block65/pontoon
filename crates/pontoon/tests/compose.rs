@@ -227,6 +227,90 @@ fn removed_keys_are_rejected() {
 }
 
 #[test]
+fn unknown_keys_are_rejected_where_they_are() {
+    let svc = "vm:\n    layers: [base]\n";
+    for (yml, want) in [
+        (
+            format!("version: \"1\"\nservices:\n  {svc}"),
+            "version is not supported",
+        ),
+        (
+            format!("volumes: {{}}\nservices:\n  {svc}"),
+            "unknown key 'volumes'; the top level takes",
+        ),
+        (
+            format!("defaults: {{kernal: ./k}}\nservices:\n  {svc}"),
+            "defaults: unknown key 'kernal'",
+        ),
+        (
+            format!("build: {{envs: {{}}}}\nservices:\n  {svc}"),
+            "build: unknown key 'envs'",
+        ),
+        (
+            format!("vsock: {{cid: 9}}\nservices:\n  {svc}"),
+            "vsock: unknown key 'cid'",
+        ),
+        (
+            "networks:\n  lan: {driver: bridge}\nservices:\n  vm: {layers: [base], networks: {lan: }}\n"
+                .to_owned(),
+            "networks.lan: unknown key 'driver'",
+        ),
+        (
+            format!("services:\n  {svc}    mcp: {{hide_tools: []}}\n"),
+            "vm: unknown key 'mcp'; a service takes",
+        ),
+        (
+            "networks:\n  lan: {}\nservices:\n  vm: {layers: [base], networks: {lan: {mac: x}}}\n"
+                .to_owned(),
+            "vm: networks.lan: unknown key 'mac'",
+        ),
+        (
+            format!("services:\n  {svc}    healthcheck: {{test: [CMD, 'true'], disable: true}}\n"),
+            "vm: healthcheck: unknown key 'disable'",
+        ),
+        (
+            format!("services:\n  db: {{layers: [base]}}\n  {svc}    depends_on: {{db: {{required: true}}}}\n"),
+            "vm: depends_on.db: unknown key 'required'",
+        ),
+    ] {
+        let got = error(&yml);
+        assert!(got.starts_with(want), "{yml}\n{got}");
+    }
+}
+
+#[test]
+fn removed_and_refused_keys_keep_their_own_messages() {
+    assert!(
+        error("services: {vm: {layers: [base], networks: {lan: {masquerade: true}}}}\nnetworks: {lan: }\n")
+            .starts_with("vm: networks.lan.masquerade is not supported")
+    );
+}
+
+#[test]
+fn extension_fields_and_user_keyed_mappings_are_accepted() {
+    load(
+        "x-vm: &vm {layers: [base]}\nbuild: {env: {ANY_NAME: 1}}\nservices:\n  vm:\n    <<: *vm\n    \
+         environment: {ANY_NAME: 1}\n    kernel_args: {any.arg: 1}\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn network_flags_must_be_booleans() {
+    for flag in ["internal", "link"] {
+        for bad in ["'false'", "yes", "0", "{}"] {
+            let got = error(&format!(
+                "networks:\n  lan: {{{flag}: {bad}}}\nservices:\n  vm: {{layers: [base]}}\n"
+            ));
+            assert!(
+                got.starts_with(&format!("networks.lan.{flag} must be true or false")),
+                "{flag}: {bad}\n{got}"
+            );
+        }
+    }
+}
+
+#[test]
 fn parse_duration_forms() {
     let seconds = |text: &str| parse_duration(&Node::string(text)).unwrap();
     assert_eq!(seconds("5s"), 5.0);

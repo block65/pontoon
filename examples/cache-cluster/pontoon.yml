@@ -1,5 +1,3 @@
-version: "1"
-
 defaults:
   kernel: ../single/vm/build/vmlinuz  # one kernel shared by the examples
   alpine: "3.21"

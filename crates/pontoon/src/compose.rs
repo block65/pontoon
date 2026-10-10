@@ -82,6 +82,7 @@ impl Compose {
                 Some(Node::Map(root)) => root,
                 Some(_) => bail!("{}: the top level must be a mapping", file.display()),
             };
+        validate::top_level_keys(&root)?;
 
         let vars = ProjectVars::load(&base, env)?;
         let mut unset = BTreeSet::new();
@@ -111,12 +112,20 @@ impl Compose {
         validate::reject_removed(&compose.defaults, &compose.services)?;
         compose.normalize_defaults()?;
         validate::shapes(&mut compose.networks, &mut compose.services)?;
+        validate::reject_masquerade(&compose.services)?;
+        validate::section_keys(
+            &compose.defaults,
+            &compose.networks,
+            &compose.services,
+            &compose.build,
+            &compose.vsock,
+        )?;
+        validate::network_flags(&compose.networks)?;
         validate::names(&compose.networks, &compose.services)?;
         validate::layers(&compose.services)?;
         validate::declared_networks(&compose.networks, &compose.services)?;
         compose.resolve_environments(&vars)?;
         compose.links = validate::links(&compose.networks, &compose.services)?;
-        validate::reject_masquerade(&compose.services)?;
         validate::captures(&mut compose.services)?;
         validate::addresses(&compose.services)?;
         validate::vsock(&compose.services)?;

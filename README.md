@@ -32,8 +32,6 @@ A runnable two-VM topology lives in [`examples/quickstart`](examples/quickstart/
 A `pontoon.yml` defines the topology. Pontoon searches upward from the working directory to find it, or accepts `-f path/to/pontoon.yml`.
 
 ```yaml
-version: "1"
-
 defaults:
   kernel: ./vm/build/vmlinuz
   alpine: "3.21"

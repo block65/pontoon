@@ -45,7 +45,6 @@
     },
     "three": {
       "cpus": 1,
-      "extra": "x",
       "layers": [
         "web"
       ],

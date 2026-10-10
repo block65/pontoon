@@ -1,0 +1,4 @@
+x-anchors: &vm
+  layers: [base]
+servics:
+  vm: *vm

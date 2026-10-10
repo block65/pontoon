@@ -1,0 +1,1 @@
+error: version is not supported: a pontoon.yml has no format version, so remove it

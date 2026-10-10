@@ -178,7 +178,7 @@ fn bridges(project: &Project) -> Vec<Bridge> {
             Bridge {
                 network: network.to_owned(),
                 name: project.bridge(network),
-                internal: field("internal").is_some(),
+                internal: field("internal").and_then(Node::as_bool) == Some(true),
                 subnet: field("subnet").map(Node::to_text),
             }
         })

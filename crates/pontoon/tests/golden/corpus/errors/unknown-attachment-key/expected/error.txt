@@ -1,0 +1,1 @@
+error: vm: networks.lan: unknown key 'ipv4_adress'; a network attachment takes ipv4_address, gateway, capture
