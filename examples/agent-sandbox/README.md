@@ -21,6 +21,10 @@ agent .10 ── bridge ── .1 eth0  gateway  eth1 .1 ── bridge ── .1
 | gateway | sandbox 10.20.10.1, wan 10.20.11.1 | 56m | iptables rules, dnsmasq, nginx |
 | inet | wan 10.20.11.10 | 52m | nginx with two sites |
 
+agent runs only curl here, so it is sized for that. A VM that runs a real
+coding agent needs its runtime, tools and working tree in RAM: give it
+around 2g.
+
 Pontoon gives each VM its addresses and agent its default route, and captures
 agent's link. The policy is the images' own, from the example's layers:
 
