@@ -1,8 +1,8 @@
 //! What a VM's current QEMU booted, and the environment it booted with.
 //!
-//! Each launch records its initrd's mtime and its environment's digest in the
-//! VM's runtime directory, so `up` can report a running VM whose initrd was
-//! rebuilt or whose environment changed since it booted.
+//! Each launch records its initrd's and kernel's mtimes and its environment's
+//! digest in the VM's runtime directory, so `up` can report a running VM whose
+//! initrd or kernel was rebuilt or whose environment changed since it booted.
 
 use std::fs::OpenOptions;
 use std::io::Write as _;
@@ -13,6 +13,7 @@ use anyhow::{Context as _, Result};
 
 use crate::environment::{env_digest, render_guest_env};
 use crate::initrd::initrd_path;
+use crate::kernel::kernel_path;
 use crate::project::Project;
 use crate::share::remove_entry;
 use crate::yaml::{Map, Node};
@@ -29,6 +30,8 @@ pub const GUEST_ENV: &str = ".pontoon-env";
 pub struct Booted {
     /// The initrd's mtime in nanoseconds.
     pub initrd_mtime_ns: Option<String>,
+    /// The kernel's mtime in nanoseconds.
+    pub kernel_mtime_ns: Option<String>,
     /// The environment's digest.
     pub env: Option<String>,
 }
@@ -44,6 +47,7 @@ impl Booted {
             let value = (value != "-").then(|| value.to_owned());
             match key {
                 "initrd_mtime_ns" => record.initrd_mtime_ns = value,
+                "kernel_mtime_ns" => record.kernel_mtime_ns = value,
                 "env" => record.env = value,
                 _ => {}
             }
@@ -54,8 +58,9 @@ impl Booted {
     fn render(&self) -> String {
         let dash = |value: &Option<String>| value.clone().unwrap_or_else(|| "-".to_owned());
         format!(
-            "initrd_mtime_ns {}\nenv {}\n",
+            "initrd_mtime_ns {}\nkernel_mtime_ns {}\nenv {}\n",
             dash(&self.initrd_mtime_ns),
+            dash(&self.kernel_mtime_ns),
             dash(&self.env)
         )
     }
@@ -76,16 +81,18 @@ fn service<'a>(project: &'a Project, vm: &str) -> Option<&'a Map> {
     project.compose.services.get(vm).and_then(Node::as_map)
 }
 
+fn mtime_ns(path: &Path) -> Option<String> {
+    std::fs::metadata(path).ok().map(|meta| {
+        (i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec())).to_string()
+    })
+}
+
 /// What launching `vm` now would boot.
 #[must_use]
 pub fn current(project: &Project, vm: &str) -> Booted {
-    let mtime = std::fs::metadata(initrd_path(&project.compose, vm))
-        .ok()
-        .map(|meta| {
-            (i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec())).to_string()
-        });
     Booted {
-        initrd_mtime_ns: mtime,
+        initrd_mtime_ns: mtime_ns(&initrd_path(&project.compose, vm)),
+        kernel_mtime_ns: mtime_ns(&kernel_path(&project.compose)),
         env: service(project, vm).and_then(|svc| env_digest(&guest_env(svc))),
     }
 }
@@ -105,6 +112,20 @@ pub fn recorded(project: &Project, vm: &str) -> Result<Booted> {
 pub fn initrd_changed(project: &Project, vm: &str) -> Result<bool> {
     let now = current(project, vm).initrd_mtime_ns;
     Ok(now.is_some() && recorded(project, vm)?.initrd_mtime_ns != now)
+}
+
+/// Whether the VM's kernel was rebuilt since its QEMU booted it.
+///
+/// A record without the kernel, as a pontoon that predates it wrote, says
+/// nothing about it and is not reported; a missing record already reports
+/// the VM as rebuilt.
+///
+/// # Errors
+/// The project has no runtime directory.
+pub fn kernel_changed(project: &Project, vm: &str) -> Result<bool> {
+    let then = recorded(project, vm)?.kernel_mtime_ns;
+    let now = current(project, vm).kernel_mtime_ns;
+    Ok(then.is_some() && now.is_some() && then != now)
 }
 
 /// Whether the VM's environment changed since its QEMU booted.
@@ -170,12 +191,13 @@ mod tests {
         let path = dir.path().join(BOOTED);
         let record = Booted {
             initrd_mtime_ns: Some("1700000000123456789".to_owned()),
+            kernel_mtime_ns: Some("1700000000987654321".to_owned()),
             env: None,
         };
         std::fs::write(&path, record.render()).unwrap();
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            "initrd_mtime_ns 1700000000123456789\nenv -\n"
+            "initrd_mtime_ns 1700000000123456789\nkernel_mtime_ns 1700000000987654321\nenv -\n"
         );
         assert_eq!(Booted::read(&path), record);
     }
@@ -184,5 +206,13 @@ mod tests {
     fn no_record_reads_as_empty() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(Booted::read(&dir.path().join(BOOTED)), Booted::default());
+    }
+
+    #[test]
+    fn a_record_from_before_the_kernel_reads_without_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(BOOTED);
+        std::fs::write(&path, "initrd_mtime_ns 1\nenv -\n").unwrap();
+        assert_eq!(Booted::read(&path).kernel_mtime_ns, None);
     }
 }

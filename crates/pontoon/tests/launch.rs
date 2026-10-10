@@ -409,10 +409,16 @@ fn launch_leaves_private_records_and_the_environment_in_the_share() {
     assert_eq!(fs::metadata(&env).unwrap().mode() & 0o777, 0o600);
     assert!(!run_dir.join("a/share/.pontoon-env").exists());
     let booted = fs::read_to_string(run_dir.join("c/booted")).unwrap();
-    let mtime = fs::metadata(range.dir.path().join("vm/build/initrd-c.gz")).unwrap();
-    let mtime_ns = i128::from(mtime.mtime()) * 1_000_000_000 + i128::from(mtime.mtime_nsec());
+    let mtime_ns = |name: &str| {
+        let meta = fs::metadata(range.dir.path().join("vm/build").join(name)).unwrap();
+        i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec())
+    };
     assert!(
-        booted.starts_with(&format!("initrd_mtime_ns {mtime_ns}\nenv ")),
+        booted.starts_with(&format!(
+            "initrd_mtime_ns {}\nkernel_mtime_ns {}\nenv ",
+            mtime_ns("initrd-c.gz"),
+            mtime_ns("vmlinuz")
+        )),
         "{booted}"
     );
     assert!(
@@ -479,6 +485,47 @@ fn up_leaves_a_vm_whose_initrd_was_rebuilt_running_and_reports_it() {
         0o600
     );
     assert!(!range.ok(&["up"], &[]).contains("initrd rebuilt"));
+}
+
+fn up_leaves_vms_whose_kernel_was_rebuilt_running_and_reports_them() {
+    let range = Range::new(TOPOLOGY);
+    range.ok(&["up"], &[]);
+    let pid = range.pid("c");
+    std::thread::sleep(Duration::from_millis(20));
+    fs::write(range.dir.path().join("vm/build/vmlinuz"), b"rebuilt").unwrap();
+    let out = range.ok(&["up"], &[]);
+    assert!(
+        out.contains(
+            "up: kernel rebuilt since launch for a b c; `pontoon restart a b c` applies it\n"
+        ),
+        "{out}"
+    );
+    assert!(!out.contains("initrd rebuilt"), "{out}");
+    assert!(out.ends_with("up: all VMs up to date\n"), "{out}");
+    assert_eq!(range.pid("c"), pid, "a rebuilt kernel stopped c");
+    range.ok(&["restart", "a", "b", "c"], &[]);
+    assert!(!range.ok(&["up"], &[]).contains("kernel rebuilt"));
+}
+
+fn up_does_not_report_a_kernel_a_booted_record_predating_it_omits() {
+    let range = Range::new(TOPOLOGY);
+    range.ok(&["up"], &[]);
+    let record = range.run_dir().join("c/booted");
+    let old: Vec<String> = fs::read_to_string(&record)
+        .unwrap()
+        .lines()
+        .filter(|line| !line.starts_with("kernel_mtime_ns "))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    fs::write(&record, old.concat()).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    fs::write(range.dir.path().join("vm/build/vmlinuz"), b"rebuilt").unwrap();
+    let out = range.ok(&["up"], &[]);
+    assert!(
+        out.contains("up: kernel rebuilt since launch for a b;"),
+        "{out}"
+    );
+    assert!(!out.contains("initrd rebuilt"), "{out}");
 }
 
 fn up_leaves_a_vm_without_a_booted_record_running() {
@@ -667,6 +714,14 @@ const TESTS: &[(&str, fn())] = &[
     (
         "up_leaves_a_vm_whose_initrd_was_rebuilt_running_and_reports_it",
         up_leaves_a_vm_whose_initrd_was_rebuilt_running_and_reports_it,
+    ),
+    (
+        "up_leaves_vms_whose_kernel_was_rebuilt_running_and_reports_them",
+        up_leaves_vms_whose_kernel_was_rebuilt_running_and_reports_them,
+    ),
+    (
+        "up_does_not_report_a_kernel_a_booted_record_predating_it_omits",
+        up_does_not_report_a_kernel_a_booted_record_predating_it_omits,
     ),
     (
         "up_leaves_a_vm_without_a_booted_record_running",

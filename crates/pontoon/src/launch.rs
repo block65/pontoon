@@ -42,7 +42,7 @@ pub struct Caller {
 
 /// `pontoon up`: launch the named VMs (default: all) and what they depend on
 /// that are not running. A running VM is left running; a rebuilt initrd or
-/// changed environment is reported with the `pontoon restart` that applies it.
+/// kernel or a changed environment is reported with the `pontoon restart` that applies it.
 ///
 /// # Errors
 /// An unknown VM, a missing kernel, initrd or host interface, a link network
@@ -67,11 +67,15 @@ pub fn up(
     // A running VM is never stopped here, whatever changed: it may hold state
     // nobody asked to lose.
     let mut rebuilt = Vec::new();
+    let mut new_kernel = Vec::new();
     let mut changed = Vec::new();
     let mut unbooted = Vec::new();
     for (vm, _) in &running {
         if booted::initrd_changed(project, vm)? {
             rebuilt.push(vm.as_str());
+        }
+        if booted::kernel_changed(project, vm)? {
+            new_kernel.push(vm.as_str());
         }
         if booted::env_changed(project, vm)? {
             changed.push(vm.as_str());
@@ -85,6 +89,13 @@ pub fn up(
         writeln!(
             status,
             "up: initrd rebuilt since launch for {names}; `pontoon restart {names}` applies it"
+        )?;
+    }
+    if !new_kernel.is_empty() {
+        let names = new_kernel.join(" ");
+        writeln!(
+            status,
+            "up: kernel rebuilt since launch for {names}; `pontoon restart {names}` applies it"
         )?;
     }
     if !changed.is_empty() {
