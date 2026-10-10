@@ -246,7 +246,7 @@ fn helo(project: &Project) -> Result<String> {
     let running = project.running_vms(&all)?.len();
     Ok(json!({
         "status": "ok",
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": crate::VERSION,
         "vms": format!("{running}/{} running", all.len()),
     })
     .to_string())

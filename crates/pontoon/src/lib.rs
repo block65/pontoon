@@ -48,3 +48,7 @@ pub mod term;
 pub mod validate;
 pub mod vmstate;
 pub mod yaml;
+
+/// The package version, followed by the git commit it was built from when built from a checkout:
+/// `0.2.0 (abc123def456)`, `0.2.0 (abc123def456-dirty)`, or `0.2.0`.
+pub const VERSION: &str = env!("PONTOON_VERSION");

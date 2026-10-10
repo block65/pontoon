@@ -342,8 +342,9 @@ fn cli_warnings_go_to_stderr_and_data_to_stdout() {
 #[test]
 fn cli_version() {
     let out = pontoon(&["version"], Path::new("/"), &[]);
+    assert!(pontoon::VERSION.starts_with(env!("CARGO_PKG_VERSION")));
     assert_eq!(
         String::from_utf8(out.stdout).unwrap(),
-        format!("pontoon {}\n", env!("CARGO_PKG_VERSION"))
+        format!("pontoon {}\n", pontoon::VERSION)
     );
 }

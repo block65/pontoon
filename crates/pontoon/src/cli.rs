@@ -125,7 +125,7 @@ pub fn main() -> ExitCode {
     let env = Environ::from_process();
     let mut warnings = Vec::new();
     let result = match command {
-        "version" => print_stdout(&format!("pontoon {}\n", env!("CARGO_PKG_VERSION"))),
+        "version" => print_stdout(&format!("pontoon {}\n", crate::VERSION)),
         "config" => config(&args, &env, &mut warnings),
         "network" => network(&args, &env, &mut warnings),
         name if commands::COMMANDS.contains(&name) => load_project(&args, &env, &mut warnings)

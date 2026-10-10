@@ -1,4 +1,5 @@
-//! Embeds the files `pontoon build` and `build-kernel` put in Docker build contexts.
+//! Embeds the files `pontoon build` and `build-kernel` put in Docker build contexts,
+//! and the git commit the binary is built from.
 //!
 //! The stdlib profile (init and layers) and the kernel's Dockerfile live in
 //! `assets/`, the guest agent's source in its own crate; the binary carries
@@ -32,10 +33,80 @@ fn walk(dir: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
+/// Runs git in this crate's directory; `None` when git is missing, this is not a checkout, or it fails.
+fn git(manifest: &str, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .args(["-C", manifest, "--no-optional-locks"])
+        .args(args)
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// Sets `PONTOON_VERSION` to the package version, with the commit when built from a checkout,
+/// so two builds of one release can be told apart.
+fn version(manifest: &str) {
+    let package = std::env::var("CARGO_PKG_VERSION").expect("cargo sets CARGO_PKG_VERSION");
+    let commit = git(manifest, &["rev-parse", "--short=12", "HEAD"]);
+    let version = match &commit {
+        Some(commit) => {
+            let dirty = git(manifest, &["status", "--porcelain"]).is_some_and(|s| !s.is_empty());
+            format!("{package} ({commit}{})", if dirty { "-dirty" } else { "" })
+        }
+        None => package,
+    };
+    println!("cargo::rustc-env=PONTOON_VERSION={version}");
+    if commit.is_none() {
+        return;
+    }
+    // A watched path that does not exist reruns this script on every build, so watch only what is there.
+    let path = |args: &[&str]| {
+        git(manifest, args)
+            .map(PathBuf::from)
+            .filter(|p| p.exists())
+    };
+    let watch = |path: Option<PathBuf>| {
+        if let Some(path) = path {
+            println!("cargo::rerun-if-changed={}", path.display());
+        }
+    };
+    watch(path(&[
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-path",
+        "HEAD",
+    ]));
+    watch(path(&[
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-path",
+        "index",
+    ]));
+    watch(path(&[
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-path",
+        "packed-refs",
+    ]));
+    if let Some(head) = git(manifest, &["symbolic-ref", "-q", "HEAD"]) {
+        watch(path(&[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            &head,
+        ]));
+    }
+    // Unstaged edits leave the index alone, so the crate's own sources mark the tree dirty too.
+    watch(Some(Path::new(manifest).join("src")));
+}
+
 fn main() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
+    version(&manifest);
     let mut assets: Vec<(String, u32, PathBuf)> = Vec::new();
     for (dir, prefix, trees, singles) in SOURCES {
         let root = Path::new(&manifest).join(dir);

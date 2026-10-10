@@ -247,7 +247,7 @@ fn supported_versions() -> Vec<&'static str> {
 }
 
 fn server_info() -> Value {
-    json!({"name": "pontoon", "version": env!("CARGO_PKG_VERSION")})
+    json!({"name": "pontoon", "version": crate::VERSION})
 }
 
 /// The handshake: the client's version when this server speaks it, else the newest handshake version.
