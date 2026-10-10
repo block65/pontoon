@@ -1,0 +1,19 @@
+# Two sites by name, allowed.test and denied.test, over HTTPS with
+# certificates from the public CA and over plain HTTP on port 80, each serving
+# files from its own root.
+packages:
+  - nginx
+configs:
+  - etc/nginx/nginx.conf
+  - etc/inet/allowed.test.crt
+  - etc/inet/allowed.test.key
+  - etc/inet/denied.test.crt
+  - etc/inet/denied.test.key
+start: |
+  for site in allowed.test denied.test; do
+    mkdir -p "/var/www/$site"
+    echo "pontoon agent-sandbox $site" > "/var/www/$site/index.html"
+  done
+  nginx -g 'daemon off;'
+# Measured serving: MemAvailable ~4 MB under doctor's figure for the image alone.
+runtime_memory: 5m

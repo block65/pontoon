@@ -1,0 +1,19 @@
+# Gateway's firewall, run through svc.pre so it is in force before the
+# resolver and proxy start. From AGENT_IFACE only DNS to gateway and HTTPS
+# reach anything: every TCP 443 connection, whatever its destination, is
+# DNATed to gateway's own proxy; everything else is dropped, forwarded or not.
+# Each DROP's counter shows in `iptables -L -v`.
+packages:
+  - iptables
+start: |
+  : "${AGENT_IFACE:?set AGENT_IFACE to the interface the agent is on}"
+  gw=$(ip -4 -o addr show dev "$AGENT_IFACE" | awk '{print $4}' | cut -d/ -f1)
+  iptables -t nat -A PREROUTING -i "$AGENT_IFACE" -p tcp --dport 443 -j DNAT --to-destination "$gw"
+  iptables -A INPUT -i "$AGENT_IFACE" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+  iptables -A INPUT -i "$AGENT_IFACE" -d "$gw" -p udp --dport 53 -j ACCEPT
+  iptables -A INPUT -i "$AGENT_IFACE" -d "$gw" -p tcp --dport 53 -j ACCEPT
+  iptables -A INPUT -i "$AGENT_IFACE" -d "$gw" -p tcp --dport 443 -j ACCEPT
+  iptables -A INPUT -i "$AGENT_IFACE" -j DROP
+  iptables -P FORWARD DROP
+  iptables -A FORWARD -i "$AGENT_IFACE" -j DROP
+  echo 1 > /proc/sys/net/ipv4/ip_forward
