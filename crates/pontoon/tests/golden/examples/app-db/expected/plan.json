@@ -24,7 +24,7 @@
           "tap": "t2ef3db-0e0"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.20.2.10/24 svc.start=postgres",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=db net.ip=eth0:10.20.2.10/24 svc.start=postgres",
       "env_sha256": "4de5256c8aa9751a92254675584633620b12c3bafb25fb7a89ee1ca4ea66be09"
     },
     "web": {
@@ -37,7 +37,7 @@
           "tap": "t2ef3web-1e0"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.20.2.20/24 svc.start=web",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=web net.ip=eth0:10.20.2.20/24 svc.start=web",
       "env_sha256": "da33a85424a62ea0d527c5b6349ea3c7f2bfe3ce6d278e2d9b513782716dc520"
     }
   }

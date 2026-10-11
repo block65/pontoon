@@ -31,7 +31,7 @@
           "tap": "t8370web-0e0"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.34.0.30/24",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=web net.ip=eth0:10.34.0.30/24",
       "env_sha256": null
     },
     "db": {
@@ -44,7 +44,7 @@
           "tap": "t8370db-1e0"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.34.0.10/24",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=db net.ip=eth0:10.34.0.10/24",
       "env_sha256": null
     },
     "cache": {
@@ -57,7 +57,7 @@
           "tap": "t8370cache-2e0"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.34.0.20/24",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=cache net.ip=eth0:10.34.0.20/24",
       "env_sha256": null
     },
     "worker": {
@@ -70,7 +70,7 @@
           "tap": "t8370worker-3e0"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.34.0.40/24",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=worker net.ip=eth0:10.34.0.40/24",
       "env_sha256": null
     },
     "standalone": {
@@ -83,7 +83,7 @@
           "tap": "t8370standa-4e0"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.34.0.50/24",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=standalone net.ip=eth0:10.34.0.50/24",
       "env_sha256": null
     }
   }

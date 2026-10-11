@@ -2,6 +2,7 @@
 # Stdlib guest init (PID 1). Used when a project ships no init.sh of its own.
 #
 # Reads the kernel cmdline pontoon writes (see build_kernel_cmdline):
+#   net.hostname=NAME                      hostname (the VM's service name)
 #   net.ip=eth0:ADDR/CIDR,eth1:ADDR/CIDR   interface addresses
 #   net.gw=GW                              default route
 #   net.route=DEST=GW,DEST=GW              static next-hop routes
@@ -17,6 +18,7 @@ mount -t devtmpfs none /dev || true
 ip link set lo up
 ip addr add 127.0.0.1/8 dev lo 2>/dev/null || true
 
+NET_HOSTNAME=""
 NET_IPS=""
 NET_GW=""
 NET_ROUTE=""
@@ -25,6 +27,7 @@ SVC_START=""
 
 for arg in $(cat /proc/cmdline); do
     case "$arg" in
+        net.hostname=*)   NET_HOSTNAME="${arg#*=}" ;;
         net.ip=*)         NET_IPS="${arg#*=}" ;;
         net.gw=*)         NET_GW="${arg#*=}" ;;
         net.route=*)      NET_ROUTE="${arg#*=}" ;;
@@ -32,6 +35,10 @@ for arg in $(cat /proc/cmdline); do
         svc.start=*)      SVC_START="${arg#*=}" ;;
     esac
 done
+
+if [ -n "$NET_HOSTNAME" ]; then
+    echo "$NET_HOSTNAME" > /proc/sys/kernel/hostname
+fi
 
 if [ -n "$NET_IPS" ]; then
     for entry in $(echo "$NET_IPS" | tr ',' ' '); do

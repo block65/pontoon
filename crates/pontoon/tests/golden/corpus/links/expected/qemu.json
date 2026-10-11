@@ -49,14 +49,14 @@
     "-device",
     "virtio-net-device,netdev=net2,mac=52:54:00:00:00:02",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.35.1.1/24,eth1:10.35.0.1/30,eth2:10.35.2.1/24 svc.pre=router net.route=10.35.9.0/24=10.35.0.2"
+    "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=edge-router-with-long-name net.ip=eth0:10.35.1.1/24,eth1:10.35.0.1/30,eth2:10.35.2.1/24 svc.pre=router net.route=10.35.9.0/24=10.35.0.2"
   ],
-  "far_router": [
+  "far-router": [
     "qemu-system-x86_64",
     "-name",
-    "guest=pontoon.linked-range.far_router",
+    "guest=pontoon.linked-range.far-router",
     "-pidfile",
-    "{run_root}/linked-range/far_router/pid",
+    "{run_root}/linked-range/far-router/pid",
     "-M",
     "microvm,acpi=off,pit=off,pic=off,rtc=off",
     "-enable-kvm",
@@ -69,21 +69,21 @@
     "-kernel",
     "{base}/vm/build/vmlinuz",
     "-initrd",
-    "{base}/vm/build/initrd-far_router.gz",
+    "{base}/vm/build/initrd-far-router.gz",
     "-nographic",
     "-no-reboot",
     "-chardev",
-    "socket,id=char0,path={run_root}/linked-range/far_router/console.sock,server=on,wait=off,logfile={state_root}/linked-range/far_router/console.log",
+    "socket,id=char0,path={run_root}/linked-range/far-router/console.sock,server=on,wait=off,logfile={state_root}/linked-range/far-router/console.log",
     "-serial",
     "chardev:char0",
     "-device",
     "virtio-serial-device",
     "-chardev",
-    "socket,id=char2,path={run_root}/linked-range/far_router/agent.sock,server=on,wait=off",
+    "socket,id=char2,path={run_root}/linked-range/far-router/agent.sock,server=on,wait=off",
     "-device",
     "virtserialport,chardev=char2,name=pontoon.agent",
     "-fsdev",
-    "local,id=fs0,path={run_root}/linked-range/far_router/share,security_model=none",
+    "local,id=fs0,path={run_root}/linked-range/far-router/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
     "-netdev",
@@ -93,7 +93,7 @@
     "-device",
     "vhost-vsock-device,guest-cid=4",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.35.0.2/30 net.gw=10.35.0.1"
+    "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=far-router net.ip=eth0:10.35.0.2/30 net.gw=10.35.0.1"
   ],
   "host-1": [
     "qemu-system-x86_64",
@@ -135,6 +135,6 @@
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:02:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.35.2.10/24 net.gw=10.35.2.1"
+    "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=host-1 net.ip=eth0:10.35.2.10/24 net.gw=10.35.2.1"
   ]
 }

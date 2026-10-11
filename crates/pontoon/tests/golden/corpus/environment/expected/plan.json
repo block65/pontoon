@@ -25,7 +25,7 @@
           "tap": "tc6e4mapfor-0e0"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.32.0.10/24",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=map-form net.ip=eth0:10.32.0.10/24",
       "env_sha256": "4207ba553f33195c35e06d7a2e4abdfeca1feed659dafe2ef84ff349c1bf44c3"
     },
     "list-form": {
@@ -38,7 +38,7 @@
           "tap": "tc6e4listfo-1e0"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.32.0.11/24",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=list-form net.ip=eth0:10.32.0.11/24",
       "env_sha256": "be116ad4e296ddf2d868ababbcd61b7079f21ae87d08e22f8da59468f0c49217"
     },
     "single-file": {
@@ -51,7 +51,7 @@
           "tap": "tc6e4single-2e0"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.32.0.12/24",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=single-file net.ip=eth0:10.32.0.12/24",
       "env_sha256": "488ec247f810c50ad3ea6439f3a4cce61b45570eff43d35b48bcdf8eefea8f43"
     },
     "unset-overrides-file": {
@@ -64,7 +64,7 @@
           "tap": "tc6e4unseto-3e0"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.32.0.13/24",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=unset-overrides-file net.ip=eth0:10.32.0.13/24",
       "env_sha256": "e6b6576d9c89ffd6b6932bd22c7458b2b830e3f59cc06231b7228b54b5b58015"
     },
     "no-env": {
@@ -77,7 +77,7 @@
           "tap": "tc6e4noenv-4e0"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.32.0.14/24",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=no-env net.ip=eth0:10.32.0.14/24",
       "env_sha256": null
     }
   }

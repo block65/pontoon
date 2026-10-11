@@ -22,7 +22,7 @@ services:
     kernel_args:
       svc.pre: router
       net.route: 10.35.9.0/24=10.35.0.2
-  far_router:
+  far-router:
     layers: [base]
     networks:
       p2p:

@@ -21,7 +21,7 @@
           "tap": "t5cc6vm-0e0"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.39.0.10/24 flag=yes num=3.10 quoted=yes",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=vm net.ip=eth0:10.39.0.10/24 flag=yes num=3.10 quoted=yes",
       "env_sha256": "a6ce14d50892f239b2653660fd0c8582d0c6dc626e2b7e2e5dd681502fa03600"
     }
   }

@@ -149,7 +149,7 @@ logind removes `/run/user/<uid>` when the user's last session ends, unless linge
 
 ### Services
 
-Each service is a QEMU microVM. Service and network names, like project names, are lowercase letters, digits, `-` and `_`, starting with a letter or digit. `compose` is taken by the project's runtime directory and cannot name a service. Fields:
+Each service is a QEMU microVM. Network names, like project names, are lowercase letters, digits, `-` and `_`, starting with a letter or digit. A service name is also its VM's hostname, so it is an RFC 1123 label: 1 to 63 lowercase letters, digits and `-`, starting and ending with a letter or digit. `compose` is taken by the project's runtime directory and cannot name a service. Fields:
 
 | Field | Description |
 |---|---|

@@ -4,7 +4,8 @@ use std::path::Path;
 
 use pontoon::environ::Environ;
 use pontoon::paths::{
-    getuid, resolve, runtime_root_as, runtime_root_under, state_root, state_root_as, valid_name,
+    getuid, resolve, runtime_root_as, runtime_root_under, state_root, state_root_as,
+    valid_hostname, valid_name,
 };
 
 fn env(pairs: &[(&str, &str)]) -> Environ {
@@ -77,6 +78,29 @@ fn names_are_one_safe_path_component() {
     }
     for bad in ["", "-a", "_a", "A", "a b", "a/b", "a.b", "é", "web\n"] {
         assert!(!valid_name(bad), "{bad:?}");
+    }
+}
+
+#[test]
+fn service_names_are_rfc_1123_labels() {
+    let longest = "a".repeat(63);
+    for good in ["a", "web-1", "0x", "7up", longest.as_str()] {
+        assert!(valid_hostname(good), "{good}");
+    }
+    let too_long = "a".repeat(64);
+    for bad in [
+        "",
+        "-a",
+        "a-",
+        "db_2",
+        "A",
+        "a.b",
+        "a b",
+        "é",
+        "web\n",
+        too_long.as_str(),
+    ] {
+        assert!(!valid_hostname(bad), "{bad:?}");
     }
 }
 

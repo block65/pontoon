@@ -24,7 +24,7 @@
           "tap": "t659eagent-0e0"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.20.10.10/24 net.gw=10.20.10.1 svc.pre=agent",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=agent net.ip=eth0:10.20.10.10/24 net.gw=10.20.10.1 svc.pre=agent",
       "env_sha256": "00ba080c5a437f01ffb0dc20b6748b156373b102ac42ce7ab5ecc0d1b572a7f1"
     },
     "gateway": {
@@ -42,7 +42,7 @@
           "tap": "t659egatewa-1e1"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.20.10.1/24,eth1:10.20.11.1/24 svc.pre=egress svc.start=gateway",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=gateway net.ip=eth0:10.20.10.1/24,eth1:10.20.11.1/24 svc.pre=egress svc.start=gateway",
       "env_sha256": "25d0b0339caf6fead4256e2609b8551209defdde52c5a70d8b2f96109d706cd9"
     },
     "inet": {
@@ -55,7 +55,7 @@
           "tap": "t659einet-2e0"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.20.11.10/24 svc.start=inet",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=inet net.ip=eth0:10.20.11.10/24 svc.start=inet",
       "env_sha256": null
     }
   }

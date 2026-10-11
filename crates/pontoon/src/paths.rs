@@ -41,6 +41,18 @@ pub fn valid_name(name: &str) -> bool {
         && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
 }
 
+/// Whether `name` may name a service: it is also the guest's hostname, so an
+/// RFC 1123 label. `[a-z0-9]`, then up to 62 of `[a-z0-9-]`, not ending in `-`.
+#[must_use]
+pub fn valid_hostname(name: &str) -> bool {
+    let alnum = |b: &u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    let bytes = name.as_bytes();
+    (1..=63).contains(&bytes.len())
+        && bytes.first().is_some_and(alnum)
+        && bytes.last().is_some_and(alnum)
+        && bytes.iter().all(|b| alnum(b) || *b == b'-')
+}
+
 /// The process's real user id.
 #[must_use]
 pub fn getuid() -> u32 {

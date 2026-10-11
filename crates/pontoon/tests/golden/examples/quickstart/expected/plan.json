@@ -30,7 +30,7 @@
           "tap": "t6034router-0e1"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.10.0.1/24,eth1:10.10.1.1/24 svc.pre=router",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=router net.ip=eth0:10.10.0.1/24,eth1:10.10.1.1/24 svc.pre=router",
       "env_sha256": "7deb0b1f20f11cfbda5d0fe00568197a1c7b6566cbd7b46d040f9e848c839125"
     },
     "web": {
@@ -43,7 +43,7 @@
           "tap": "t6034web-1e0"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.10.0.80/24 net.gw=10.10.0.1 svc.start=web",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=web net.ip=eth0:10.10.0.80/24 net.gw=10.10.0.1 svc.start=web",
       "env_sha256": null
     }
   }

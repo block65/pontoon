@@ -13,7 +13,7 @@
       "index": 0,
       "cid": 3,
       "interfaces": [],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=vm",
       "env_sha256": null
     }
   }

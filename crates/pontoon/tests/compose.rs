@@ -165,9 +165,20 @@ fn bad_service_name_is_rejected() {
             "{bad}: {message}"
         );
     }
+    let too_long = "a".repeat(64);
+    for not_a_hostname in ["far_router", "trail-", too_long.as_str()] {
+        let message = error(&format!(
+            "services:\n  {not_a_hostname}: {{layers: [base]}}\n"
+        ));
+        assert!(
+            message.starts_with("invalid service name "),
+            "{not_a_hostname}: {message}"
+        );
+    }
     assert_eq!(
         error("services:\n  \"it's\": {}\n"),
-        "invalid service name \"it's\": must be lowercase letters, digits, '-' or '_', starting with a letter or digit"
+        "invalid service name \"it's\": it is the VM's hostname, so 1-63 lowercase letters, digits or '-', \
+         starting and ending with a letter or digit"
     );
 }
 

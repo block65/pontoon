@@ -4,7 +4,7 @@ use anyhow::{Result, bail};
 
 use crate::compose::{Link, attachments};
 use crate::layers::started_services;
-use crate::paths::{RESERVED_NAMES, valid_name};
+use crate::paths::{RESERVED_NAMES, valid_hostname, valid_name};
 use crate::yaml::{Kind, Map, Node, Scalar, repr_str};
 
 const BOOT_FROM_LAYERS: &str = "each VM boots the initrd `pontoon build` makes from its layers";
@@ -232,7 +232,8 @@ pub fn layers(services: &Map) -> Result<()> {
     Ok(())
 }
 
-/// Refuse service and network names that are not a plain path component, or that pontoon's own files take.
+/// Refuse service names that are not a hostname, network names that are not a plain path component,
+/// and names pontoon's own files take.
 ///
 /// # Errors
 /// Every bad name, one per line.
@@ -258,17 +259,21 @@ pub fn names(networks: &Map, services: &Map) -> Result<()> {
             ));
         }
     }
-    for (kind, names) in [
-        ("service", services.keys().collect::<Vec<_>>()),
-        ("network", network_names),
-    ] {
-        for name in names {
-            if !name.as_str().is_some_and(valid_name) {
-                problems.push(format!(
-                    "invalid {kind} name {}: must be lowercase letters, digits, '-' or '_', starting with a letter or digit",
-                    name.repr()
-                ));
-            }
+    for vm in services.keys() {
+        if !vm.as_str().is_some_and(valid_hostname) {
+            problems.push(format!(
+                "invalid service name {}: it is the VM's hostname, so 1-63 lowercase letters, digits or '-', \
+                 starting and ending with a letter or digit",
+                vm.repr()
+            ));
+        }
+    }
+    for net in network_names {
+        if !net.as_str().is_some_and(valid_name) {
+            problems.push(format!(
+                "invalid network name {}: must be lowercase letters, digits, '-' or '_', starting with a letter or digit",
+                net.repr()
+            ));
         }
     }
     if problems.is_empty() {

@@ -46,7 +46,7 @@
           "tap": "tad49vm-0e4"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.36.0.10/24,eth1:10.36.1.10/16",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=vm net.ip=eth0:10.36.0.10/24,eth1:10.36.1.10/16",
       "env_sha256": null
     }
   }

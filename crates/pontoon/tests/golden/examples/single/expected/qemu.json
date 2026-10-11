@@ -39,6 +39,6 @@
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:00:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.20.1.10/24 svc.start=web"
+    "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=single-web net.ip=eth0:10.20.1.10/24 svc.start=web"
   ]
 }

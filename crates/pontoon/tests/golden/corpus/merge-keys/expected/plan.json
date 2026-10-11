@@ -23,7 +23,7 @@
           "tap": "t45c9one-0e0"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.37.0.10/24 svc.start=web",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=one net.ip=eth0:10.37.0.10/24 svc.start=web",
       "env_sha256": "27dadfa604721ad434ca918a0b3c71c2af23f7e7598dc18e89be6c5a24bc82f0"
     },
     "two": {
@@ -36,7 +36,7 @@
           "tap": "t45c9two-1e0"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.37.0.11/24 svc.start=web",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=two net.ip=eth0:10.37.0.11/24 svc.start=web",
       "env_sha256": "27dadfa604721ad434ca918a0b3c71c2af23f7e7598dc18e89be6c5a24bc82f0"
     },
     "three": {
@@ -49,7 +49,7 @@
           "tap": "t45c9three-2e0"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.37.0.12/24 svc.start=web",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=three net.ip=eth0:10.37.0.12/24 svc.start=web",
       "env_sha256": "27dadfa604721ad434ca918a0b3c71c2af23f7e7598dc18e89be6c5a24bc82f0"
     }
   }

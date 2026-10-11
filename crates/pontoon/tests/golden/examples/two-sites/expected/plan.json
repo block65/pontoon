@@ -33,7 +33,7 @@
           "tap": "tbf23inet-0e0"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.20.5.10/24 svc.start=inet",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=inet net.ip=eth0:10.20.5.10/24 svc.start=inet",
       "env_sha256": null
     },
     "router-a": {
@@ -56,7 +56,7 @@
           "tap": "tbf23router-1e2"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.20.6.1/24,eth1:10.20.8.1/30,eth2:10.20.5.1/24 svc.pre=router-a net.route=10.20.7.0/24=10.20.8.2",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=router-a net.ip=eth0:10.20.6.1/24,eth1:10.20.8.1/30,eth2:10.20.5.1/24 svc.pre=router-a net.route=10.20.7.0/24=10.20.8.2",
       "env_sha256": "cf067b2a7d77b38ed69995e220dd34a685edbd699950d2150062a9ae80ba0909"
     },
     "app-a": {
@@ -69,7 +69,7 @@
           "tap": "tbf23appa-2e0"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.20.6.10/24 net.gw=10.20.6.1",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=app-a net.ip=eth0:10.20.6.10/24 net.gw=10.20.6.1",
       "env_sha256": "2973cd2a9059067b13edd49046aad801ee7ff9d652e45018e20f24f3f2ea498f"
     },
     "router-b": {
@@ -87,7 +87,7 @@
           "tap": "tbf23router-3e1"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.20.8.2/30,eth1:10.20.7.1/24 svc.pre=router-b net.route=10.20.6.0/24=10.20.8.1",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=router-b net.ip=eth0:10.20.8.2/30,eth1:10.20.7.1/24 svc.pre=router-b net.route=10.20.6.0/24=10.20.8.1",
       "env_sha256": "19f6ed3a6d59f99976db5e43b842f9a36c8b6e01e55998f6963503a319cdb6bc"
     },
     "db-b": {
@@ -100,7 +100,7 @@
           "tap": "tbf23dbb-4e0"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.20.7.10/24 net.gw=10.20.7.1 svc.start=postgres",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=db-b net.ip=eth0:10.20.7.10/24 net.gw=10.20.7.1 svc.start=postgres",
       "env_sha256": "4de5256c8aa9751a92254675584633620b12c3bafb25fb7a89ee1ca4ea66be09"
     },
     "svc-b": {
@@ -113,7 +113,7 @@
           "tap": "tbf23svcb-5e0"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.20.7.20/24 net.gw=10.20.7.1 svc.start=svc-b",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=svc-b net.ip=eth0:10.20.7.20/24 net.gw=10.20.7.1 svc.start=svc-b",
       "env_sha256": null
     }
   }

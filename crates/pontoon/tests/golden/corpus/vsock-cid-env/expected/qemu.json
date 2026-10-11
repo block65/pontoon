@@ -37,7 +37,7 @@
     "-device",
     "vhost-vsock-device,guest-cid=4000",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init"
+    "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=first"
   ],
   "second": [
     "qemu-system-x86_64",
@@ -75,6 +75,6 @@
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init"
+    "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=second"
   ]
 }

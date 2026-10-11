@@ -21,7 +21,7 @@
           "tap": "tce0bsingle-0e0"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.20.1.10/24 svc.start=web",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=single-web net.ip=eth0:10.20.1.10/24 svc.start=web",
       "env_sha256": null
     }
   }

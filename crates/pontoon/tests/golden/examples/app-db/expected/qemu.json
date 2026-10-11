@@ -41,7 +41,7 @@
     "-object",
     "filter-dump,id=capture0,netdev=net0,file={state_root}/app-db/db/app-db.pcap",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.20.2.10/24 svc.start=postgres"
+    "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=db net.ip=eth0:10.20.2.10/24 svc.start=postgres"
   ],
   "web": [
     "qemu-system-x86_64",
@@ -83,6 +83,6 @@
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:01:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.20.2.20/24 svc.start=web"
+    "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=web net.ip=eth0:10.20.2.20/24 svc.start=web"
   ]
 }

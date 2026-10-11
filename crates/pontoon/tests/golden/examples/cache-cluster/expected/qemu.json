@@ -41,7 +41,7 @@
     "-object",
     "filter-dump,id=capture0,netdev=net0,file={state_root}/cache-cluster/cache-1/cache.pcap",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.20.9.11/24 svc.start=cache"
+    "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=cache-1 net.ip=eth0:10.20.9.11/24 svc.start=cache"
   ],
   "cache-2": [
     "qemu-system-x86_64",
@@ -83,7 +83,7 @@
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:01:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.20.9.12/24 svc.start=cache"
+    "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=cache-2 net.ip=eth0:10.20.9.12/24 svc.start=cache"
   ],
   "cache-3": [
     "qemu-system-x86_64",
@@ -125,7 +125,7 @@
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:02:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.20.9.13/24 svc.start=cache"
+    "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=cache-3 net.ip=eth0:10.20.9.13/24 svc.start=cache"
   ],
   "client": [
     "qemu-system-x86_64",
@@ -167,6 +167,6 @@
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:03:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.20.9.20/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=client net.ip=eth0:10.20.9.20/24"
   ]
 }

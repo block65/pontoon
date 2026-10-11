@@ -14,14 +14,14 @@
       "index": 0,
       "cid": 4000,
       "interfaces": [],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=first",
       "env_sha256": null
     },
     "second": {
       "index": 1,
       "cid": 4001,
       "interfaces": [],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=second",
       "env_sha256": null
     }
   }

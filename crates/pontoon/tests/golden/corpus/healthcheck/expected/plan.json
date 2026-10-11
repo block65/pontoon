@@ -27,7 +27,7 @@
           "tap": "tc6e3string-0e0"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.33.0.10/24",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=string-test net.ip=eth0:10.33.0.10/24",
       "env_sha256": null
     },
     "cmd-list": {
@@ -40,7 +40,7 @@
           "tap": "tc6e3cmdlis-1e0"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.33.0.11/24",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=cmd-list net.ip=eth0:10.33.0.11/24",
       "env_sha256": null
     },
     "plain-list": {
@@ -53,7 +53,7 @@
           "tap": "tc6e3plainl-2e0"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.33.0.12/24",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=plain-list net.ip=eth0:10.33.0.12/24",
       "env_sha256": null
     },
     "upper-units": {
@@ -66,7 +66,7 @@
           "tap": "tc6e3upperu-3e0"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.33.0.13/24",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=upper-units net.ip=eth0:10.33.0.13/24",
       "env_sha256": null
     },
     "quoted-argv": {
@@ -79,7 +79,7 @@
           "tap": "tc6e3quoted-4e0"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.33.0.14/24",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=quoted-argv net.ip=eth0:10.33.0.14/24",
       "env_sha256": null
     },
     "shell-list": {
@@ -92,7 +92,7 @@
           "tap": "tc6e3shelll-5e0"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.33.0.15/24",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=shell-list net.ip=eth0:10.33.0.15/24",
       "env_sha256": null
     },
     "disabled": {
@@ -105,7 +105,7 @@
           "tap": "tc6e3disabl-6e0"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.33.0.16/24",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=disabled net.ip=eth0:10.33.0.16/24",
       "env_sha256": null
     }
   }

@@ -153,7 +153,7 @@ fn netdev_args(
     Ok(netdevs)
 }
 
-/// The guest kernel command line: console, addresses, gateway, then `kernel_args` in order.
+/// The guest kernel command line: console, hostname, addresses, gateway, then `kernel_args` in order.
 ///
 /// Each interface is `ethN` in attachment order and takes its network's
 /// prefix length (24 when the network gives no subnet).
@@ -184,6 +184,7 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Option<String> {
         "console=ttyS0".to_owned(),
         "net.ifnames=0".to_owned(),
         "rdinit=/init".to_owned(),
+        format!("net.hostname={vm}"),
     ];
     if !addresses.is_empty() {
         parts.push(format!("net.ip={}", addresses.join(",")));

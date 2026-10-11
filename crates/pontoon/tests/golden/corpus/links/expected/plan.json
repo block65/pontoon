@@ -4,14 +4,14 @@
   "launch_order": [
     [
       "edge-router-with-long-name",
-      "far_router",
+      "far-router",
       "host-1"
     ]
   ],
   "links": {
     "p2p": {
       "listener": "edge-router-with-long-name",
-      "connector": "far_router"
+      "connector": "far-router"
     }
   },
   "bridges": {
@@ -39,10 +39,10 @@
           "tap": "t2527edgero-0e2"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.35.1.1/24,eth1:10.35.0.1/30,eth2:10.35.2.1/24 svc.pre=router net.route=10.35.9.0/24=10.35.0.2",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=edge-router-with-long-name net.ip=eth0:10.35.1.1/24,eth1:10.35.0.1/30,eth2:10.35.2.1/24 svc.pre=router net.route=10.35.9.0/24=10.35.0.2",
       "env_sha256": null
     },
-    "far_router": {
+    "far-router": {
       "index": 1,
       "cid": 4,
       "interfaces": [
@@ -52,7 +52,7 @@
           "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.35.0.2/30 net.gw=10.35.0.1",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=far-router net.ip=eth0:10.35.0.2/30 net.gw=10.35.0.1",
       "env_sha256": null
     },
     "host-1": {
@@ -65,7 +65,7 @@
           "tap": "t2527host1-2e0"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.ip=eth0:10.35.2.10/24 net.gw=10.35.2.1",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=host-1 net.ip=eth0:10.35.2.10/24 net.gw=10.35.2.1",
       "env_sha256": null
     }
   }
