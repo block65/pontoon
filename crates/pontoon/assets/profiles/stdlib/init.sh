@@ -14,6 +14,9 @@ set -e
 mount -t proc none /proc
 mount -t sysfs none /sys
 mount -t devtmpfs none /dev || true
+# Pseudo-terminals, for sshd sessions, script, tmux and the like.
+mkdir -p /dev/pts
+mount -t devpts -o gid=5,mode=620,ptmxmode=666 devpts /dev/pts || true
 
 ip link set lo up
 ip addr add 127.0.0.1/8 dev lo 2>/dev/null || true
