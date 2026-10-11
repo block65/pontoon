@@ -1,13 +1,13 @@
 //! Waiting for launched VMs: their boot token on the console, then their healthchecks.
 
 use std::fs::File;
-use std::io::{self, Write};
+use std::io::Write;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 
-use crate::agent_client::{OutputSink, Stream};
+use crate::agent_client::Discard;
 use crate::guest::{Command, Guest, Timeouts};
 use crate::logfile::{read_log_tail, scan_log};
 use crate::project::Project;
@@ -152,15 +152,6 @@ impl Healthcheck {
                 .unwrap_or(3),
             start_period: seconds("start_period"),
         })
-    }
-}
-
-/// Output nobody reads: a healthcheck is judged by its status alone.
-struct Discard;
-
-impl OutputSink for Discard {
-    fn add(&mut self, _stream: Stream, _data: &[u8]) -> io::Result<()> {
-        Ok(())
     }
 }
 

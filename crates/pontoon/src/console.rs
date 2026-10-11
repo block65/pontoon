@@ -8,8 +8,8 @@
 //! pontoon relays the guest's output until the guest has been quiet for
 //! [`LINGER`], as `socat -t` does.
 //!
-//! One `poll` loop serves the socket, stdin and signals: no threads, and one
-//! buffer.
+//! One `poll` loop serves the socket, stdin and signals, with one buffer. The
+//! only other thread tells the guest the terminal's size ([`Resizer`]).
 
 use std::ffi::OsString;
 use std::io::{self, Read as _, Write as _};
@@ -17,12 +17,13 @@ use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::{Once, OnceLock};
+use std::sync::{Once, OnceLock, mpsc};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 
-use crate::guest::Guest;
+use crate::agent_client::Discard;
+use crate::guest::{Command, Guest, Timeouts};
 use crate::project::Project;
 use crate::term::ConsoleFilter;
 use crate::yaml::repr_str;
@@ -44,7 +45,11 @@ pub const DETACH: u8 = 0x1d;
 /// How long the guest may stay quiet after piped input ends before pontoon exits.
 pub const LINGER: Duration = Duration::from_secs(1);
 
-const SIGNALS: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
+/// Signals that end the session; SIGWINCH also reaches the loop, to resize.
+const SIGNALS: [libc::c_int; 4] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGWINCH];
+
+/// How long the guest's `stty` may run.
+const RESIZE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What the `console` command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,15 +152,16 @@ fn attach(guest: &Guest) -> Result<Ended> {
         eprintln!("Connected to {}. Ctrl-] to detach.", repr_str(&guest.name));
         let raw =
             RawMode::enter(libc::STDIN_FILENO).context("cannot put the terminal in raw mode")?;
+        let resizer = Resizer::start(guest);
         // A newline prompts the guest's shell or getty to show itself.
         let ended = (&console)
             .write_all(b"\n")
             .context("cannot write to the console")
-            .and_then(|()| relay(&console, &signals));
+            .and_then(|()| relay(&console, &signals, resizer.as_ref()));
         drop(raw);
         ended
     } else {
-        relay(&console, &signals)
+        relay(&console, &signals, None)
     };
     let prefix = if interactive { "\n" } else { "" };
     match ended {
@@ -167,7 +173,7 @@ fn attach(guest: &Guest) -> Result<Ended> {
 }
 
 /// Copy between the console and stdin/stdout until one side ends.
-fn relay(console: &UnixStream, signals: &SignalPipe) -> Result<Ended> {
+fn relay(console: &UnixStream, signals: &SignalPipe, resizer: Option<&Resizer>) -> Result<Ended> {
     let mut filter = ConsoleFilter::default();
     let mut buf = [0u8; 4096];
     let mut input_open = true;
@@ -198,7 +204,14 @@ fn relay(console: &UnixStream, signals: &SignalPipe) -> Result<Ended> {
         if fds[0].revents != 0 {
             let mut signal = [0u8; 1];
             read_fd(signals.read.as_raw_fd(), &mut signal).context("cannot read a signal")?;
-            return Ok(Ended::Signal(libc::c_int::from(signal[0])));
+            let signal = libc::c_int::from(signal[0]);
+            if signal != libc::SIGWINCH {
+                return Ok(Ended::Signal(signal));
+            }
+            if let Some(resizer) = resizer {
+                resizer.resize();
+            }
+            continue;
         }
         if fds[1].revents != 0 {
             let read = match (&*console).read(&mut buf) {
@@ -237,6 +250,66 @@ fn relay(console: &UnixStream, signals: &SignalPipe) -> Result<Ended> {
             }
         }
     }
+}
+
+/// Gives the guest's ttyS0 the host terminal's size, on attach and on each
+/// [`Resizer::resize`], so its shell and editors wrap and redraw to fit.
+///
+/// It goes through the exec agent, never the console, whose input belongs to
+/// whatever runs there. The exec runs on its own thread, so a busy or absent
+/// agent cannot stall the session, and a failure leaves the size as it was.
+struct Resizer {
+    wake: mpsc::Sender<()>,
+}
+
+impl Resizer {
+    /// Start the thread and send the current size; `None` if the thread cannot start.
+    fn start(guest: &Guest) -> Option<Self> {
+        let (wake, woken) = mpsc::channel::<()>();
+        let guest = guest.clone();
+        std::thread::Builder::new()
+            .name("resize".to_owned())
+            .spawn(move || {
+                while woken.recv().is_ok() {
+                    // Only the latest size matters.
+                    while woken.try_recv().is_ok() {}
+                    let Some(line) = window_size(libc::STDIN_FILENO).and_then(stty_line) else {
+                        continue;
+                    };
+                    let command = Command {
+                        line: line.as_bytes(),
+                        user: b"root",
+                        timeout: RESIZE_TIMEOUT,
+                    };
+                    let _ = guest.exec(&command, &mut Discard, &Timeouts::default());
+                }
+            })
+            .ok()?;
+        let resizer = Self { wake };
+        resizer.resize();
+        Some(resizer)
+    }
+
+    fn resize(&self) {
+        let _ = self.wake.send(());
+    }
+}
+
+fn window_size(fd: RawFd) -> Option<libc::winsize> {
+    // SAFETY: an all-zero winsize is valid for TIOCGWINSZ to fill.
+    let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+    // SAFETY: size is a valid winsize to write to.
+    (unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &raw mut size) } == 0).then_some(size)
+}
+
+/// The guest command that gives ttyS0 `size`, or `None` for a terminal that reports no size.
+fn stty_line(size: libc::winsize) -> Option<String> {
+    (size.ws_row > 0 && size.ws_col > 0).then(|| {
+        format!(
+            "stty -F /dev/ttyS0 rows {} cols {}",
+            size.ws_row, size.ws_col
+        )
+    })
 }
 
 fn pollfd(fd: RawFd) -> libc::pollfd {
@@ -371,5 +444,24 @@ mod tests {
         assert!(parse(&words(&[])).is_err());
         assert!(parse(&words(&["web", "db"])).is_err());
         assert!(parse(&words(&["--bogus", "web"])).is_err());
+    }
+
+    fn size(rows: u16, cols: u16) -> libc::winsize {
+        libc::winsize {
+            ws_row: rows,
+            ws_col: cols,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        }
+    }
+
+    #[test]
+    fn resize_sets_ttys0_to_the_host_size() {
+        assert_eq!(
+            stty_line(size(25, 123)).as_deref(),
+            Some("stty -F /dev/ttyS0 rows 25 cols 123")
+        );
+        assert_eq!(stty_line(size(0, 80)), None);
+        assert_eq!(stty_line(size(24, 0)), None);
     }
 }

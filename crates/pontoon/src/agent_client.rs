@@ -43,6 +43,16 @@ pub trait OutputSink {
     fn add(&mut self, stream: Stream, data: &[u8]) -> io::Result<()>;
 }
 
+/// Output nobody reads, for a command judged by its status alone.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Discard;
+
+impl OutputSink for Discard {
+    fn add(&mut self, _stream: Stream, _data: &[u8]) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// How a command ended, as the agent reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentExit {
