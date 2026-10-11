@@ -104,6 +104,18 @@ if [ -f /mnt/share/.pontoon-env ]; then
     rm -f /mnt/share/.pontoon-env
 fi
 
+# The default prompt for every login shell, the console's and sshd's alike.
+# Alpine's /etc/profile sets PS1 and then sources /etc/profile.d/*.sh, so this
+# swaps in user@host only over Alpine's or ash's stock prompt, keeping any PS1
+# a project's layers set. Written before services start, so sshd's first
+# login finds it.
+mkdir -p /etc/profile.d
+cat > /etc/profile.d/pontoon-prompt.sh <<'EOF'
+case "$PS1" in
+    '\h:\w\$ ' | '\w \$ ') PS1='\u@\h:\w\$ ' ;;
+esac
+EOF
+
 # The exec agent, with this environment. It exits 0 only when QEMU gave the VM
 # no agent port; otherwise it is respawned.
 if [ -x /sbin/pontoon-agent ]; then
@@ -144,17 +156,9 @@ echo "BOOT_COMPLETE_V2"
 # xterm-256color, and ncurses-terminfo-base, which any ncurses program pulls
 # in, has its entry.
 #
-# `sh -l` reads /etc/profile, where Alpine sets PS1, so an exported PS1 would
-# be overwritten. ENV is read after the profiles; its file swaps in the
-# default prompt only over Alpine's or ash's stock one, keeping any PS1 a
-# project's layers set.
-mkdir -p /run/pontoon
-cat > /run/pontoon/console.sh <<'EOF'
-case "$PS1" in
-    '\h:\w\$ ' | '\w \$ ') PS1='\u@\h:\w\$ ' ;;
-esac
-EOF
-export TERM=xterm-256color ENV=/run/pontoon/console.sh
+# ENV gives the prompt to non-login shells started from the console, which
+# inherit no PS1 and would show ash's default.
+export TERM=xterm-256color ENV=/etc/profile.d/pontoon-prompt.sh
 
 # PID 1 must not read console input (EOF on Ctrl-D would exit init and panic
 # the kernel) or die on job-control signals.
