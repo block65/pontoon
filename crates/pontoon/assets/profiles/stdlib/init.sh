@@ -136,7 +136,25 @@ done
 # pontoon polls the serial log for this token
 echo "BOOT_COMPLETE_V2"
 
-export TERM=dumb
+# Exports from here reach only the console shell: services and the exec agent
+# are already running, and exec sets its own TERM=dumb.
+#
+# ttyS0's output is drawn by the host terminal emulator running `pontoon
+# console`, so TERM names that. Nearly every current emulator is
+# xterm-256color, and ncurses-terminfo-base, which any ncurses program pulls
+# in, has its entry.
+#
+# `sh -l` reads /etc/profile, where Alpine sets PS1, so an exported PS1 would
+# be overwritten. ENV is read after the profiles; its file swaps in the
+# default prompt only over Alpine's or ash's stock one, keeping any PS1 a
+# project's layers set.
+mkdir -p /run/pontoon
+cat > /run/pontoon/console.sh <<'EOF'
+case "$PS1" in
+    '\h:\w\$ ' | '\w \$ ') PS1='\u@\h:\w\$ ' ;;
+esac
+EOF
+export TERM=xterm-256color ENV=/run/pontoon/console.sh
 
 # PID 1 must not read console input (EOF on Ctrl-D would exit init and panic
 # the kernel) or die on job-control signals.
