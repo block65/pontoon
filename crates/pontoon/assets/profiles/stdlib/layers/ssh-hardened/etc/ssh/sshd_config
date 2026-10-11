@@ -13,3 +13,4 @@ KexAlgorithms curve25519-sha256,curve25519-sha256@libssh.org
 HostbasedAuthentication no
 IgnoreRhosts yes
 PrintMotd no
+Subsystem sftp internal-sftp
