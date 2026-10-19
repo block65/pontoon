@@ -138,11 +138,17 @@ for svc in $(echo "$SVC_PRE" | tr ',' ' '); do
 done
 
 # Each service in its own background subshell, so a slow one (initdb) does not
-# delay the boot token.
+# delay the boot token. `set +e` first: this init runs under `set -e`, which a
+# sourced script and anything it backgrounds would inherit, so a service whose
+# own commands return non-zero (a daemon that forks, a loop running untrusted
+# input) would be killed mid-run for the VM's lifetime. A service script is
+# lenient like any normally-invoked `#!/bin/sh`; init's errexit is for init's
+# own boot steps, which this subshell keeps out of. svc.pre keeps errexit, so a
+# policy script (an egress filter) still fails fast.
 for svc in $(echo "$SVC_START" | tr ',' ' '); do
     script="/svc/${svc}/start.sh"
     if [ -x "$script" ]; then
-        ( . "$script" ) &
+        ( set +e; . "$script" ) &
     else
         echo "warning: no start.sh for service '$svc' (expected $script)" >&2
     fi
