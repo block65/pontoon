@@ -66,6 +66,9 @@ pub fn argv(
         initrd_path(&project.compose, vm).display().to_string(),
         "-nographic".to_owned(),
         "-no-reboot".to_owned(),
+        // The QEMU monitor, so a hung VM can still be asked `info status`.
+        "-monitor".to_owned(),
+        format!("unix:{},server=on,wait=off", path("monitor.sock")),
         // Serial console (ttyS0) to a socket, and everything it prints to the console log.
         "-chardev".to_owned(),
         format!(

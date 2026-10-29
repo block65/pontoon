@@ -20,6 +20,8 @@
     "{base}/vm/build/initrd-vm.gz",
     "-nographic",
     "-no-reboot",
+    "-monitor",
+    "unix:{run_root}/from-yml/vm/monitor.sock,server=on,wait=off",
     "-chardev",
     "socket,id=char0,path={run_root}/from-yml/vm/console.sock,server=on,wait=off,logfile={state_root}/from-yml/vm/console.log",
     "-serial",

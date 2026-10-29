@@ -20,6 +20,8 @@
     "{base}/vm/build/initrd-single-web.gz",
     "-nographic",
     "-no-reboot",
+    "-monitor",
+    "unix:{run_root}/single/single-web/monitor.sock,server=on,wait=off",
     "-chardev",
     "socket,id=char0,path={run_root}/single/single-web/console.sock,server=on,wait=off,logfile={state_root}/single/single-web/console.log",
     "-serial",
