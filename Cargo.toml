@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/pontoon"]
-# The guest agent builds on its own, in Docker, from its own lockfile.
-exclude = ["crates/pontoon-agent"]
+# The guest agent and the proxy build on their own, in Docker, from their own lockfiles.
+exclude = ["crates/pontoon-agent", "crates/pontoon-proxy"]
 
 [workspace.package]
 version = "0.2.0"

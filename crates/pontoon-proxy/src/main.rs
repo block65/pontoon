@@ -1,0 +1,705 @@
+//! An intercepting HTTP proxy one VM runs for many consumer VMs, each through
+//! its own attachment: its own sentinels and the credentials they stand for,
+//! each bound to one destination, registered by pontoon under the consumer's
+//! address on the export network. It forwards every request; it guards the
+//! credentials, not where consumers may go, which is the network's concern.
+
+mod ca;
+mod capture;
+mod registry;
+
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::env;
+use std::error::Error as StdError;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
+
+use anyhow::{Context, Result, anyhow, bail};
+use http_body_util::combinators::UnsyncBoxBody;
+use http_body_util::{BodyExt, Full};
+use hyper::body::{Bytes, Incoming};
+use hyper::header::{CONNECTION, HOST, HeaderName};
+use hyper::service::service_fn;
+use hyper::{Method, Request, Response, StatusCode, Uri, Version};
+use hyper_rustls::HttpsConnectorBuilder;
+use hyper_util::client::legacy::Client;
+use hyper_util::client::legacy::connect::HttpConnector;
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::server::conn::auto;
+use rcgen::{CertificateParams, Issuer, KeyPair};
+use rustls_pki_types::pem::PemObject as _;
+use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use tokio::net::TcpListener;
+use tokio_rustls::TlsAcceptor;
+use tokio_rustls::rustls::{ClientConfig, RootCertStore, ServerConfig};
+use tracing::{error, info, warn};
+
+use crate::registry::{Lookup, Registration};
+
+type BoxError = Box<dyn StdError + Send + Sync>;
+type ProxyBody = UnsyncBoxBody<Bytes, BoxError>;
+type ProxyClient = Client<hyper_rustls::HttpsConnector<HttpConnector>, ProxyBody>;
+
+const DEFAULT_ATTACHMENTS: &str = "/run/pontoon-proxy/attachments";
+const DEFAULT_CA_DIR: &str = "/var/lib/pontoon-proxy/ca";
+const DEFAULT_READY: &str = "/run/pontoon-proxy/ready";
+
+struct Settings {
+    listen: SocketAddr,
+    attachments: PathBuf,
+    ca_dir: PathBuf,
+    ready: PathBuf,
+    capture_bodies: bool,
+    upstream_ca: Option<PathBuf>,
+}
+
+impl Settings {
+    fn from_env() -> Result<Self> {
+        let path = |name: &str, default: &str| {
+            PathBuf::from(
+                env::var_os(name)
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or_else(|| default.into()),
+            )
+        };
+        Ok(Self {
+            listen: env::var("PROXY_LISTEN")
+                .context("PROXY_LISTEN is required")?
+                .parse()
+                .context("PROXY_LISTEN must be an IP:port")?,
+            attachments: path("PROXY_ATTACHMENTS", DEFAULT_ATTACHMENTS),
+            ca_dir: path("PROXY_CA_DIR", DEFAULT_CA_DIR),
+            ready: path("PROXY_READY", DEFAULT_READY),
+            capture_bodies: env::var("PROXY_CAPTURE_BODIES").is_ok_and(|value| value == "1"),
+            upstream_ca: env::var_os("PROXY_UPSTREAM_CA_FILE")
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from),
+        })
+    }
+}
+
+/// Which attachment a connection, and every event about it, belongs to:
+/// the registration found for its peer when it was accepted, if any.
+#[derive(Debug, Default)]
+pub struct Ident {
+    attachment: Option<String>,
+    consumer: Option<String>,
+}
+
+/// One accepted client connection.
+struct Connection {
+    peer: SocketAddr,
+    ident: Arc<Ident>,
+}
+
+#[derive(Clone)]
+struct Destination {
+    host: String,
+    port: u16,
+}
+
+/// Leaf certificates kept for reuse. Consumers choose the hosts, so the
+/// number kept is bounded, the least recently used going first.
+const LEAF_CACHE: usize = 64;
+
+struct Authority {
+    certificate: String,
+    key: String,
+    cache: std::sync::Mutex<LeafCache<Arc<ServerConfig>>>,
+}
+
+/// The [`LEAF_CACHE`] most recently used leaf configurations, by host.
+struct LeafCache<V> {
+    configs: HashMap<String, V>,
+    /// Hosts, least recently used first.
+    order: std::collections::VecDeque<String>,
+}
+
+impl<V> Default for LeafCache<V> {
+    fn default() -> Self {
+        Self {
+            configs: HashMap::new(),
+            order: std::collections::VecDeque::new(),
+        }
+    }
+}
+
+impl<V: Clone> LeafCache<V> {
+    fn get(&mut self, host: &str) -> Option<V> {
+        let config = self.configs.get(host).cloned()?;
+        self.touch(host);
+        Some(config)
+    }
+
+    fn insert(&mut self, host: &str, config: V) {
+        if self.configs.insert(host.to_owned(), config).is_some() {
+            self.touch(host);
+            return;
+        }
+        self.order.push_back(host.to_owned());
+        while self.order.len() > LEAF_CACHE {
+            if let Some(oldest) = self.order.pop_front() {
+                self.configs.remove(&oldest);
+            }
+        }
+    }
+
+    fn touch(&mut self, host: &str) {
+        if let Some(at) = self.order.iter().position(|known| known == host) {
+            let known = self.order.remove(at);
+            self.order.extend(known);
+        }
+    }
+}
+
+impl Authority {
+    fn cache(&self) -> std::sync::MutexGuard<'_, LeafCache<Arc<ServerConfig>>> {
+        self.cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    async fn config_for(&self, host: &str) -> Result<Arc<ServerConfig>> {
+        if let Some(config) = self.cache().get(host) {
+            return Ok(config);
+        }
+        let certificate = self.certificate.clone();
+        let key = self.key.clone();
+        let host_owned = host.to_owned();
+        let config = tokio::task::spawn_blocking(move || -> Result<Arc<ServerConfig>> {
+            let ca_key = KeyPair::from_pem(&key).context("invalid proxy CA key")?;
+            let issuer = Issuer::from_ca_cert_pem(&certificate, ca_key)
+                .context("invalid proxy CA certificate")?;
+            let leaf_key = KeyPair::generate().context("cannot generate leaf key")?;
+            let leaf = CertificateParams::new(vec![host_owned])?
+                .signed_by(&leaf_key, &issuer)
+                .context("cannot sign leaf certificate")?;
+            let cert = CertificateDer::from(leaf.der().to_vec());
+            let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der()));
+            let mut config = ServerConfig::builder()
+                .with_no_client_auth()
+                .with_single_cert(vec![cert], key)
+                .context("cannot build TLS server config")?;
+            config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+            Ok(Arc::new(config))
+        })
+        .await
+        .context("certificate task failed")??;
+        self.cache().insert(host, Arc::clone(&config));
+        Ok(config)
+    }
+}
+
+/// A denied request: what the denial event and the response carry.
+struct Denial {
+    status: StatusCode,
+    reason: &'static str,
+    /// The destination host holds a sentinel, so the event leaves it out.
+    redact_host: bool,
+}
+
+impl Denial {
+    fn new(status: StatusCode, reason: &'static str) -> Self {
+        Self {
+            status,
+            reason,
+            redact_host: false,
+        }
+    }
+
+    fn forbidden(reason: &'static str) -> Self {
+        Self::new(StatusCode::FORBIDDEN, reason)
+    }
+
+    /// A sentinel headed out in the destination's own name.
+    fn sentinel_in_host() -> Self {
+        Self {
+            redact_host: true,
+            ..Self::forbidden(SENTINEL_LEAVES)
+        }
+    }
+}
+
+/// The refusal of a request that would carry a sentinel where its secret is not bound.
+const SENTINEL_LEAVES: &str = "sentinel cannot leave its destination";
+
+struct State {
+    settings: Settings,
+    authority: Authority,
+    client: ProxyClient,
+    next_flow_id: AtomicU64,
+}
+
+impl State {
+    async fn handle(
+        self: Arc<Self>,
+        connection: Arc<Connection>,
+        request: Request<Incoming>,
+    ) -> Response<ProxyBody> {
+        if request.method() == Method::CONNECT {
+            return self.connect(connection, request);
+        }
+        self.forward(&connection, request, None).await
+    }
+
+    /// Log a denial for `connection` and answer it.
+    fn deny(
+        connection: &Connection,
+        method: &Method,
+        destination: Option<&Destination>,
+        denial: &Denial,
+    ) -> Response<ProxyBody> {
+        info!(
+            attachment = connection.ident.attachment.as_deref(),
+            consumer = connection.ident.consumer.as_deref(),
+            peer = %connection.peer,
+            method = %method,
+            host = destination.map(|destination| {
+                if denial.redact_host {
+                    "(redacted: holds a sentinel)"
+                } else {
+                    destination.host.as_str()
+                }
+            }),
+            port = destination.map(|destination| destination.port),
+            reason = denial.reason,
+            status = denial.status.as_u16(),
+            "proxy denied"
+        );
+        response(denial.status, denial.reason)
+    }
+
+    /// The registration `connection` was accepted under, if it still stands.
+    fn registration(&self, connection: &Connection) -> Result<Registration, Denial> {
+        let Some(id) = connection.ident.attachment.as_deref() else {
+            return Err(Denial::forbidden("attachment not registered"));
+        };
+        match registry::lookup(&self.settings.attachments, connection.peer.ip()) {
+            Lookup::Found(registration) if registration.id == id => Ok(registration),
+            Lookup::Invalid(error) => {
+                warn!(
+                    attachment = id,
+                    consumer = connection.ident.consumer.as_deref(),
+                    error = %format!("{error:#}"),
+                    "invalid registration"
+                );
+                Err(Denial::forbidden("attachment revoked"))
+            }
+            Lookup::Found(_) | Lookup::Missing => Err(Denial::forbidden("attachment revoked")),
+        }
+    }
+
+    fn connect(
+        self: Arc<Self>,
+        connection: Arc<Connection>,
+        request: Request<Incoming>,
+    ) -> Response<ProxyBody> {
+        let method = request.method().clone();
+        let Some(authority) = request.uri().authority() else {
+            let denial = Denial::new(StatusCode::BAD_REQUEST, "CONNECT requires an authority");
+            return Self::deny(&connection, &method, None, &denial);
+        };
+        let destination = Destination {
+            host: authority.host().to_ascii_lowercase(),
+            port: authority.port_u16().unwrap_or(443),
+        };
+        // Every tunnel is intercepted, whatever its destination: a sentinel may
+        // be sent anywhere, and must be seen to be kept from leaving.
+        match self.registration(&connection) {
+            Err(denial) => {
+                return Self::deny(&connection, &method, Some(&destination), &denial);
+            }
+            // A sentinel in the tunnel's host would leave in its DNS lookup and SNI.
+            Ok(registration)
+                if registration
+                    .sentinels()
+                    .any(|sentinel| destination.host.contains(&sentinel.to_ascii_lowercase())) =>
+            {
+                let denial = Denial::sentinel_in_host();
+                return Self::deny(&connection, &method, Some(&destination), &denial);
+            }
+            Ok(_) => {}
+        }
+        let upgrade = hyper::upgrade::on(request);
+        tokio::spawn(async move {
+            let ident = Arc::clone(&connection.ident);
+            let result = async {
+                let upgraded = upgrade.await.context("CONNECT upgrade failed")?;
+                let tls_config = self.authority.config_for(&destination.host).await?;
+                let tls_stream = TlsAcceptor::from(tls_config)
+                    .accept(TokioIo::new(upgraded))
+                    .await
+                    .context("client TLS handshake failed")?;
+                let service = service_fn(move |request| {
+                    let state = Arc::clone(&self);
+                    let connection = Arc::clone(&connection);
+                    let destination = destination.clone();
+                    async move {
+                        Ok::<_, Infallible>(
+                            state
+                                .forward(&connection, request, Some(&destination))
+                                .await,
+                        )
+                    }
+                });
+                auto::Builder::new(TokioExecutor::new())
+                    .serve_connection_with_upgrades(TokioIo::new(tls_stream), service)
+                    .await
+                    .map_err(|error| anyhow!("intercepted HTTP connection failed: {error}"))
+            }
+            .await;
+            if let Err(error) = result {
+                warn!(
+                    attachment = ident.attachment.as_deref(),
+                    consumer = ident.consumer.as_deref(),
+                    error = %format!("{error:#}"),
+                    "intercepted connection ended with error"
+                );
+            }
+        });
+        response(StatusCode::OK, "")
+    }
+
+    async fn forward(
+        &self,
+        connection: &Connection,
+        mut request: Request<Incoming>,
+        tunnel: Option<&Destination>,
+    ) -> Response<ProxyBody> {
+        let method = request.method().clone();
+        let destination = if let Some(destination) = tunnel {
+            destination.clone()
+        } else {
+            let uri = request.uri();
+            let (Some("http"), Some(authority)) = (uri.scheme_str(), uri.authority()) else {
+                let denial = Denial::new(StatusCode::BAD_REQUEST, "HTTP absolute URI required");
+                return Self::deny(connection, &method, None, &denial);
+            };
+            Destination {
+                host: authority.host().to_ascii_lowercase(),
+                port: authority.port_u16().unwrap_or(80),
+            }
+        };
+        // Registrations and credentials are small files read for each request.
+        let prepared = tokio::task::block_in_place(|| {
+            self.prepare(connection, &mut request, &destination, tunnel.is_some())
+        });
+        if let Err(denial) = prepared {
+            return Self::deny(connection, &method, Some(&destination), &denial);
+        }
+        let flow_id = self.next_flow_id.fetch_add(1, Ordering::Relaxed);
+        let started = Instant::now();
+        let ident = &connection.ident;
+        let host = destination.host.as_str();
+        let log_path = request.uri().path().to_owned();
+        let capture = self.settings.capture_bodies;
+        info!(
+            attachment = ident.attachment.as_deref(),
+            consumer = ident.consumer.as_deref(),
+            flow_id,
+            method = %method,
+            host,
+            path = log_path,
+            capture_bodies = capture,
+            "proxy request"
+        );
+        let request = request.map(|body| capture_body(body, ident, flow_id, "request", capture));
+        match self.client.request(request).await {
+            Ok(upstream) => {
+                let status = upstream.status();
+                info!(
+                    attachment = ident.attachment.as_deref(),
+                    consumer = ident.consumer.as_deref(),
+                    flow_id,
+                    method = %method,
+                    host,
+                    path = log_path,
+                    status = status.as_u16(),
+                    elapsed_ms = started.elapsed().as_millis(),
+                    "proxy flow"
+                );
+                upstream.map(|body| capture_body(body, ident, flow_id, "response", capture))
+            }
+            Err(error) => {
+                warn!(
+                    attachment = ident.attachment.as_deref(),
+                    consumer = ident.consumer.as_deref(),
+                    flow_id,
+                    method = %method,
+                    host,
+                    path = log_path,
+                    elapsed_ms = started.elapsed().as_millis(),
+                    %error,
+                    "upstream request failed"
+                );
+                response(StatusCode::BAD_GATEWAY, "upstream request failed")
+            }
+        }
+    }
+
+    /// Make `request` ready to send upstream: its URI absolute, hop-by-hop
+    /// proxy headers gone, and each sentinel it carries replaced with its
+    /// secret, when the request goes to the destination that secret is bound
+    /// to, in TLS this proxy terminated, in the header it is bound to. A
+    /// sentinel anywhere else would carry the secret where it is not bound, so
+    /// that request is refused; a request with no sentinel goes as it is.
+    fn prepare(
+        &self,
+        connection: &Connection,
+        request: &mut Request<Incoming>,
+        destination: &Destination,
+        intercepted: bool,
+    ) -> Result<(), Denial> {
+        let registration = self.registration(connection)?;
+        let host = &destination.host;
+        if intercepted
+            && request
+                .headers()
+                .get(HOST)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|header| {
+                    !header.eq_ignore_ascii_case(host)
+                        && !header.eq_ignore_ascii_case(&format!("{host}:{}", destination.port))
+                })
+        {
+            return Err(Denial::new(
+                StatusCode::MISDIRECTED_REQUEST,
+                "host does not match tunnel",
+            ));
+        }
+        let path = request
+            .uri()
+            .path_and_query()
+            .map_or("/", |path| path.as_str())
+            .to_owned();
+        let scheme = if intercepted { "https" } else { "http" };
+        let Ok(uri) = format!("{scheme}://{host}:{}{path}", destination.port).parse::<Uri>() else {
+            return Err(Denial::new(StatusCode::BAD_REQUEST, "invalid upstream URI"));
+        };
+        *request.uri_mut() = uri;
+        // The client's protocol is its own; upstream ALPN picks the one used there.
+        *request.version_mut() = Version::HTTP_11;
+        let headers = request.headers_mut();
+        headers.remove("proxy-authorization");
+        headers.remove("proxy-connection");
+        headers.remove(CONNECTION);
+        let mut replaced: Vec<HeaderName> = Vec::new();
+        for credential in &registration.credentials {
+            let bound = intercepted && credential.bound_to(host, destination.port);
+            if !bound
+                || headers
+                    .get(&credential.header)
+                    .is_none_or(|actual| actual.as_bytes() != credential.expected().as_bytes())
+            {
+                continue;
+            }
+            let value = registration
+                .secret(&credential.binding)
+                .and_then(|secret| credential.value(&secret))
+                .map_err(|error| {
+                    warn!(
+                        attachment = registration.id.as_str(),
+                        consumer = registration.consumer.as_str(),
+                        binding = credential.binding.as_str(),
+                        error = %format!("{error:#}"),
+                        "credential unavailable"
+                    );
+                    Denial::new(StatusCode::SERVICE_UNAVAILABLE, "credential unavailable")
+                })?;
+            headers.insert(credential.header.clone(), value);
+            replaced.push(credential.header.clone());
+        }
+        let carries = |bytes: &[u8]| {
+            registration.sentinels().any(|sentinel| {
+                bytes
+                    .windows(sentinel.len())
+                    .any(|window| window == sentinel.as_bytes())
+            })
+        };
+        if carries(host.as_bytes()) {
+            return Err(Denial::sentinel_in_host());
+        }
+        if headers
+            .iter()
+            .filter(|(name, _)| !replaced.contains(name))
+            .any(|(_, value)| carries(value.as_bytes()))
+            || carries(path.as_bytes())
+        {
+            return Err(Denial::forbidden(SENTINEL_LEAVES));
+        }
+        Ok(())
+    }
+}
+
+fn capture_body(
+    body: Incoming,
+    ident: &Arc<Ident>,
+    flow_id: u64,
+    direction: &'static str,
+    enabled: bool,
+) -> ProxyBody {
+    capture::CapturedBody::new(body, Arc::clone(ident), flow_id, direction, enabled)
+        .map_err(|error| Box::new(error) as BoxError)
+        .boxed_unsync()
+}
+
+fn response(status: StatusCode, message: &'static str) -> Response<ProxyBody> {
+    let body = Full::new(Bytes::from_static(message.as_bytes()))
+        .map_err(|never: Infallible| -> BoxError { match never {} })
+        .boxed_unsync();
+    let mut response = Response::new(body);
+    *response.status_mut() = status;
+    response
+}
+
+/// The upstream client: TLS verified against the bundled web roots, plus the
+/// anchors in `extra` (a PEM bundle) when given.
+fn client(extra: Option<&Path>) -> Result<ProxyClient> {
+    let mut roots = RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    if let Some(path) = extra {
+        let mut added = 0;
+        for certificate in CertificateDer::pem_file_iter(path)
+            .with_context(|| format!("cannot read {}", path.display()))?
+        {
+            let certificate =
+                certificate.with_context(|| format!("{} is not a PEM bundle", path.display()))?;
+            roots
+                .add(certificate)
+                .with_context(|| format!("{} holds an unusable certificate", path.display()))?;
+            added += 1;
+        }
+        if added == 0 {
+            bail!("{} holds no certificate", path.display());
+        }
+    }
+    let tls = ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let https = HttpsConnectorBuilder::new()
+        .with_tls_config(tls)
+        .https_or_http()
+        .enable_http1()
+        .enable_http2()
+        .build();
+    Ok(Client::builder(TokioExecutor::new()).build(https))
+}
+
+/// The registration under which a connection from `peer` is served.
+fn identify(attachments: &Path, peer: SocketAddr) -> Ident {
+    match registry::lookup(attachments, peer.ip()) {
+        Lookup::Found(registration) => Ident {
+            attachment: Some(registration.id),
+            consumer: Some(registration.consumer),
+        },
+        Lookup::Missing => Ident::default(),
+        Lookup::Invalid(error) => {
+            warn!(%peer, error = %format!("{error:#}"), "invalid registration");
+            Ident::default()
+        }
+    }
+}
+
+async fn run() -> Result<()> {
+    let settings = Settings::from_env()?;
+    // A ready file left from an earlier run must not announce this one.
+    match std::fs::remove_file(&settings.ready) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            return Err(error)
+                .with_context(|| format!("cannot remove {}", settings.ready.display()));
+        }
+        _ => {}
+    }
+    let authority = ca::load_or_generate(&settings.ca_dir)?;
+    let client = client(settings.upstream_ca.as_deref())?;
+    let listener = TcpListener::bind(settings.listen)
+        .await
+        .with_context(|| format!("cannot bind {}", settings.listen))?;
+    if let Some(parent) = settings.ready.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("cannot create {}", parent.display()))?;
+    }
+    std::fs::write(&settings.ready, format!("{}\n", std::process::id()))
+        .with_context(|| format!("cannot write {}", settings.ready.display()))?;
+    info!(listen = %listener.local_addr()?, "proxy ready");
+    let state = Arc::new(State {
+        settings,
+        authority: Authority {
+            certificate: authority.certificate,
+            key: authority.key,
+            cache: std::sync::Mutex::new(LeafCache::default()),
+        },
+        client,
+        next_flow_id: AtomicU64::new(1),
+    });
+    loop {
+        let (stream, peer) = listener.accept().await?;
+        let state = Arc::clone(&state);
+        tokio::spawn(async move {
+            let ident = Arc::new(identify(&state.settings.attachments, peer));
+            let connection = Arc::new(Connection {
+                peer,
+                ident: Arc::clone(&ident),
+            });
+            let service = service_fn(move |request| {
+                let state = Arc::clone(&state);
+                let connection = Arc::clone(&connection);
+                async move { Ok::<_, Infallible>(state.handle(connection, request).await) }
+            });
+            if let Err(error) = auto::Builder::new(TokioExecutor::new())
+                .serve_connection_with_upgrades(TokioIo::new(stream), service)
+                .await
+            {
+                warn!(
+                    attachment = ident.attachment.as_deref(),
+                    consumer = ident.consumer.as_deref(),
+                    %peer,
+                    %error,
+                    "proxy client connection failed"
+                );
+            }
+        });
+    }
+}
+
+#[tokio::main]
+async fn main() {
+    tracing_subscriber::fmt()
+        .json()
+        .with_max_level(tracing::Level::INFO)
+        .init();
+    // The only provider compiled in; installed so every TLS config uses it.
+    let _ = tokio_rustls::rustls::crypto::ring::default_provider().install_default();
+    if let Err(error) = run().await {
+        error!(error = %format!("{error:#}"), "proxy failed");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LEAF_CACHE, LeafCache};
+
+    #[test]
+    fn the_leaf_cache_keeps_the_most_recently_used_hosts_only() {
+        let mut cache = LeafCache::default();
+        for index in 0..LEAF_CACHE {
+            cache.insert(&format!("host-{index}"), index);
+        }
+        // Used again, the first host is now the most recent.
+        assert_eq!(cache.get("host-0"), Some(0));
+        for index in LEAF_CACHE..LEAF_CACHE + 10 {
+            cache.insert(&format!("host-{index}"), index);
+        }
+        assert_eq!(cache.configs.len(), LEAF_CACHE);
+        assert_eq!(cache.order.len(), LEAF_CACHE);
+        assert_eq!(cache.get("host-0"), Some(0));
+        assert_eq!(cache.get("host-1"), None);
+        assert_eq!(cache.get("host-10"), None);
+        assert_eq!(cache.get("host-11"), Some(11));
+    }
+}

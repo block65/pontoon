@@ -1,0 +1,671 @@
+//! The proxy as pontoon runs it, over real sockets: registrations written as
+//! pontoon writes them, consumers told apart by their source addresses on
+//! 127/8, and a TLS upstream that echoes the credential it receives.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail, ensure};
+use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+use rustls_pki_types::pem::PemObject as _;
+use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+use serde_json::{Value, json};
+use tokio_rustls::rustls::{
+    ClientConfig, ClientConnection, RootCertStore, ServerConfig, ServerConnection, StreamOwned,
+};
+
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+/// A fresh random hex token: what only this run can know.
+fn token() -> Result<String> {
+    let mut bytes = [0_u8; 16];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes.iter().fold(String::new(), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    }))
+}
+
+fn install_provider() {
+    let _ = tokio_rustls::rustls::crypto::ring::default_provider().install_default();
+}
+
+/// A running proxy and the JSON events it prints.
+struct Proxy {
+    child: Child,
+    address: SocketAddr,
+    attachments: PathBuf,
+    ca_dir: PathBuf,
+    ready: PathBuf,
+    events: mpsc::Receiver<String>,
+    seen: Vec<String>,
+}
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Proxy {
+    fn start(dir: &Path, upstream_ca: Option<&Path>) -> Result<Self> {
+        let reservation = TcpListener::bind("127.0.0.1:0")?;
+        let address = reservation.local_addr()?;
+        drop(reservation);
+        let attachments = dir.join("attachments");
+        std::fs::create_dir_all(&attachments)?;
+        let ca_dir = dir.join("ca");
+        let ready = dir.join("run").join("ready");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pontoon-proxy"));
+        command
+            .env_clear()
+            .env("PROXY_LISTEN", address.to_string())
+            .env("PROXY_ATTACHMENTS", &attachments)
+            .env("PROXY_CA_DIR", &ca_dir)
+            .env("PROXY_READY", &ready)
+            .env("PROXY_CAPTURE_BODIES", "1")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(upstream_ca) = upstream_ca {
+            command.env("PROXY_UPSTREAM_CA_FILE", upstream_ca);
+        }
+        let mut child = command.spawn()?;
+        let stdout = child.stdout.take().context("missing stdout")?;
+        let (sender, events) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut proxy = Self {
+            child,
+            address,
+            attachments,
+            ca_dir,
+            ready,
+            events,
+            seen: Vec::new(),
+        };
+        proxy.wait_for(|event| event["fields"]["message"] == "proxy ready")?;
+        Ok(proxy)
+    }
+
+    /// Wait for an event matching `wanted`, keeping every line seen.
+    fn wait_for(&mut self, wanted: impl Fn(&Value) -> bool) -> Result<Value> {
+        loop {
+            let line = self
+                .events
+                .recv_timeout(TIMEOUT)
+                .context("the awaited proxy event never came")?;
+            self.seen.push(line.clone());
+            let event: Value = serde_json::from_str(&line)?;
+            if wanted(&event) {
+                return Ok(event);
+            }
+        }
+    }
+
+    /// Every event printed so far.
+    fn drain(&mut self) -> Vec<Value> {
+        while let Ok(line) = self.events.recv_timeout(Duration::from_millis(200)) {
+            self.seen.push(line);
+        }
+        self.seen
+            .iter()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    }
+
+    /// Register an attachment for `consumer_ip` as pontoon does: a complete
+    /// directory renamed into place.
+    fn register(
+        &self,
+        consumer_ip: Ipv4Addr,
+        registration: &Value,
+        secrets: &BTreeMap<&str, &str>,
+    ) -> Result<()> {
+        let staging = self.attachments.join(format!(".{consumer_ip}.new"));
+        std::fs::create_dir_all(staging.join("secrets"))?;
+        std::fs::write(
+            staging.join("attachment.json"),
+            serde_json::to_vec(registration)?,
+        )?;
+        for (binding, value) in secrets {
+            std::fs::write(staging.join("secrets").join(binding), format!("{value}\n"))?;
+        }
+        std::fs::rename(staging, self.attachments.join(consumer_ip.to_string()))?;
+        Ok(())
+    }
+
+    fn revoke(&self, consumer_ip: Ipv4Addr) -> Result<()> {
+        std::fs::remove_dir_all(self.attachments.join(consumer_ip.to_string()))?;
+        Ok(())
+    }
+
+    fn ca_certificate(&self) -> Result<CertificateDer<'static>> {
+        Ok(CertificateDer::from_pem_file(self.ca_dir.join("ca.crt"))?)
+    }
+}
+
+/// A registration as pontoon writes it, for `consumer`, with `credentials`.
+fn registration(consumer: &str, credentials: &Value) -> Value {
+    json!({
+        "id": format!("{consumer}.default.outbound"),
+        "consumer": consumer,
+        "service": "default",
+        "attachment": "outbound",
+        "credentials": credentials,
+    })
+}
+
+/// A credential bound to `localhost:port`'s Authorization header, sent as `sentinel`.
+fn bearer(port: u16, sentinel: &str) -> Value {
+    json!({
+        "binding": "api_token",
+        "host": "localhost",
+        "port": port,
+        "header": "authorization",
+        "scheme": "Bearer",
+        "sentinel": sentinel,
+    })
+}
+
+/// A TLS server for `localhost` that answers every request with the
+/// Authorization header it received, and the CA its certificate chains to.
+struct Upstream {
+    port: u16,
+    ca_file: PathBuf,
+}
+
+impl Upstream {
+    fn start(dir: &Path) -> Result<Self> {
+        let ca_key = KeyPair::generate()?;
+        let mut ca_params = CertificateParams::new(Vec::<String>::new())?;
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let ca = ca_params.self_signed(&ca_key)?;
+        let issuer = Issuer::new(ca_params, ca_key);
+        let leaf_key = KeyPair::generate()?;
+        let leaf =
+            CertificateParams::new(vec!["localhost".to_owned()])?.signed_by(&leaf_key, &issuer)?;
+        let ca_file = dir.join("upstream-ca.pem");
+        std::fs::write(&ca_file, ca.pem())?;
+        let config = Arc::new(
+            ServerConfig::builder()
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![leaf.der().clone()],
+                    PrivateKeyDer::from_pem_slice(leaf_key.serialize_pem().as_bytes())?,
+                )?,
+        );
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        std::thread::spawn(move || {
+            for socket in listener.incoming() {
+                let Ok(socket) = socket else { break };
+                let config = Arc::clone(&config);
+                std::thread::spawn(move || {
+                    let Ok(connection) = ServerConnection::new(config) else {
+                        return;
+                    };
+                    let mut stream = StreamOwned::new(connection, socket);
+                    while let Ok((head, _)) = read_message(&mut stream) {
+                        let authorization = header(&head, "authorization").unwrap_or_default();
+                        let body = format!("authorization={authorization}");
+                        let reply = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                            body.len()
+                        );
+                        if stream.write_all(reply.as_bytes()).is_err() {
+                            break;
+                        }
+                        let _ = stream.flush();
+                    }
+                });
+            }
+        });
+        Ok(Self { port, ca_file })
+    }
+}
+
+/// One HTTP/1.1 message's head and its Content-Length body.
+fn read_message(stream: &mut impl Read) -> Result<(String, String)> {
+    let mut head = Vec::new();
+    let mut byte = [0];
+    while !head.ends_with(b"\r\n\r\n") {
+        if stream.read(&mut byte)? == 0 {
+            bail!("connection closed");
+        }
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8(head)?;
+    let length: usize = header(&head, "content-length")
+        .map(|length| length.parse())
+        .transpose()?
+        .unwrap_or(0);
+    let mut body = vec![0; length];
+    stream.read_exact(&mut body)?;
+    Ok((head, String::from_utf8(body)?))
+}
+
+fn header(head: &str, name: &str) -> Option<String> {
+    head.lines().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.eq_ignore_ascii_case(name)
+            .then(|| value.trim().to_owned())
+    })
+}
+
+fn status(head: &str) -> Result<u16> {
+    Ok(head
+        .split_whitespace()
+        .nth(1)
+        .context("no status line")?
+        .parse()?)
+}
+
+/// A TCP connection to `target` from `source`, as a consumer at that address makes one.
+fn connect_from(source: Ipv4Addr, target: SocketAddr) -> Result<TcpStream> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .build()?;
+    let stream = runtime.block_on(async {
+        let socket = tokio::net::TcpSocket::new_v4()?;
+        socket.bind(SocketAddr::from((source, 0)))?;
+        socket.connect(target).await
+    })?;
+    let stream = stream.into_std()?;
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(TIMEOUT))?;
+    Ok(stream)
+}
+
+/// A tunnel from `source` through the proxy to `localhost:port`, TLS
+/// verified against the proxy's CA; `Err` carries a refused CONNECT's status.
+fn tunnel(
+    proxy: &Proxy,
+    source: Ipv4Addr,
+    port: u16,
+) -> Result<std::result::Result<StreamOwned<ClientConnection, TcpStream>, u16>> {
+    let mut stream = connect_from(source, proxy.address)?;
+    write!(
+        stream,
+        "CONNECT localhost:{port} HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n"
+    )?;
+    let (head, _) = read_message(&mut stream)?;
+    let code = status(&head)?;
+    if code != 200 {
+        return Ok(Err(code));
+    }
+    let mut roots = RootCertStore::empty();
+    roots.add(proxy.ca_certificate()?)?;
+    let config = ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let connection = ClientConnection::new(Arc::new(config), ServerName::try_from("localhost")?)?;
+    Ok(Ok(StreamOwned::new(connection, stream)))
+}
+
+/// One request on an open tunnel with `authorization`; the status and body.
+fn request(
+    stream: &mut StreamOwned<ClientConnection, TcpStream>,
+    port: u16,
+    authorization: &str,
+) -> Result<(u16, String)> {
+    let header = if authorization.is_empty() {
+        String::new()
+    } else {
+        format!("Authorization: {authorization}\r\n")
+    };
+    write!(
+        stream,
+        "GET /v1/messages HTTP/1.1\r\nHost: localhost:{port}\r\n{header}\r\n"
+    )?;
+    stream.flush()?;
+    let (head, body) = read_message(stream)?;
+    Ok((status(&head)?, body))
+}
+
+const CONSUMER_A: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
+const CONSUMER_B: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 3);
+const STRANGER: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 4);
+
+#[test]
+fn generates_its_ca_once_and_announces_readiness() -> Result<()> {
+    install_provider();
+    let dir = tempfile::tempdir()?;
+    let first = Proxy::start(dir.path(), None)?;
+    ensure!(first.ready.is_file(), "no ready file");
+    let key = first.ca_dir.join("ca.key");
+    let mode = std::fs::metadata(&key)?.permissions().mode() & 0o777;
+    ensure!(mode == 0o600, "ca.key mode {mode:o}");
+    let certificate = std::fs::read_to_string(first.ca_dir.join("ca.crt"))?;
+    ensure!(certificate.starts_with("-----BEGIN CERTIFICATE-----"));
+    drop(first);
+    let second = Proxy::start(dir.path(), None)?;
+    ensure!(
+        std::fs::read_to_string(second.ca_dir.join("ca.crt"))? == certificate,
+        "a restart replaced the CA"
+    );
+    drop(second);
+    std::fs::remove_file(&key)?;
+    let output = Command::new(env!("CARGO_BIN_EXE_pontoon-proxy"))
+        .env_clear()
+        .env("PROXY_LISTEN", "127.0.0.1:0")
+        .env("PROXY_ATTACHMENTS", dir.path().join("attachments"))
+        .env("PROXY_CA_DIR", dir.path().join("ca"))
+        .env("PROXY_READY", dir.path().join("run/ready"))
+        .output()?;
+    ensure!(
+        !output.status.success(),
+        "started with a certificate but no key"
+    );
+    ensure!(
+        String::from_utf8_lossy(&output.stdout).contains("exists without"),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    ensure!(
+        !dir.path().join("run/ready").exists(),
+        "a failed start announced readiness"
+    );
+    Ok(())
+}
+
+#[test]
+fn each_attachment_swaps_only_its_own_sentinel() -> Result<()> {
+    install_provider();
+    let dir = tempfile::tempdir()?;
+    let upstream = Upstream::start(dir.path())?;
+    let mut proxy = Proxy::start(dir.path(), Some(&upstream.ca_file))?;
+    let port = upstream.port;
+    let (sentinel_a, secret_a, sentinel_b, secret_b) = (token()?, token()?, token()?, token()?);
+    let consumer_a = format!("a-{}", &token()?[..8]);
+    let consumer_b = format!("b-{}", &token()?[..8]);
+    proxy.register(
+        CONSUMER_A,
+        &registration(&consumer_a, &json!([bearer(port, &sentinel_a)])),
+        &BTreeMap::from([("api_token", secret_a.as_str())]),
+    )?;
+    proxy.register(
+        CONSUMER_B,
+        &registration(&consumer_b, &json!([bearer(port, &sentinel_b)])),
+        &BTreeMap::from([("api_token", secret_b.as_str())]),
+    )?;
+
+    let mut a = tunnel(&proxy, CONSUMER_A, port)?.map_err(|code| anyhow::anyhow!("A: {code}"))?;
+    let (code, body) = request(&mut a, port, &format!("Bearer {sentinel_a}"))?;
+    ensure!(code == 200, "A's own sentinel: {code} {body}");
+    ensure!(
+        body == format!("authorization=Bearer {secret_a}"),
+        "A got {body}"
+    );
+    // Anything but A's own sentinel goes upstream as A sent it: B's sentinel
+    // never selects B's secret.
+    let (code, body) = request(&mut a, port, &format!("Bearer {sentinel_b}"))?;
+    ensure!(
+        code == 200 && body == format!("authorization=Bearer {sentinel_b}"),
+        "A presenting B's sentinel: {code} {body}"
+    );
+    let (code, body) = request(&mut a, port, "Bearer something-else")?;
+    ensure!(
+        code == 200 && body == "authorization=Bearer something-else",
+        "A presenting another value: {code} {body}"
+    );
+
+    let mut b = tunnel(&proxy, CONSUMER_B, port)?.map_err(|code| anyhow::anyhow!("B: {code}"))?;
+    let (code, body) = request(&mut b, port, &format!("Bearer {sentinel_b}"))?;
+    ensure!(
+        code == 200 && body == format!("authorization=Bearer {secret_b}"),
+        "B got {code} {body}"
+    );
+
+    ensure!(
+        tunnel(&proxy, STRANGER, port)?.err() == Some(403),
+        "an unregistered source was let through"
+    );
+    // A sentinel as the tunnel's host would leave in its lookup and SNI.
+    let mut named = connect_from(CONSUMER_A, proxy.address)?;
+    write!(
+        named,
+        "CONNECT {sentinel_a}.evil.test:443 HTTP/1.1\r\nHost: {sentinel_a}.evil.test\r\n\r\n"
+    )?;
+    let (head, body) = read_message(&mut named)?;
+    ensure!(
+        status(&head)? == 403 && body == "sentinel cannot leave its destination",
+        "a sentinel as the tunnel's host: {head}{body}"
+    );
+
+    let events = proxy.drain();
+    ensure!(
+        events.iter().any(|event| {
+            event["fields"]["message"] == "proxy denied"
+                && event["fields"]["reason"] == "attachment not registered"
+                && event["fields"]["attachment"].is_null()
+        }),
+        "no denial event for the unregistered source"
+    );
+    for flow in events
+        .iter()
+        .filter(|event| event["fields"]["message"] == "proxy flow")
+    {
+        ensure!(
+            flow["fields"]["attachment"].is_string(),
+            "flow without attachment: {flow}"
+        );
+    }
+    for line in &proxy.seen {
+        for value in [&secret_a, &secret_b, &sentinel_a, &sentinel_b] {
+            ensure!(
+                !line.contains(value.as_str()),
+                "a log line holds a secret or sentinel: {line}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_request_without_the_sentinel_passes_unmodified_and_every_denial_is_logged() -> Result<()> {
+    install_provider();
+    let dir = tempfile::tempdir()?;
+    let upstream = Upstream::start(dir.path())?;
+    let mut proxy = Proxy::start(dir.path(), Some(&upstream.ca_file))?;
+    let port = upstream.port;
+    let (sentinel, secret) = (token()?, token()?);
+    let consumer = format!("c-{}", &token()?[..8]);
+    proxy.register(
+        CONSUMER_A,
+        &registration(&consumer, &json!([bearer(port, &sentinel)])),
+        &BTreeMap::from([("api_token", secret.as_str())]),
+    )?;
+    let mut a = tunnel(&proxy, CONSUMER_A, port)?.map_err(|code| anyhow::anyhow!("{code}"))?;
+    // A client's connectivity check carries no credential; it reaches upstream without one.
+    let (code, body) = request(&mut a, port, "")?;
+    ensure!(
+        code == 200 && body == "authorization=",
+        "an unauthenticated request: {code} {body}"
+    );
+    let (code, body) = request(&mut a, port, &format!("Bearer {sentinel}"))?;
+    ensure!(
+        code == 200 && body == format!("authorization=Bearer {secret}"),
+        "the sentinel after it: {code} {body}"
+    );
+    // The sentinel anywhere else in the request is refused, and logged.
+    write!(
+        a,
+        "GET /v1/messages HTTP/1.1\r\nHost: localhost:{port}\r\nX-Api-Key: {sentinel}\r\n\r\n"
+    )?;
+    a.flush()?;
+    let (head, body) = read_message(&mut a)?;
+    ensure!(
+        status(&head)? == 403 && body == "sentinel cannot leave its destination",
+        "{head}{body}"
+    );
+    proxy.wait_for(|event| {
+        event["fields"]["message"] == "proxy denied"
+            && event["fields"]["reason"] == "sentinel cannot leave its destination"
+            && event["fields"]["consumer"] == consumer.as_str()
+            && event["fields"]["status"] == 403
+    })?;
+    Ok(())
+}
+
+#[test]
+fn revocation_refuses_the_next_request_on_an_open_tunnel() -> Result<()> {
+    install_provider();
+    let dir = tempfile::tempdir()?;
+    let upstream = Upstream::start(dir.path())?;
+    let mut proxy = Proxy::start(dir.path(), Some(&upstream.ca_file))?;
+    let port = upstream.port;
+    let (sentinel, secret) = (token()?, token()?);
+    proxy.register(
+        CONSUMER_A,
+        &registration("revoked", &json!([bearer(port, &sentinel)])),
+        &BTreeMap::from([("api_token", secret.as_str())]),
+    )?;
+    let mut a = tunnel(&proxy, CONSUMER_A, port)?.map_err(|code| anyhow::anyhow!("{code}"))?;
+    let (code, _) = request(&mut a, port, &format!("Bearer {sentinel}"))?;
+    ensure!(code == 200, "before revocation: {code}");
+    proxy.revoke(CONSUMER_A)?;
+    let (code, body) = request(&mut a, port, &format!("Bearer {sentinel}"))?;
+    ensure!(
+        code == 403 && body == "attachment revoked",
+        "after revocation: {code} {body}"
+    );
+    // A new registration at the same address is another attachment, not this connection's.
+    proxy.register(
+        CONSUMER_A,
+        &registration("successor", &json!([bearer(port, &sentinel)])),
+        &BTreeMap::from([("api_token", secret.as_str())]),
+    )?;
+    let (code, _) = request(&mut a, port, &format!("Bearer {sentinel}"))?;
+    ensure!(
+        code == 403,
+        "an old tunnel served a new registration: {code}"
+    );
+    proxy.wait_for(|event| {
+        event["fields"]["message"] == "proxy denied"
+            && event["fields"]["reason"] == "attachment revoked"
+            && event["fields"]["consumer"] == "revoked"
+    })?;
+    Ok(())
+}
+
+#[test]
+fn plain_http_is_captured_byte_exact_and_sentinels_stay_at_their_destination() -> Result<()> {
+    install_provider();
+    let dir = tempfile::tempdir()?;
+    let upstream = TcpListener::bind("127.0.0.1:0")?;
+    let upstream_port = upstream.local_addr()?.port();
+    let mut proxy = Proxy::start(dir.path(), None)?;
+    let sentinel = token()?;
+    let consumer = format!("plain-{}", &token()?[..8]);
+    proxy.register(
+        CONSUMER_A,
+        &registration(&consumer, &json!([bearer(upstream_port + 1, &sentinel)])),
+        &BTreeMap::from([("api_token", "unused")]),
+    )?;
+    let server = std::thread::spawn(move || -> Result<()> {
+        let (mut socket, _) = upstream.accept()?;
+        socket.set_read_timeout(Some(TIMEOUT))?;
+        let mut request = Vec::new();
+        let mut byte = [0];
+        while !request.ends_with(b"\r\n\r\n") {
+            socket.read_exact(&mut byte)?;
+            request.push(byte[0]);
+        }
+        let mut body = [0; 4];
+        socket.read_exact(&mut body)?;
+        ensure!(body == [0, 255, 13, 10], "request bytes changed");
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n6\r\ndata: \r\n3\r\nok\n\r\n0\r\n\r\n")?;
+        Ok(())
+    });
+    let mut client = connect_from(CONSUMER_A, proxy.address)?;
+    write!(
+        client,
+        "POST http://127.0.0.1:{upstream_port}/messages HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 4\r\nConnection: close\r\n\r\n"
+    )?;
+    client.write_all(&[0, 255, 13, 10])?;
+    let mut response = String::new();
+    client.read_to_string(&mut response)?;
+    ensure!(response.starts_with("HTTP/1.1 200"), "{response}");
+    server
+        .join()
+        .map_err(|_| anyhow::anyhow!("upstream panicked"))??;
+    let attachment = format!("{consumer}.default.outbound");
+    let mut request_hex = String::new();
+    let mut response_hex = String::new();
+    let mut completed = 0;
+    while completed < 2 {
+        let event = proxy.wait_for(|event| {
+            event["fields"]["body_hex"].is_string() || event["fields"]["outcome"].is_string()
+        })?;
+        let fields = &event["fields"];
+        ensure!(
+            fields["attachment"] == attachment.as_str(),
+            "capture event: {event}"
+        );
+        ensure!(
+            fields["consumer"] == consumer.as_str(),
+            "capture event: {event}"
+        );
+        if let Some(chunk) = fields["body_hex"].as_str() {
+            if fields["direction"] == "request" {
+                request_hex.push_str(chunk);
+            } else {
+                response_hex.push_str(chunk);
+            }
+        }
+        if fields["outcome"] == "complete" {
+            completed += 1;
+        }
+    }
+    ensure!(request_hex == "00ff0d0a", "captured request: {request_hex}");
+    ensure!(
+        response_hex == "646174613a206f6b0a",
+        "captured response: {response_hex}"
+    );
+
+    // The sentinel in another header, over plain HTTP to its own destination,
+    // or in its own header headed elsewhere: each would carry the secret
+    // where it is not bound.
+    for (destination, header) in [
+        (format!("127.0.0.1:{upstream_port}"), "X-Token"),
+        (format!("localhost:{}", upstream_port + 1), "Authorization"),
+        (format!("127.0.0.1:{upstream_port}"), "Authorization"),
+    ] {
+        let mut leak = connect_from(CONSUMER_A, proxy.address)?;
+        let value = if header == "X-Token" {
+            sentinel.clone()
+        } else {
+            format!("Bearer {sentinel}")
+        };
+        write!(
+            leak,
+            "GET http://{destination}/ HTTP/1.1\r\nHost: {destination}\r\n{header}: {value}\r\nConnection: close\r\n\r\n"
+        )?;
+        let (head, body) = read_message(&mut leak)?;
+        ensure!(
+            status(&head)? == 403 && body == "sentinel cannot leave its destination",
+            "{destination} {header}: {head}{body}"
+        );
+    }
+    proxy.wait_for(|event| {
+        event["fields"]["message"] == "proxy denied"
+            && event["fields"]["reason"] == "sentinel cannot leave its destination"
+            && event["fields"]["host"] == "127.0.0.1"
+            && event["fields"]["attachment"] == attachment.as_str()
+    })?;
+    Ok(())
+}

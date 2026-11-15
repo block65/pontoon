@@ -4,6 +4,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 musl_target := arch() + "-unknown-linux-musl"
 bin := justfile_directory() / "target" / musl_target / "release" / "pontoon"
 agent := "--manifest-path crates/pontoon-agent/Cargo.toml"
+proxy := "--manifest-path crates/pontoon-proxy/Cargo.toml"
 
 # Show help
 default:
@@ -14,22 +15,26 @@ build:
     cargo build -q --release --locked --target {{musl_target}}
     @ls -l {{bin}}
 
-# Run both crates' tests
+# Run every crate's tests
 test:
     cargo test -q --locked
     cargo test -q --locked {{agent}}
+    cargo test -q --locked {{proxy}}
 
-# Check formatting and lints in both crates
+# Check formatting and lints in every crate
 lint:
     cargo fmt --check
     cargo fmt --check {{agent}}
+    cargo fmt --check {{proxy}}
     cargo clippy -q --locked --all-targets -- -D warnings
     cargo clippy -q --locked --all-targets {{agent}} -- -D warnings
+    cargo clippy -q --locked --all-targets {{proxy}} -- -D warnings
 
-# Format both crates
+# Format every crate
 fmt:
     cargo fmt
     cargo fmt {{agent}}
+    cargo fmt {{proxy}}
 
 # Run example checks against real VMs, all or the named ones (needs KVM, docker, and each example's `network up` as root)
 examples *names: build
