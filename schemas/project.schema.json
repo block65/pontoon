@@ -494,6 +494,24 @@
         "vsock": {
           "type": "boolean"
         },
+        "console": {
+          "type": "object",
+          "properties": {
+            "user": {
+              "type": "string",
+              "pattern": "^[a-z_][a-z0-9_-]{0,31}$",
+              "description": "Who the serial console's shell runs as; defaults to root."
+            },
+            "workdir": {
+              "type": "string",
+              "pattern": "^/[A-Za-z0-9._+@/-]+$",
+              "description": "Absolute guest directory the console shell starts in."
+            }
+          },
+          "required": [],
+          "additionalProperties": false,
+          "description": "The serial console's shell (pontoon console), under the stdlib init: its user, keeping the service environment, and its directory."
+        },
         "ports": {
           "type": "array",
           "items": {
@@ -549,7 +567,9 @@
                 "net.gw",
                 "mount.9p",
                 "mount.seed",
-                "pontoon.ports"
+                "pontoon.ports",
+                "console.user",
+                "console.dir"
               ]
             }
           },

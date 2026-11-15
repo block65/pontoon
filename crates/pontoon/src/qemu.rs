@@ -288,6 +288,13 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Option<String> {
             published.join(",")
         ));
     }
+    if let Some(console) = svc.get("console").and_then(Node::as_map) {
+        for (key, arg) in [("user", "console.user"), ("workdir", "console.dir")] {
+            if let Some(value) = console.get(key).and_then(Node::as_str) {
+                parts.push(format!("{arg}={value}"));
+            }
+        }
+    }
     if let Some(args) = svc.get("kernel_args").and_then(Node::as_map) {
         parts.extend(
             args.iter()

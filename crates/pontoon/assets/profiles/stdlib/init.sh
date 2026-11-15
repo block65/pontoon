@@ -10,6 +10,8 @@
 #   svc.start=a,b                          /svc/<name>/start.sh, backgrounded
 #   mount.9p=TAG:/DIR:ro,TAG:/DIR:rw       9p shares to mount (pontoon.yml mounts:)
 #   mount.seed=TAG,TAG                     of those, volumes to seed from the image while empty
+#   console.user=NAME                      who the console shell runs as (default root)
+#   console.dir=/DIR                       where the console shell starts
 # and the service environment from /mnt/share/.pontoon-env (see below).
 set -e
 
@@ -29,6 +31,8 @@ NET_GW=""
 NET_ROUTE=""
 SVC_PRE=""
 SVC_START=""
+CONSOLE_USER=""
+CONSOLE_DIR=""
 MOUNT_9P=""
 MOUNT_SEED=""
 
@@ -42,6 +46,8 @@ for arg in $(cat /proc/cmdline); do
         svc.start=*)      SVC_START="${arg#*=}" ;;
         mount.9p=*)       MOUNT_9P="${arg#*=}" ;;
         mount.seed=*)     MOUNT_SEED="${arg#*=}" ;;
+        console.user=*)   CONSOLE_USER="${arg#*=}" ;;
+        console.dir=*)    CONSOLE_DIR="${arg#*=}" ;;
     esac
 done
 
@@ -242,10 +248,27 @@ export TERM=xterm-256color ENV=/etc/profile.d/pontoon-prompt.sh
 trap '' INT QUIT TSTP
 exec < /dev/null
 
+# The console shell's user and directory (pontoon.yml console:). pontoon
+# allows only characters that need no quoting here. A user the image lacks
+# leaves the shell root's, said on the console, rather than respawning a
+# failing su forever.
+console_shell='exec sh -l'
+if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != root ]; then
+    if id "$CONSOLE_USER" >/dev/null 2>&1; then
+        # No -l: the shell keeps the service environment; su sets HOME and USER.
+        console_shell="exec su $CONSOLE_USER -s /bin/sh -c 'exec sh -l'"
+    else
+        echo "console: no user $CONSOLE_USER in this image; the shell is root's" > /dev/ttyS0
+    fi
+fi
+if [ -n "$CONSOLE_DIR" ]; then
+    console_shell="cd $CONSOLE_DIR 2>/dev/null; $console_shell"
+fi
+
 # Interactive shell on the serial console (ttyS0), respawned on exit. Opened
 # read-write: tmux and the like draw through stdin.
 while true; do
-    setsid -c sh -c 'stty sane; stty echo; exec sh -l' <> /dev/ttyS0 >&0 2>&0
+    setsid -c sh -c "stty sane; stty echo; $console_shell" <> /dev/ttyS0 >&0 2>&0
     echo "Shell exited, respawning..." > /dev/ttyS0
     sleep 1
 done

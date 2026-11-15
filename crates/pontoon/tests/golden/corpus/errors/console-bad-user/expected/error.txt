@@ -1,0 +1,1 @@
+error: vm: console.user must be a user name of lowercase letters, digits, _ and -, got 'max; reboot'

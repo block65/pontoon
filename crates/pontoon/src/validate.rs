@@ -30,12 +30,13 @@ const DEFAULTS_KEYS: [&str; 2] = ["kernel", "alpine"];
 const BUILD_KEYS: [&str; 2] = ["env", "directory"];
 const VSOCK_KEYS: [&str; 1] = ["cid_base"];
 const NETWORK_KEYS: [&str; 5] = ["subnet", "internal", "link", "egress", "host"];
-const SERVICE_KEYS: [&str; 14] = [
+const SERVICE_KEYS: [&str; 15] = [
     "layers",
     "memory",
     "cpus",
     "vsock",
     "ports",
+    "console",
     "kernel_args",
     "networks",
     "environment",
@@ -46,6 +47,7 @@ const SERVICE_KEYS: [&str; 14] = [
     "secrets",
     "attachments",
 ];
+const CONSOLE_KEYS: [&str; 2] = ["user", "workdir"];
 const MOUNT_KEYS: [&str; 3] = ["source", "target", "read_only"];
 /// Guest directories pontoon itself mounts, which a mount may not cover or replace.
 const GUEST_RESERVED: [&str; 3] = ["/mnt/share", "/run/secrets", "/svc"];
@@ -54,7 +56,7 @@ const VIRTIO_TRANSPORTS: usize = 8;
 /// Transports every VM takes: the virtio-serial device and the 9p share.
 const FIXED_TRANSPORTS: usize = 2;
 /// Kernel command-line keys pontoon writes; the rest are the user's.
-const RESERVED_KERNEL_ARGS: [&str; 9] = [
+const RESERVED_KERNEL_ARGS: [&str; 11] = [
     "console",
     "net.ifnames",
     "rdinit",
@@ -64,6 +66,8 @@ const RESERVED_KERNEL_ARGS: [&str; 9] = [
     "mount.9p",
     "mount.seed",
     crate::agent_proto::PORTS_ARG,
+    "console.user",
+    "console.dir",
 ];
 const ATTACHMENT_KEYS: [&str; 3] = ["ipv4_address", "gateway", "capture"];
 const HEALTHCHECK_KEYS: [&str; 5] = ["test", "interval", "timeout", "retries", "start_period"];
@@ -1076,6 +1080,53 @@ pub fn addresses(services: &Map) -> Result<()> {
                 );
             }
             seen.push((net, addr, vm));
+        }
+    }
+    Ok(())
+}
+
+/// `console`, when given, is `{user, workdir}`: who the serial console's
+/// shell runs as and where it starts. Both reach the guest's init on the
+/// kernel command line, so each is of characters it uses unquoted: a plain
+/// user name and a guest directory as a mount target is.
+///
+/// # Errors
+/// A service whose `console` is anything else.
+pub fn console(services: &Map) -> Result<()> {
+    for (vm, svc) in services_of(services) {
+        let Some(console) = svc.get("console") else {
+            continue;
+        };
+        let Some(console) = console.as_map() else {
+            bail!(
+                "{vm}: console must be a mapping of user and workdir, got {}",
+                console.repr()
+            );
+        };
+        known_keys(console, &CONSOLE_KEYS, &format!("{vm}.console"), "console")?;
+        if let Some(user) = console.get("user") {
+            let name = user.as_str().unwrap_or_default();
+            let plain = name.len() <= 32
+                && name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(&b));
+            if !plain {
+                bail!(
+                    "{vm}: console.user must be a user name of lowercase letters, digits, _ and -, \
+                     got {}",
+                    user.repr()
+                );
+            }
+        }
+        if let Some(workdir) = console.get("workdir") {
+            let Some(text) = workdir.as_str() else {
+                bail!(
+                    "{vm}: console.workdir must be a guest directory, got {}",
+                    workdir.repr()
+                );
+            };
+            guest_dir(text, &format!("{vm}: console.workdir"))?;
         }
     }
     Ok(())
