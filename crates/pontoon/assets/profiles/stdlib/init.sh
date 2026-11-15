@@ -174,9 +174,10 @@ export TERM=xterm-256color ENV=/etc/profile.d/pontoon-prompt.sh
 trap '' INT QUIT TSTP
 exec < /dev/null
 
-# Interactive shell on the serial console (ttyS0), respawned on exit
+# Interactive shell on the serial console (ttyS0), respawned on exit. Opened
+# read-write: tmux and the like draw through stdin.
 while true; do
-    setsid -c sh -c 'stty sane; stty echo; exec sh -l' < /dev/ttyS0 > /dev/ttyS0 2>&1
+    setsid -c sh -c 'stty sane; stty echo; exec sh -l' <> /dev/ttyS0 >&0 2>&0
     echo "Shell exited, respawning..." > /dev/ttyS0
     sleep 1
 done
