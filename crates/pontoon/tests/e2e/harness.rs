@@ -385,8 +385,7 @@ impl Range {
     pub fn networks_of(&self, vm: &str) -> Vec<String> {
         self.cfg["services"][vm]["networks"]
             .as_object()
-            .map(|nets| nets.keys().cloned().collect())
-            .unwrap_or_default()
+            .map_or_default(|nets| nets.keys().cloned().collect())
     }
 
     /// The address the topology gives `vm` on `network`.

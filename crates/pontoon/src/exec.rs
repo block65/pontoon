@@ -174,7 +174,6 @@ fn run(args: &ExecArgs, project: &Project) -> Result<i32> {
 }
 
 /// Run `pontoon exec` with the words after `exec`, loading the project with `load`.
-#[must_use]
 pub fn main(rest: &[OsString], load: impl FnOnce() -> Result<Project>) -> ExitCode {
     let args = match parse(rest) {
         Ok(Parsed::Run(args)) => args,

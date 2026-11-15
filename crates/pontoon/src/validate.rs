@@ -1366,7 +1366,7 @@ mod tests {
             &declared(&["home"]),
         )
         .unwrap();
-        assert!(sources.is_empty());
+        assert_eq!(sources, [] as [Source; 0]);
         place_volumes(&mut services, Ok(Path::new("/state/shop")), &sources).unwrap();
         let mounts = services.get("app").and_then(Node::as_map).unwrap();
         let Some(Node::Seq(mounts)) = mounts.get("mounts") else {

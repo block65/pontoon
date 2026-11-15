@@ -86,8 +86,7 @@ pub fn resolve_project_name(
     let directory = resolved
         .parent()
         .and_then(Path::file_name)
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|name| name.to_string_lossy().into_owned());
     let name = normalize_name(&directory);
     if name.is_empty() {
         bail!(

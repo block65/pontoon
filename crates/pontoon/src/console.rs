@@ -118,7 +118,6 @@ enum Ended {
 }
 
 /// Run `pontoon console` with the words after `console`, loading the project with `load`.
-#[must_use]
 pub fn main(rest: &[OsString], load: impl FnOnce() -> Result<Project>) -> ExitCode {
     let vm = match parse(rest) {
         Ok(Parsed::Attach(vm)) => vm,

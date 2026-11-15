@@ -167,7 +167,7 @@ impl Healthcheck {
     pub fn of(svc: &Map) -> Option<Self> {
         let hc = svc.get("healthcheck")?.as_map()?;
         let seconds = |key: &str| {
-            let value = hc.get(key).map(Node::to_text).unwrap_or_default();
+            let value = hc.get(key).map_or_default(Node::to_text);
             Duration::from_secs_f64(value.parse::<f64>().unwrap_or(0.0).max(0.0))
         };
         Some(Self {

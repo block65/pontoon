@@ -231,7 +231,7 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Option<String> {
             .get(net)
             .and_then(Node::as_map)
             .and_then(|cfg| cfg.get("subnet"));
-        let subnet = subnet.map(Node::to_text).unwrap_or_default();
+        let subnet = subnet.map_or_default(Node::to_text);
         let prefix = subnet.split('/').nth(1).unwrap_or("24");
         if let Some(addr) = field("ipv4_address").filter(|addr| addr.truthy()) {
             addresses.push(format!("eth{iface}:{}/{prefix}", addr.to_text()));

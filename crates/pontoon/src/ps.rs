@@ -157,8 +157,7 @@ fn write_networks(project: &Project, out: &mut impl Write) -> Result<()> {
                             Colour::Warn.paint(&label),
                             project
                                 .switch_log(net)
-                                .map(|log| log.display().to_string())
-                                .unwrap_or_default()
+                                .map_or_default(|log| log.display().to_string())
                         )?,
                     }
                 }

@@ -76,7 +76,7 @@ fn range() {
 
 /// redis-cli on `vm`, against `host` over the network or the VM's own server over loopback.
 fn cli(r: &Range, vm: &str, args: &str, host: Option<Ipv4Addr>) -> String {
-    let target = host.map(|host| format!("-h {host} ")).unwrap_or_default();
+    let target = host.map_or_default(|host| format!("-h {host} "));
     r.exec(vm, &format!("redis-cli {target}{args}"))
         .replace('\r', "")
 }

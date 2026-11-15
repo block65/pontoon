@@ -293,15 +293,13 @@ impl Host {
             .home
             .path()
             .join("run/pontoon/shared-egress/.attachments");
-        let mut names: Vec<String> = fs::read_dir(dir)
-            .map(|entries| {
-                entries
-                    .filter_map(Result::ok)
-                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                    .filter(|name| Path::new(name).extension().is_some_and(|ext| ext == "json"))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut names: Vec<String> = fs::read_dir(dir).map_or_default(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .filter(|name| Path::new(name).extension().is_some_and(|ext| ext == "json"))
+                .collect()
+        });
         names.sort();
         names
     }

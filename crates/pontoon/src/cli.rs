@@ -102,7 +102,6 @@ fn parse_args(raw: impl IntoIterator<Item = OsString>) -> Result<Parsed, lexopt:
 }
 
 /// Run pontoon with this process's arguments and environment.
-#[must_use]
 pub fn main() -> ExitCode {
     let args = match parse_args(std::env::args_os().skip(1)) {
         Ok(Parsed::Run(args)) => args,

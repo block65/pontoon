@@ -697,7 +697,7 @@ mod tests {
 
     #[test]
     fn with_no_uplink_nothing_is_accepted_or_masqueraded() {
-        assert!(rules(Hook::Nat, &lan(), &[], &[]).is_empty());
+        assert_eq!(rules(Hook::Nat, &lan(), &[], &[]), [] as [Vec<String>; 0]);
         assert!(
             rules(Hook::Forward, &lan(), &[], &[])
                 .iter()
@@ -735,7 +735,7 @@ pb6034-wan\t00000000\t00000000\t0001\t0\t0\t0\t00000000\t0\t0\t0
             uplinks(routes, &|iface| iface.starts_with("pb")),
             ["eth0", "wlan0"]
         );
-        assert!(uplinks("Iface\n", &|_| false).is_empty());
+        assert_eq!(uplinks("Iface\n", &|_| false), [] as [String; 0]);
     }
 
     #[test]

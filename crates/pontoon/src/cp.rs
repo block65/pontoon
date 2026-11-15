@@ -192,7 +192,6 @@ fn run(project: &Project, src: &OsStr, dest: &OsStr) -> Result<()> {
 }
 
 /// Run `pontoon cp` with the words after `cp`, loading the project with `load`.
-#[must_use]
 pub fn main(rest: &[OsString], load: impl FnOnce() -> Result<Project>) -> ExitCode {
     let (src, dest) = match rest {
         [flag] if flag == "-h" || flag == "--help" => {

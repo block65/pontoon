@@ -93,7 +93,7 @@ fn mtime_ns(path: &Path) -> Option<String> {
 /// generates afresh.
 #[must_use]
 pub fn current(project: &Project, vm: &str) -> Booted {
-    let mut env = service(project, vm).map(guest_env).unwrap_or_default();
+    let mut env = service(project, vm).map_or_default(guest_env);
     for output in project
         .compose
         .outputs
@@ -193,7 +193,7 @@ pub fn write(project: &Project, vm: &str, owner: Option<(u32, u32)>) -> Result<(
 /// The file cannot be cleared or written.
 pub fn write_guest_env(project: &Project, vm: &str, owner: Option<(u32, u32)>) -> Result<()> {
     let path = project.vm_dir(vm)?.join("share").join(GUEST_ENV);
-    let mut env = service(project, vm).map(guest_env).unwrap_or_default();
+    let mut env = service(project, vm).map_or_default(guest_env);
     let outputs = crate::attach::output_values(project, vm)?;
     env.push_str(&render_guest_env(
         outputs

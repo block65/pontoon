@@ -73,14 +73,12 @@ pub fn lock_holder(path: &Path) -> Option<i32> {
 /// A process's argv from /proc; empty when it has gone or cannot be read.
 #[must_use]
 pub fn proc_cmdline(pid: i32) -> Vec<String> {
-    std::fs::read(format!("/proc/{pid}/cmdline"))
-        .map(|raw| {
-            raw.split(|&b| b == 0)
-                .filter(|arg| !arg.is_empty())
-                .map(|arg| String::from_utf8_lossy(arg).into_owned())
-                .collect()
-        })
-        .unwrap_or_default()
+    std::fs::read(format!("/proc/{pid}/cmdline")).map_or_default(|raw| {
+        raw.split(|&b| b == 0)
+            .filter(|arg| !arg.is_empty())
+            .map(|arg| String::from_utf8_lossy(arg).into_owned())
+            .collect()
+    })
 }
 
 /// The guest name a QEMU argv was given with `-name`.

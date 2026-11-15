@@ -131,8 +131,7 @@ impl Project {
                 .get(network)
                 .and_then(Node::as_map)
                 .and_then(|cfg| cfg.get("subnet"))
-                .map(Node::to_text)
-                .unwrap_or_default();
+                .map_or_default(Node::to_text);
             Some(Cidr::parse(&subnet).ok_or_else(|| {
                 anyhow!("network {network}: subnet {subnet} is not an IPv4 ADDRESS/PREFIX")
             })?)

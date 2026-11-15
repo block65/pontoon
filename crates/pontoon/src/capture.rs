@@ -220,7 +220,6 @@ fn make_pipe(path: &Path) -> Result<OwnedFd> {
 }
 
 /// `pontoon __capture`: write each interface's frames until its QEMU closes its pipe.
-#[must_use]
 pub fn main(args: &[OsString]) -> ExitCode {
     match run(args) {
         Ok(()) => ExitCode::SUCCESS,

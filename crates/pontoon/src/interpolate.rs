@@ -136,7 +136,7 @@ impl Expander<'_> {
             .into_iter()
             .find(|op| rest.starts_with(op))
         else {
-            let unexpected: String = self.chars.get(i).map(char::to_string).unwrap_or_default();
+            let unexpected: String = self.chars.get(i).map_or_default(char::to_string);
             bail!(
                 "invalid interpolation format in {}: unexpected {} in ${{{name}",
                 repr_str(self.text),

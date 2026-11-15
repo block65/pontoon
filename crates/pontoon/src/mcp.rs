@@ -317,7 +317,6 @@ fn read_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<Line> {
 }
 
 /// Run `pontoon mcp` with the words after `mcp`, loading the project with `load` for each tool call.
-#[must_use]
 pub fn main(rest: &[OsString], load: &dyn Fn() -> Result<Project>) -> ExitCode {
     match rest {
         [] => {}

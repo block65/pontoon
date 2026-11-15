@@ -598,7 +598,6 @@ impl Switch {
 }
 
 /// `pontoon __switch`: run a switch until its socket goes.
-#[must_use]
 pub fn main(args: &[OsString]) -> ExitCode {
     match run(args) {
         Ok(()) => ExitCode::SUCCESS,
@@ -1093,8 +1092,11 @@ mod tests {
     fn runts_and_unknown_ports_go_nowhere() {
         let now = Instant::now();
         let mut switch = Switch::new(2, None);
-        assert!(switch.route(0, &[0xff; 13], now).is_empty());
-        assert!(switch.route(5, &frame(B, A, [8, 6], &[]), now).is_empty());
+        assert_eq!(switch.route(0, &[0xff; 13], now), [] as [usize; 0]);
+        assert_eq!(
+            switch.route(5, &frame(B, A, [8, 6], &[]), now),
+            [] as [usize; 0]
+        );
     }
 
     #[test]

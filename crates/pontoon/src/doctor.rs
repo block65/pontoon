@@ -162,7 +162,7 @@ fn qemu_netdev_backends() -> Vec<String> {
         .args(["-netdev", "help"])
         .stdin(std::process::Stdio::null())
         .output()
-        .map(|output| {
+        .map_or_default(|output| {
             String::from_utf8_lossy(&output.stdout)
                 .lines()
                 .skip(1)
@@ -170,7 +170,6 @@ fn qemu_netdev_backends() -> Vec<String> {
                 .filter(|line| !line.is_empty())
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 impl<W: Write> Report<'_, W> {
