@@ -33,7 +33,10 @@ fn range() {
         assert_eq!(status, 0, "{out}");
         assert!(out.starts_with('2') || out.starts_with('3'), "{out}");
     });
-    range.check("the host's loopback is not behind .254", host_loopback_unreachable);
+    range.check(
+        "the host's loopback is not behind .254",
+        host_loopback_unreachable,
+    );
     range.check("the host's own LAN address is denied", host_address_denied);
     range.check(".254 answers DNS and nothing else", |r| {
         let (status, out) = r.rc(VM, &format!("nc -z -w 3 {GATEWAY} 22"), 10);
