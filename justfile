@@ -36,15 +36,18 @@ fmt:
     cargo fmt {{agent}}
     cargo fmt {{proxy}}
 
-# Run example checks against real VMs, all or the named ones (needs KVM, docker, and each example's `network up` as root)
-examples *names: build
+# Run the real-VM tests of the example topologies, all or the named ones (needs KVM, QEMU and docker)
+integration *names: build
     #!/usr/bin/env bash
     set -euo pipefail
-    paths=()
-    for n in {{names}}; do paths+=("examples/$n"); done
-    PONTOON_BIN={{bin}} uv run pytest -v "${paths[@]:-examples}"
+    filters=()
+    for n in {{names}}; do filters+=("${n//-/_}::"); done
+    PONTOON_E2E=1 PONTOON_BIN={{bin}} cargo test -q --locked --test e2e -- --nocapture "${filters[@]}"
 
 # Rewrite the golden files from what pontoon produces now, after an intended change
 goldens:
     PONTOON_UPDATE_GOLDENS=1 cargo test -q --locked --test golden
     git status --short crates/pontoon/tests/golden
+
+# Compatibility alias for the former example test command
+examples *names: (integration names)

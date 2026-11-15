@@ -1,22 +1,11 @@
-__pycache__/
-*.pyc
-.pytest_cache/
-.venv/
+# Build artifacts (workspace, guest agent, and example VMs)
+target/
+**/vm/staging/
+**/vm/build/
 
-# Build artifacts
-vm/staging/
-vm/build/
-examples/*/vm/build/
-
-# Local-only notes / scratch
+# Local-only notes and scratch
 .local/
 
 # Editor / agent local config
 .claude/
 .mcp.json
-
-# Guest agent build output
-crates/pontoon-agent/target/
-
-# Rust build output
-/target/
