@@ -1,0 +1,720 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Pontoon project",
+  "description": "One project: a pontoon.yml, an explicit -f file, or an entry under projects in config.yml. inputs and exports are read only in config.yml projects; attachments are read in both, resolved against config.yml's projects.",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]*$",
+      "description": "Project name, after -p and PONTOON_PROJECT_NAME. Refused in a config.yml project, whose directory mapping names each instance."
+    },
+    "defaults": {
+      "type": "object",
+      "properties": {
+        "kernel": {
+          "type": "string",
+          "minLength": 1
+        },
+        "alpine": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [],
+      "additionalProperties": false,
+      "description": "Settings every service shares."
+    },
+    "build": {
+      "type": "object",
+      "properties": {
+        "env": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1
+          },
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number",
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "directory": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Build output directory, relative to the project configuration; defaults to vm/build."
+        }
+      },
+      "required": [],
+      "additionalProperties": false,
+      "description": "How pontoon build makes images."
+    },
+    "vsock": {
+      "type": "object",
+      "properties": {
+        "cid_base": {
+          "type": "integer",
+          "minimum": 3,
+          "maximum": 4294967294
+        }
+      },
+      "required": [],
+      "additionalProperties": false,
+      "description": "vsock CID allocation."
+    },
+    "services": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$",
+        "not": {
+          "enum": [
+            "compose",
+            "volumes"
+          ]
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/service"
+      },
+      "minProperties": 1,
+      "description": "The VMs, in order; a service's position numbers its MACs, TAPs and vsock CID."
+    },
+    "networks": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9_-]*$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/network"
+      },
+      "description": "The networks services attach to."
+    },
+    "volumes": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9_-]*$"
+      },
+      "additionalProperties": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {},
+        "additionalProperties": false,
+        "description": "One volume; it takes no settings."
+      },
+      "description": "Named volumes: directories pontoon keeps for the project at $XDG_STATE_HOME/pontoon/<project>/volumes/<name> (a central project's per instance), made 0700 by the first launch of a VM that mounts one, kept across restart and down, removed by down --purge without VM names. A mount names one as source: {volume: NAME}."
+    },
+    "inputs": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9_-]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "directory"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "additionalProperties": false,
+        "description": "One input: only directory inputs exist."
+      },
+      "description": "Directories a config.yml project takes from each directory mapping that runs it; refused in a pontoon.yml."
+    },
+    "attachments": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9_-]*$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/attachment"
+      },
+      "description": "Connections to exports of config.yml's shared projects, by name. Each consumer VM listing one gets its own isolated port on the export's segment, an address, and a sentinel for each credential its profile binds, generated at each launch; the selected profile must grant the export."
+    },
+    "exports": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9_-]*$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/export"
+      },
+      "description": "Read only in a config.yml project, which then runs as one shared instance named by its key, selected with -p from anywhere, and maps to no directory. Each export's service gets an interface on the export's segment at its first address, the CA directory mounted writable at /var/lib/pontoon-proxy/ca, PROXY_LISTEN, http-proxy started, and, unless it has one, a healthcheck that waits for the proxy."
+    }
+  },
+  "required": [
+    "services"
+  ],
+  "additionalProperties": false,
+  "patternProperties": {
+    "^x-": {}
+  },
+  "$defs": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]*$"
+    },
+    "absolutePath": {
+      "type": "string",
+      "pattern": "^/"
+    },
+    "port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "inputReference": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]*$"
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "additionalProperties": false,
+      "description": "The value a directory mapping gives one of the project's inputs."
+    },
+    "volumeReference": {
+      "type": "object",
+      "properties": {
+        "volume": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]*$"
+        }
+      },
+      "required": [
+        "volume"
+      ],
+      "additionalProperties": false,
+      "description": "One of the project's volumes."
+    },
+    "attachmentOutput": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "attachment": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]*$"
+            },
+            "output": {
+              "enum": [
+                "url",
+                "ca_bundle_path"
+              ]
+            }
+          },
+          "required": [
+            "attachment",
+            "output"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "attachment": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]*$"
+            },
+            "output": {
+              "const": "sentinel"
+            },
+            "binding": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]*$"
+            }
+          },
+          "required": [
+            "attachment",
+            "output",
+            "binding"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "description": "A value set at each launch from an attachment: url (the proxy), ca_bundle_path (the guest path of the proxy CA certificate), or sentinel (the generated value the proxy replaces with the secret the profile binds to the export's credential named by binding). pontoon config shows the reference, never the value."
+    },
+    "environment": {
+      "description": "Variables the service's VM gets, over its env_file entries. pontoon adds PONTOON_PROJECT_DIR, /<project> (a central project's instance), where mounts without a target go; a service may not set it.",
+      "oneOf": [
+        {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+          },
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null"
+                ]
+              },
+              {
+                "$ref": "#/$defs/attachmentOutput"
+              }
+            ]
+          }
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      ]
+    },
+    "envFileEntry": {
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "required": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "mount": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "$ref": "#/$defs/inputReference"
+            },
+            {
+              "$ref": "#/$defs/volumeReference"
+            }
+          ],
+          "description": "A host directory, absolute or relative to the project's configuration file; {volume: NAME}, one of the project's volumes, which the stdlib init seeds from the image's target directory while it is empty and writable; or {input: NAME}, an input of a config.yml project."
+        },
+        "target": {
+          "type": "string",
+          "pattern": "^/",
+          "description": "Absolute guest directory, other than /, of letters, digits and ._-+@, not overlapping another mount, /mnt/share, /run/secrets or /svc. Omitted, it is /<project>/<name>: the project's name (a central project's instance), then the volume's or input's name for {volume: NAME} or {input: NAME}, else the last component of the source as written. The default is checked as a written target is."
+        },
+        "read_only": {
+          "type": "boolean",
+          "description": "Whether the guest may only read it."
+        }
+      },
+      "required": [
+        "source",
+        "read_only"
+      ],
+      "additionalProperties": false,
+      "description": "A host directory mounted at target in the guest by the stdlib init, before any service starts, over 9p with tag m<index>. No source may lie inside, or resolve through, a writable source of the same project. A service's networks, mounts and vsock device together take at most 6 virtio devices."
+    },
+    "networkAttachment": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ipv4_address": {
+              "type": "string",
+              "minLength": 1
+            },
+            "gateway": {
+              "type": "string",
+              "minLength": 1
+            },
+            "capture": {
+              "oneOf": [
+                {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "snaplen": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 1
+                    }
+                  },
+                  "required": [],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "network": {
+      "type": "object",
+      "properties": {
+        "subnet": {
+          "type": "string",
+          "minLength": 1
+        },
+        "internal": {
+          "type": "boolean"
+        },
+        "link": {
+          "type": "boolean"
+        },
+        "egress": {
+          "type": "boolean"
+        },
+        "host": {
+          "type": "boolean",
+          "description": "Put the network on a host bridge with a TAP per VM interface, which needs CAP_NET_ADMIN to create, instead of Unix sockets between QEMUs."
+        }
+      },
+      "required": [],
+      "additionalProperties": false,
+      "not": {
+        "properties": {
+          "link": {
+            "const": true
+          },
+          "host": {
+            "const": true
+          }
+        },
+        "required": [
+          "link",
+          "host"
+        ]
+      },
+      "description": "Subnet accepts a CIDR or proposed auto allocation. Address validity and network conflicts require runtime validation."
+    },
+    "healthcheck": {
+      "type": "object",
+      "properties": {
+        "test": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          ]
+        },
+        "interval": {
+          "type": "string",
+          "minLength": 1
+        },
+        "timeout": {
+          "type": "string",
+          "minLength": 1
+        },
+        "retries": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "start_period": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "test"
+      ],
+      "additionalProperties": false
+    },
+    "service": {
+      "type": "object",
+      "properties": {
+        "layers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "memory": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cpus": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "vsock": {
+          "type": "boolean"
+        },
+        "kernel_args": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1,
+            "not": {
+              "enum": [
+                "console",
+                "net.ifnames",
+                "rdinit",
+                "net.hostname",
+                "net.ip",
+                "net.gw",
+                "mount.9p",
+                "mount.seed"
+              ]
+            }
+          },
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          },
+          "description": "Extra kernel command-line parameters. Keys pontoon writes itself are refused: console, net.ifnames, rdinit, net.hostname, net.ip, net.gw, mount.9p, mount.seed."
+        },
+        "networks": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]*$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/networkAttachment"
+          }
+        },
+        "environment": {
+          "$ref": "#/$defs/environment"
+        },
+        "env_file": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/envFileEntry"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/envFileEntry"
+              }
+            }
+          ]
+        },
+        "healthcheck": {
+          "$ref": "#/$defs/healthcheck"
+        },
+        "depends_on": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]*$"
+              }
+            },
+            {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]*$"
+              },
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "condition": {
+                    "enum": [
+                      "service_started",
+                      "service_healthy"
+                    ]
+                  }
+                },
+                "required": [
+                  "condition"
+                ],
+                "additionalProperties": false
+              }
+            }
+          ]
+        },
+        "secrets": {
+          "description": "Names of secrets this service asks for. Only a profile in the host's central configuration grants one; a project cannot define a secret's source.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/name"
+          },
+          "uniqueItems": true
+        },
+        "mounts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/mount"
+          },
+          "description": "Host directories pontoon mounts in the guest."
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]*$"
+          },
+          "uniqueItems": true,
+          "description": "The top-level attachments this service's VM uses, each an interface after its networks."
+        }
+      },
+      "required": [
+        "layers"
+      ],
+      "additionalProperties": false
+    },
+    "attachment": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]*$"
+        },
+        "export": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]*$"
+        },
+        "start": {
+          "const": "if-needed",
+          "description": "Start the shared project when it is not running; the default and only value."
+        }
+      },
+      "required": [
+        "project",
+        "export"
+      ],
+      "additionalProperties": false,
+      "description": "A request to attach to another project's export; the selected profile must grant it."
+    },
+    "export": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "http-proxy"
+        },
+        "service": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]*$"
+        },
+        "port": {
+          "$ref": "#/$defs/port",
+          "description": "The proxy's port; default 3128."
+        },
+        "network": {
+          "type": "object",
+          "properties": {
+            "isolation": {
+              "const": "per-attachment"
+            },
+            "access": {
+              "const": "proxy-only"
+            },
+            "subnet": {
+              "type": "string",
+              "pattern": "^[0-9.]+/(1[6-9]|2[0-8])$",
+              "description": "The segment between the proxy and its consumers; default 10.254.0.0/24. The proxy takes its first address, consumers the rest."
+            }
+          },
+          "required": [],
+          "additionalProperties": false,
+          "description": "The attachment segment. isolation and access take only the values shown, which are also the defaults."
+        },
+        "credentials": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]*$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/credential"
+          },
+          "description": "The credentials a profile may bind to secrets for this export's consumers, by name."
+        }
+      },
+      "required": [
+        "type",
+        "service"
+      ],
+      "additionalProperties": false,
+      "description": "An http-proxy export: its service must list the stdlib http-proxy layer."
+    },
+    "credential": {
+      "type": "object",
+      "description": "Where a credential goes: the one destination and header the proxy puts the bound secret in, in place of the consumer's sentinel. The sentinel anywhere else is refused. It says nothing of where consumers may connect, which is the providing project's networks' concern.",
+      "properties": {
+        "host": {
+          "type": "string",
+          "pattern": "^(\\*\\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$",
+          "description": "A lowercase host, or *.suffix for its subdomains."
+        },
+        "port": {
+          "$ref": "#/$defs/port",
+          "description": "Default 443."
+        },
+        "header": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The HTTP header the secret goes in."
+        },
+        "scheme": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Written before the secret, as in Bearer <secret>."
+        }
+      },
+      "required": [
+        "host",
+        "header"
+      ],
+      "additionalProperties": false
+    }
+  }
+}
