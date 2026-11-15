@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=../../../schemas/project.schema.json
+# DESIGN PROPOSAL: not runnable with the current CLI.
+# Same project shape as a central projects entry.
+services:
+  shell:
+    layers:
+    - ./layers/development
+    memory: 2g
+    cpus: 2
+    mounts:
+    - source: ./workspace
+      target: /work
+      read_only: false
+    attachments:
+    - outbound
+    environment:
+      HTTPS_PROXY:
+        attachment: outbound
+        output: url
+      SSL_CERT_FILE:
+        attachment: outbound
+        output: ca_bundle_path
+attachments:
+  outbound:
+    project: shared-egress
+    export: http
+    start: if-needed

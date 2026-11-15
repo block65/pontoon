@@ -1,0 +1,106 @@
+# yaml-language-server: $schema=../../../schemas/central.schema.json
+# DESIGN PROPOSAL: not accepted by the current Pontoon runtime.
+# Intended location: $XDG_CONFIG_HOME/pontoon/config.yml.
+# Paths are illustrative. No provider or workload names have special meaning.
+version: 1
+
+secrets:
+  work_api:
+    file: /home/alice/.local/share/pontoon/secrets/work-api
+  personal_api:
+    file: /home/alice/.local/share/pontoon/secrets/personal-api
+
+# Host-controlled grants. Project definitions cannot create or widen grants.
+profiles:
+  work:
+    attachments:
+      shared-egress.http:
+        bindings:
+          api-token: work_api
+  personal:
+    attachments:
+      shared-egress.http:
+        bindings:
+          api-token: personal_api
+
+projects:
+  shared-egress:
+    # One named instance, independent of any workspace directory.
+    defaults:
+      kernel: /home/alice/.local/share/pontoon/kernel/vmlinuz
+    networks:
+      wan:
+        egress: true
+        subnet: auto
+    services:
+      proxy:
+        memory: 256m
+        cpus: 1
+        layers: [/home/alice/.config/pontoon/layers/http-proxy]
+        networks:
+          wan: {ipv4_address: auto}
+    exports:
+      http:
+        service: proxy
+        # First concrete attachment integration; no arbitrary host hooks.
+        type: http-proxy
+        port: 3128
+        network:
+          isolation: per-attachment
+          access: proxy-only
+        # Each credential is bound to one destination and header; the proxy
+        # replaces its sentinel only there. Reachability is the networks' concern.
+        credentials:
+          api-token:
+            host: api.anthropic.com
+            port: 443
+            header: Authorization
+            scheme: Bearer
+
+  development:
+    # Instantiated separately for each mapped directory.
+    inputs:
+      workspace: {type: directory}
+    defaults:
+      kernel: /home/alice/.local/share/pontoon/kernel/vmlinuz
+    attachments:
+      outbound:
+        project: shared-egress
+        export: http
+        # Profile must grant this export; its bindings name the secrets.
+        start: if-needed
+    services:
+      shell:
+        memory: 2g
+        cpus: 2
+        layers: [/home/alice/.config/pontoon/layers/development]
+        mounts:
+          - source: {input: workspace}
+            target: /work
+            read_only: false
+        attachments: [outbound]
+        environment:
+          HTTP_PROXY: {attachment: outbound, output: url}
+          HTTPS_PROXY: {attachment: outbound, output: url}
+          SSL_CERT_FILE: {attachment: outbound, output: ca_bundle_path}
+          # Workload-specific environment variable; ordinary user configuration.
+          CLAUDE_CODE_OAUTH_TOKEN:
+            attachment: outbound
+            output: sentinel
+            binding: api-token
+
+# Explicit host-side selection; nested invocations use the nearest mapping.
+# Each entry names a distinct instance, even when definitions are reused.
+directories:
+  /home/alice/Projects/work/widget:
+    project: development
+    instance: widget-work
+    profile: work
+    inputs:
+      workspace: /home/alice/Projects/work/widget
+  /home/alice/Projects/personal/widget:
+    project: development
+    instance: widget-personal
+    profile: personal
+    inputs:
+      workspace: /home/alice/Projects/personal/widget
