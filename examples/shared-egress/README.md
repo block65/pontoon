@@ -13,7 +13,7 @@ host's central configuration; the analysed directories hold no pontoon files.
   service. It runs as one instance, `shared-egress`, for no directory.
 - `claude-analysis` attaches its `default` VM to that export. A directory
   pattern maps every directory under
-  `/home/alice/analyses/` to its own instance, `analysis-<dir>`, with that
+  `~/analyses/` to its own instance, `analysis-<dir>`, with that
   directory's `data` and `reports` as its inputs.
 
 The export defines one credential, `claude-token`, bound to the

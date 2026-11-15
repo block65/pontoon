@@ -41,7 +41,12 @@ impl Fixture {
 
     fn host(&self, text: &str) -> anyhow::Result<Host> {
         let path = self.write(text);
-        Host::from_text(&fs::read_to_string(&path).unwrap(), &path)
+        // The fixture's root stands for the owner's home.
+        Host::from_text(
+            &fs::read_to_string(&path).unwrap(),
+            &path,
+            Some(self.root.path()),
+        )
     }
 
     fn pontoon(&self, dir: &Path, args: &[&str]) -> Output {
@@ -197,7 +202,7 @@ fn malformed_patterns_are_refused() {
         (
             "inputs: {workspace: '{dir}'}",
             "inputs: {workspace: 'rel/{dir}'}",
-            "or start with {dir}",
+            "or one starting with {dir}",
         ),
         (
             "inputs: {workspace: '@/repos/special'}",
@@ -380,10 +385,8 @@ fn the_example_config_reads() {
     let example =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/shared-egress/config.yml");
     let fixture = Fixture::new(&["analyses/q3/data", "analyses/q3/reports"]);
-    let text = fs::read_to_string(example).unwrap().replace(
-        "/home/alice/analyses",
-        &fixture.path("analyses").to_string_lossy(),
-    );
+    // Read as written: the fixture's root stands for the owner's home, ~.
+    let text = fs::read_to_string(example).unwrap();
     let host = fixture.host(&text).unwrap();
     let mapping = host.mapping(&fixture.path("analyses/q3")).unwrap().unwrap();
     assert_eq!(mapping.instance, "analysis-q3");

@@ -239,7 +239,7 @@ secrets:
   claude-subscription:
     keychain: {account: default, credential: claude-subscription}
   db-password:
-    file: /home/alice/.local/share/pontoon/secrets/db-password   # absolute
+    file: ~/.local/share/pontoon/secrets/db-password   # absolute, or under ~/
   api-key:
     environment: API_KEY          # read from pontoon's own environment at launch
 profiles:
@@ -290,21 +290,22 @@ projects:
           - {source: {input: data}, read_only: true}       # /exports-2026/data
           - {source: {input: reports}, read_only: false}   # /exports-2026/reports
 directories:
-  /home/alice/exports/2026:
+  ~/exports/2026:
     project: analysis
     instance: exports-2026          # the project name: runtime files, logs, bridges, CIDs
     profile: personal
     inputs:
-      data: /home/alice/exports/2026/data
-      reports: /home/alice/exports/2026/reports
+      data: ~/exports/2026/data
+      reports: ~/exports/2026/reports
 ```
 
 - **Selection:** the mapping of the nearest mapped ancestor of the working directory applies, wherever under it pontoon runs; the mapped directory is the instance's workspace, the directory `vm_cp` copies from. Directories are compared with symbolic links resolved, and two keys naming one directory are an error, as are two mappings naming one instance. Moving a directory means changing its mapping.
 - **Authority:** a `pontoon.yml` under a mapped directory is ignored, with a warning. `-f FILE` bypasses mappings: the file runs as an unmapped project, granted only what `PONTOON_PROFILE` selects. Under a mapping, `-p`, `PONTOON_PROJECT_NAME` and `PONTOON_PROFILE` may repeat the mapping's instance and profile but not name others. A conflicting `-p` or `PONTOON_PROJECT_NAME` fails every command; a conflicting `PONTOON_PROFILE` fails those that read grants (`up`, `start`, `restart`, `config`, and MCP tools that launch), while `ps`, `logs`, `stop` and `down` still work. A mapping without `profile` grants nothing.
 - **Volumes:** a definition declares `volumes` as a `pontoon.yml` does; each instance keeps its own, under its own state directory.
-- **Inputs:** a definition declares its `inputs`, each `{type: directory}`; each mapping gives every declared input an absolute directory, and no others. `mounts` refer to them as `source: {input: NAME}`, and one without a `target` lands at `/<instance>/NAME`. A `pontoon.yml` cannot declare inputs.
+- **Inputs:** a definition declares its `inputs`, each `{type: directory}`; each mapping gives every declared input an absolute directory (or one under `~/`), and no others. `mounts` refer to them as `source: {input: NAME}`, and one without a `target` lands at `/<instance>/NAME`. A `pontoon.yml` cannot declare inputs.
 - **Paths:** relative paths in a definition (`layers/<name>`, `defaults.kernel`, `build.directory`, `env_file`, mount sources, a layer's `binary`) resolve from the directory holding `config.yml`. Without `build.directory`, images build to `$XDG_CACHE_HOME/pontoon/build/<project>` (`~/.cache/pontoon/...`), shared by the definition's instances. 
-- **Interpolation:** values interpolate from pontoon's own environment only. No `.env` is read: the workspace is the guest's to write.
+- **Home:** a `directories` key, an input and a secret's `file` may start with `~/`. `~` is the home the password database gives the configuration's owner (the caller under sudo), never `$HOME`, which sudo can leave as root's. Nothing else is expanded there, `$VAR` included: a mapping grants a profile, and an unset variable would widen what it grants to. `~user`, and any path holding `.` or `..`, are refused.
+- **Interpolation:** values in a definition interpolate from pontoon's own environment only. No `.env` is read: the workspace is the guest's to write.
 - **Not read:** `name` (the mapping's `instance` replaces it), and any `init.sh` beside `config.yml`: central projects boot the stdlib init.
 
 `pontoon config` shows the `mapping` (the `config.yml`, definition and mapped directory; `null` for a `pontoon.yml`). A central project is selected through a mapped directory, not by name, with two exceptions: a shared project (below) is selected by `-p NAME` from anywhere, and outside every mapped directory, `pontoon -p INSTANCE ps` and `pontoon -p INSTANCE down` act on the instance a mapping in `config.yml` still names, when `config.yml` owns that instance's runtime directory, so a moved directory's instance can still be stopped.
@@ -313,7 +314,7 @@ A `directories` key may hold one `*` in its last component. Each directory it ma
 
 ```yaml
 directories:
-  /home/alice/src/widget-*:          # every worktree beside the repository
+  ~/src/widget-*:                    # every worktree beside the repository
     project: development
     instance: widget-{name}          # widget-feature-x for widget-feature-x
     profile: work

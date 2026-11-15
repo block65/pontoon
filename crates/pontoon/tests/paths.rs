@@ -4,8 +4,8 @@ use std::path::Path;
 
 use pontoon::environ::Environ;
 use pontoon::paths::{
-    getuid, resolve, runtime_root_as, runtime_root_under, state_root, state_root_as,
-    valid_hostname, valid_name,
+    expand_home, getuid, has_dot_component, owner_home_as, resolve, runtime_root_as,
+    runtime_root_under, state_root, state_root_as, valid_hostname, valid_name,
 };
 
 fn env(pairs: &[(&str, &str)]) -> Environ {
@@ -155,4 +155,42 @@ fn real_root_uses_system_directories() {
         state_root_as(&root, 0).unwrap(),
         Path::new("/var/lib/pontoon")
     );
+}
+
+#[test]
+fn the_owner_s_home_is_the_password_database_s_never_home() {
+    let me = getuid();
+    let plain = owner_home_as(&env(&[]), me).expect("a home in the password database");
+    assert_eq!(
+        owner_home_as(&env(&[("HOME", "/elsewhere")]), me),
+        Some(plain.clone())
+    );
+    // Under sudo, the caller's home, not root's.
+    let sudo = env(&[("SUDO_UID", &me.to_string()), ("HOME", "/root")]);
+    assert_eq!(owner_home_as(&sudo, 0), Some(plain));
+}
+
+#[test]
+fn only_a_leading_tilde_expands_and_only_to_the_home_given() {
+    let home = Some(Path::new("/home/someone"));
+    assert_eq!(expand_home("~", home).unwrap(), "/home/someone");
+    assert_eq!(expand_home("~/a/b", home).unwrap(), "/home/someone/a/b");
+    assert_eq!(expand_home("/abs/~/x", home).unwrap(), "/abs/~/x");
+    assert_eq!(expand_home("rel/~", home).unwrap(), "rel/~");
+    for user in ["~root", "~root/x", "~x"] {
+        let error = expand_home(user, home).unwrap_err().to_string();
+        assert!(error.contains("~user is not supported"), "{user}: {error}");
+    }
+    let error = expand_home("~/x", None).unwrap_err().to_string();
+    assert!(error.contains("needs a home directory"), "{error}");
+}
+
+#[test]
+fn dot_components_are_found_wherever_they_are() {
+    for path in ["/a/../b", "/a/./b", "/a/..", "..", "/a/b/."] {
+        assert!(has_dot_component(path), "{path}");
+    }
+    for path in ["/a/b", "/a/..b", "/a/b.", "/a/.hidden", "/a//b"] {
+        assert!(!has_dot_component(path), "{path}");
+    }
 }

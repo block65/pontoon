@@ -18,7 +18,9 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use crate::environ::Environ;
 use crate::environment::is_exportable;
 use crate::export::{self, Export};
-use crate::paths::{config_root, owner_uid, resolve, valid_name};
+use crate::paths::{
+    config_root, expand_home, has_dot_component, owner_home, owner_uid, resolve, valid_name,
+};
 use crate::project::normalize_name;
 use crate::yaml::{self, Map, Node, repr_str};
 
@@ -104,15 +106,21 @@ impl Grants {
                 config.display()
             );
         };
-        Self::from_text(&text, &config, profile)
+        Self::from_text(&text, &config, owner_home(env).as_deref(), profile)
     }
 
-    /// The grants of `profile` in configuration text read from `config`.
+    /// The grants of `profile` in configuration text read from `config`, `~`
+    /// in it meaning `home`.
     ///
     /// # Errors
     /// The text does not validate, or has no such profile.
-    pub fn from_text(text: &str, config: &Path, profile: &str) -> Result<Self> {
-        Host::from_text(text, config)?.profile(profile)
+    pub fn from_text(
+        text: &str,
+        config: &Path,
+        home: Option<&Path>,
+        profile: &str,
+    ) -> Result<Self> {
+        Host::from_text(text, config, home)?.profile(profile)
     }
 
     /// The grant filling the secret a project asks for as `name`, if there is one.
@@ -350,17 +358,18 @@ impl Host {
         };
         let config = root.join(FILE_NAME);
         match read_private(&config, owner_uid(env))? {
-            Some(text) => Self::from_text(&text, &config).map(Some),
+            Some(text) => Self::from_text(&text, &config, owner_home(env).as_deref()).map(Some),
             None => Ok(None),
         }
     }
 
-    /// Configuration text read from `config`, validated.
+    /// Configuration text read from `config`, validated, `~` in its directory
+    /// mappings meaning `home`: the owner's, from the password database.
     ///
     /// # Errors
     /// The text does not validate.
-    pub fn from_text(text: &str, config: &Path) -> Result<Self> {
-        parse(text, config).map_err(|error| anyhow!("{}: {error:#}", config.display()))
+    pub fn from_text(text: &str, config: &Path, home: Option<&Path>) -> Result<Self> {
+        parse(text, config, home).map_err(|error| anyhow!("{}: {error:#}", config.display()))
     }
 
     /// The directory `config.yml` sits in, from which a central project's relative paths resolve.
@@ -654,7 +663,7 @@ fn read_private(path: &Path, uid: u32) -> Result<Option<String>> {
     Ok(Some(text))
 }
 
-fn parse(text: &str, config: &Path) -> Result<Host> {
+fn parse(text: &str, config: &Path, home: Option<&Path>) -> Result<Host> {
     let mut root = match yaml::parse(text)? {
         Some(Node::Map(root)) => root,
         None => bail!("the file is empty"),
@@ -668,7 +677,7 @@ fn parse(text: &str, config: &Path) -> Result<Host> {
     }
     let mut secrets = BTreeMap::new();
     for (name, definition) in named(root.remove("secrets"), "secrets", "a secret")? {
-        secrets.insert(name.clone(), source(&name, &definition)?);
+        secrets.insert(name.clone(), source(&name, &definition, home)?);
     }
     let mut projects = BTreeMap::new();
     let mut declared = BTreeMap::new();
@@ -702,8 +711,13 @@ fn parse(text: &str, config: &Path) -> Result<Host> {
             profile_definition(&name, &profile, &secrets, &exports)?,
         );
     }
-    let (directories, patterns) =
-        mappings(root.remove("directories"), &profiles, &declared, &exports)?;
+    let (directories, patterns) = mappings(
+        root.remove("directories"),
+        &profiles,
+        &declared,
+        &exports,
+        home,
+    )?;
     Ok(Host {
         config: config.to_owned(),
         secrets,
@@ -798,11 +812,16 @@ fn project_inputs(project: &Map, place: &str) -> Result<BTreeSet<String>> {
 /// absolute directory for each input that project declares. A pattern's
 /// instance holds `{name}`, where the part `*` matched goes, and its inputs
 /// may hold `{dir}`, where the matched directory goes.
+///
+/// A key or input may start with `~`, the owner's `home`. Nothing else is
+/// expanded: a mapping grants a profile, and an unset variable would widen
+/// the directories it grants to. No path may hold `.` or `..`.
 fn mappings(
     section: Option<Node>,
     profiles: &BTreeMap<String, Profile>,
     declared: &BTreeMap<String, BTreeSet<String>>,
     exports: &BTreeMap<String, BTreeMap<String, Export>>,
+    home: Option<&Path>,
 ) -> Result<(Vec<Mapping>, Vec<Pattern>)> {
     let map = match section {
         None => return Ok((Vec::new(), Vec::new())),
@@ -813,13 +832,32 @@ fn mappings(
     let mut mappings: Vec<Mapping> = Vec::new();
     let mut patterns: Vec<Pattern> = Vec::new();
     for (key, value) in map.iter() {
-        let Some(written) = key.as_str().filter(|path| Path::new(path).is_absolute()) else {
+        let Some(written) = key.as_str() else {
             bail!(
                 "directories: {} is not an absolute directory path",
                 key.repr()
             );
         };
-        match entry(written, value, profiles, declared, exports)? {
+        let path = expand_home(written, home)
+            .map_err(|error| anyhow!("directories: {}: {error:#}", key.repr()))?;
+        if !Path::new(&path).is_absolute() {
+            bail!(
+                "directories: {} is not an absolute directory path or one starting with ~/",
+                key.repr()
+            );
+        }
+        if has_dot_component(&path) {
+            bail!(
+                "directories: {} holds . or ..; write the directory it means",
+                key.repr()
+            );
+        }
+        let source = MappingKey {
+            written,
+            path: &path,
+            home,
+        };
+        match entry(&source, value, profiles, declared, exports)? {
             Entry::Pattern(pattern) => {
                 if let Some(other) = patterns.iter().find(|other| {
                     other.parent == pattern.parent
@@ -870,17 +908,26 @@ enum Entry {
     Pattern(Pattern),
 }
 
-/// The `directories` entry `written`: `value` checked against the profiles,
+/// A `directories` key: as written, the absolute path it means, and the
+/// home a `~` in its inputs means.
+struct MappingKey<'a> {
+    written: &'a str,
+    path: &'a str,
+    home: Option<&'a Path>,
+}
+
+/// The `directories` entry `source`: `value` checked against the profiles,
 /// the projects' declared inputs and which projects export.
 fn entry(
-    written: &str,
+    source: &MappingKey<'_>,
     value: &Node,
     profiles: &BTreeMap<String, Profile>,
     declared: &BTreeMap<String, BTreeSet<String>>,
     exports: &BTreeMap<String, BTreeMap<String, Export>>,
 ) -> Result<Entry> {
+    let written = source.written;
     let place = format!("directories.{written}");
-    let glob = split_pattern(written).map_err(|error| anyhow!("{place}: {error}"))?;
+    let glob = split_pattern(source.path).map_err(|error| anyhow!("{place}: {error}"))?;
     let Some(value) = value.as_map() else {
         bail!(
             "{place} must be a mapping with project and instance, got {}",
@@ -908,7 +955,7 @@ fn entry(
     {
         bail!("{place}.profile names {profile}, which profiles does not define");
     }
-    let inputs = mapping_inputs(value, &place, &project, wanted, glob.is_some())?;
+    let inputs = mapping_inputs(value, &place, &project, wanted, glob.is_some(), source.home)?;
     if let Some(glob) = glob {
         return Pattern::new(glob, written, value, project, profile, inputs)
             .map(Entry::Pattern)
@@ -930,7 +977,7 @@ fn entry(
         );
     }
     Ok(Entry::Exact(Mapping {
-        directory: resolve(Path::new(written)),
+        directory: resolve(Path::new(source.path)),
         written: written.to_owned(),
         project,
         instance,
@@ -957,14 +1004,16 @@ fn mapping_name(value: &Map, place: &str, key: &str) -> Result<Option<String>> {
     }
 }
 
-/// A mapping's `inputs`: an absolute directory, or in a pattern's one that
-/// may start with `{dir}`, for each input `project` declares, and no others.
+/// A mapping's `inputs`: an absolute directory, one starting with `~/` (the
+/// owner's `home`), or in a pattern's one that may start with `{dir}`, for
+/// each input `project` declares, and no others. None may hold `.` or `..`.
 fn mapping_inputs(
     value: &Map,
     place: &str,
     project: &str,
     wanted: &BTreeSet<String>,
     pattern: bool,
+    home: Option<&Path>,
 ) -> Result<BTreeMap<String, String>> {
     let mut inputs = BTreeMap::new();
     for (name, path) in named(
@@ -975,14 +1024,30 @@ fn mapping_inputs(
         if !wanted.contains(&name) {
             bail!("{place}.inputs.{name}: project {project} declares no input {name}");
         }
-        let absolute = |path: &&str| {
+        let expanded = match path.as_str() {
+            Some(text) => Some(
+                expand_home(text, home)
+                    .map_err(|error| anyhow!("{place}.inputs.{name}: {error:#}"))?,
+            ),
+            None => None,
+        };
+        let absolute = |path: &String| {
             Path::new(path).is_absolute() || (pattern && path.starts_with(DIR_PLACEHOLDER))
         };
-        match path.as_str().filter(absolute) {
-            Some(path) => inputs.insert(name, path.to_owned()),
+        match expanded.filter(absolute) {
+            Some(expanded) if has_dot_component(&expanded) => bail!(
+                "{place}.inputs.{name} holds . or ..; write the directory it means, got {}",
+                path.repr()
+            ),
+            Some(expanded) => inputs.insert(name, expanded),
             None => bail!(
-                "{place}.inputs.{name} must be an absolute directory path{}, got {}",
-                if pattern { " or start with {dir}" } else { "" },
+                "{place}.inputs.{name} must be an absolute directory path, one starting with \
+                 ~/{}, got {}",
+                if pattern {
+                    ", or one starting with {dir}"
+                } else {
+                    ""
+                },
                 path.repr()
             ),
         };
@@ -1051,8 +1116,8 @@ fn known_keys(map: &Map, known: &[&str], place: &str) -> Result<()> {
     Ok(())
 }
 
-/// A secret's one source.
-fn source(name: &str, definition: &Node) -> Result<Source> {
+/// A secret's one source. A `file` path may start with `~/`, the owner's `home`.
+fn source(name: &str, definition: &Node, home: Option<&Path>) -> Result<Source> {
     let place = format!("secrets.{name}");
     let Some(definition) = definition.as_map() else {
         bail!(
@@ -1074,9 +1139,22 @@ fn source(name: &str, definition: &Node) -> Result<Source> {
         return keychain_attributes(&place, attributes).map(Source::Keychain);
     }
     if let Some(file) = definition.get("file") {
-        return match file.as_str().filter(|path| Path::new(path).is_absolute()) {
+        let expanded = match file.as_str() {
+            Some(text) => {
+                Some(expand_home(text, home).map_err(|error| anyhow!("{place}.file: {error:#}"))?)
+            }
+            None => None,
+        };
+        return match expanded.filter(|path| Path::new(path).is_absolute()) {
+            Some(path) if has_dot_component(&path) => bail!(
+                "{place}.file holds . or ..; write the file it means, got {}",
+                file.repr()
+            ),
             Some(path) => Ok(Source::File(PathBuf::from(path))),
-            None => bail!("{place}.file must be an absolute path, got {}", file.repr()),
+            None => bail!(
+                "{place}.file must be an absolute path or one starting with ~/, got {}",
+                file.repr()
+            ),
         };
     }
     // The one key left, known_keys and the length check having passed.

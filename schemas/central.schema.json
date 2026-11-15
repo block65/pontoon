@@ -47,9 +47,9 @@
             }
           },
           "file": {
-            "description": "Absolute path to a file holding the secret.",
+            "description": "Path to a file holding the secret: absolute, or starting with ~/, the owner's home from the password database (never $HOME). No . or .. components.",
             "type": "string",
-            "pattern": "^/"
+            "pattern": "^(/|~/)"
           },
           "environment": {
             "type": "string",
@@ -143,8 +143,8 @@
       "type": "object",
       "propertyNames": {
         "type": "string",
-        "pattern": "^/",
-        "description": "An absolute directory path, or one whose last component holds one *; it and everything under it map here."
+        "pattern": "^(/|~/|~$)",
+        "description": "An absolute directory path, or one starting with ~/ (the owner's home from the password database, never $HOME; no other expansion), optionally with one * in its last component; it and everything under it map here. No . or .. components."
       },
       "additionalProperties": {
         "description": "One instance of a definition.",
@@ -174,9 +174,9 @@
               "description": "An input the definition declares."
             },
             "additionalProperties": {
-              "description": "An absolute path to an existing directory; in a pattern's mapping it may start with {dir}, the matched directory.",
+              "description": "An absolute path to an existing directory, or one starting with ~/ (the owner's home); in a pattern's mapping it may start with {dir}, the matched directory. No . or .. components.",
               "type": "string",
-              "pattern": "^(/|\\{dir\\})"
+              "pattern": "^(/|~/|\\{dir\\})"
             }
           }
         },

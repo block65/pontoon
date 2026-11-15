@@ -25,7 +25,7 @@ fn error(yml: &str) -> String {
 }
 
 fn grants(config: &str, profile: &str) -> anyhow::Result<Grants> {
-    Grants::from_text(config, Path::new("/cfg/config.yml"), profile)
+    Grants::from_text(config, Path::new("/cfg/config.yml"), None, profile)
 }
 
 fn grant_error(config: &str) -> String {
@@ -258,4 +258,28 @@ fn config_shows_the_profile_and_each_grant_but_never_where_a_secret_is_kept() {
     );
     env.set("PONTOON_PROFILE", "nope");
     assert!(format!("{:#}", show(&env).unwrap_err()).contains("does not define"));
+}
+
+#[test]
+fn a_secret_file_may_start_with_the_owner_s_home_and_nothing_else() {
+    let config = "version: 1\nsecrets:\n  db: {file: '~/keys/db'}\nprofiles:\n  p: {grants: {db: {secret: db}}}\n";
+    let home = Some(Path::new("/home/someone"));
+    let granted = Grants::from_text(config, Path::new("/cfg/config.yml"), home, "p").unwrap();
+    assert_eq!(
+        granted.require("db").unwrap().source,
+        Source::File("/home/someone/keys/db".into())
+    );
+    for (file, said) in [
+        ("~root/keys/db", "~user is not supported"),
+        ("~/keys/../../etc/shadow", "holds . or .."),
+        ("keys/db", "an absolute path or one starting with ~/"),
+        ("$HOME/keys/db", "an absolute path or one starting with ~/"),
+    ] {
+        let config = config.replace("~/keys/db", file);
+        let error = format!(
+            "{:#}",
+            Grants::from_text(&config, Path::new("/cfg/config.yml"), home, "p").unwrap_err()
+        );
+        assert!(error.contains(said), "{file}: {error}");
+    }
 }

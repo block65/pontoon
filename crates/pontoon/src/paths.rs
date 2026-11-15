@@ -223,6 +223,45 @@ fn user_dir(env: &Environ, process_uid: u32, var: &str, fallback: &[&str]) -> Re
         .join(APP))
 }
 
+/// The home directory of the user whose files these are (the sudo caller
+/// under sudo), from the password database: never `$HOME`, which under sudo
+/// can be root's. What `~` means in the host's configuration.
+#[must_use]
+pub fn owner_home(env: &Environ) -> Option<PathBuf> {
+    owner_home_as(env, getuid())
+}
+
+/// [`owner_home`] for a process running as `process_uid`.
+#[must_use]
+pub fn owner_home_as(env: &Environ, process_uid: u32) -> Option<PathBuf> {
+    home_dir(owner_uid_as(env, process_uid))
+}
+
+/// `written` with a leading `~` (alone, or followed by `/`) replaced by
+/// `home`; any other text as it is.
+///
+/// # Errors
+/// `~user`, which is not supported, or a `~` with no `home` to put there.
+pub fn expand_home(written: &str, home: Option<&Path>) -> Result<String> {
+    let Some(rest) = written.strip_prefix('~') else {
+        return Ok(written.to_owned());
+    };
+    if !(rest.is_empty() || rest.starts_with('/')) {
+        bail!("~user is not supported; write ~/ for your own home, or an absolute path");
+    }
+    let Some(home) = home else {
+        bail!("~ needs a home directory, and the password database has none for this user");
+    };
+    Ok(format!("{}{rest}", home.display()))
+}
+
+/// Whether `path` holds a `.` or `..` component, which a path the host's
+/// configuration grants by must not: it would not say where it leads.
+#[must_use]
+pub fn has_dot_component(path: &str) -> bool {
+    path.split('/').any(|part| part == "." || part == "..")
+}
+
 /// The user's home directory from the password database.
 fn home_dir(uid: u32) -> Option<PathBuf> {
     nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(uid))

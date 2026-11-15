@@ -91,7 +91,7 @@ projects:
 
 directories:
   # Every directory under analyses/ is its own instance, named analysis-<dir>.
-  /home/alice/analyses/*:
+  ~/analyses/*:
     project: claude-analysis
     instance: analysis-{name}
     profile: personal

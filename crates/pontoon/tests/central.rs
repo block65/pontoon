@@ -57,7 +57,12 @@ impl Fixture {
 
     fn host(&self, text: &str) -> anyhow::Result<Host> {
         let path = self.config(text);
-        Host::from_text(&fs::read_to_string(&path).unwrap(), &path)
+        // The fixture's root stands for the owner's home.
+        Host::from_text(
+            &fs::read_to_string(&path).unwrap(),
+            &path,
+            Some(self.root.path()),
+        )
     }
 
     fn vars(&self) -> Vec<(&'static str, String)> {
@@ -252,6 +257,38 @@ fn conflicting_or_incomplete_mappings_are_refused() {
             "  '@/work/other': {project: plain, instance: a, attachments: {}}\n",
             "unknown key 'attachments'",
         ),
+        (
+            "  '~root/work': {project: plain, instance: a}\n",
+            "~user is not supported",
+        ),
+        (
+            "  '~work': {project: plain, instance: a}\n",
+            "~user is not supported",
+        ),
+        (
+            "  '~/work/../..': {project: plain, instance: a}\n",
+            "holds . or ..",
+        ),
+        (
+            "  '@/work/./other': {project: plain, instance: a}\n",
+            "holds . or ..",
+        ),
+        (
+            "  '$HOME/work': {project: plain, instance: a}\n",
+            "is not an absolute directory path or one starting with ~/",
+        ),
+        (
+            "  '${HOME}/work/*': {project: plain, instance: 'a-{name}'}\n",
+            "is not an absolute directory path or one starting with ~/",
+        ),
+        (
+            "  '@/work/other': {project: dev, instance: a, inputs: {ws: '~/work/../../etc'}}\n",
+            "inputs.ws holds . or ..",
+        ),
+        (
+            "  '@/work/other': {project: dev, instance: a, inputs: {ws: '~nobody/x'}}\n",
+            "inputs.ws: ~user is not supported",
+        ),
     ] {
         let out = error(fixture.host(&format!("{base}directories:\n{directories}")));
         assert!(out.contains(expected), "{directories}: {out}");
@@ -268,6 +305,87 @@ fn conflicting_or_incomplete_mappings_are_refused() {
         let out = error(fixture.host(&format!("version: 1\nprojects:\n{projects}")));
         assert!(out.contains(expected), "{projects}: {out}");
     }
+}
+
+#[test]
+fn a_tilde_means_the_owner_s_home_in_keys_patterns_and_inputs() {
+    let fixture = Fixture::new();
+    let host = fixture
+        .host(
+            "version: 1\nprojects:\n  dev:\n    inputs: {ws: {type: directory}}\n    \
+             services: {vm: {layers: [shell]}}\ndirectories:\n  \
+             '~/work/other': {project: dev, instance: other, inputs: {ws: '~/work/other'}}\n  \
+             '~/work/w*': {project: dev, instance: 'w-{name}', inputs: {ws: '{dir}/src'}}\n",
+        )
+        .unwrap();
+    let other = host
+        .mapping(&fixture.path("work/other"))
+        .unwrap()
+        .expect("~/work/other maps");
+    assert_eq!(other.instance, "other");
+    assert_eq!(
+        other.inputs["ws"],
+        fs::canonicalize(fixture.path("work/other")).unwrap()
+    );
+    let widget = host
+        .mapping(&fixture.path("work/widget/sub"))
+        .unwrap()
+        .expect("~/work/w* matches widget");
+    assert_eq!(widget.instance, "w-idget");
+    assert_eq!(
+        widget.inputs["ws"],
+        fs::canonicalize(fixture.path("work/widget"))
+            .unwrap()
+            .join("src")
+    );
+}
+
+#[test]
+fn without_a_home_a_tilde_is_an_error_not_a_relative_path() {
+    let fixture = Fixture::new();
+    let path = fixture.config(
+        "version: 1\nprojects: {plain: {services: {vm: {layers: [shell]}}}}\ndirectories:\n  \
+         '~/work': {project: plain, instance: a}\n",
+    );
+    let out = error(Host::from_text(
+        &fs::read_to_string(&path).unwrap(),
+        &path,
+        None,
+    ));
+    assert!(out.contains("~ needs a home directory"), "{out}");
+}
+
+#[test]
+fn cli_a_tilde_is_the_password_database_s_home_whatever_home_says() {
+    // This crate's directory, written under ~, maps; HOME points elsewhere.
+    let Some(home) = pontoon::paths::owner_home(&Environ::default()) else {
+        println!("skipped: no home in the password database");
+        return;
+    };
+    let crate_dir = fs::canonicalize(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let Ok(below) = crate_dir.strip_prefix(fs::canonicalize(&home).unwrap()) else {
+        println!("skipped: the crate is not under the home directory");
+        return;
+    };
+    let fixture = Fixture::new();
+    fixture.config(&format!(
+        "version: 1\nprojects: {{plain: {{services: {{vm: {{layers: [shell]}}}}}}}}\n\
+         directories:\n  '~/{}': {{project: plain, instance: tilde-test}}\n",
+        below.display()
+    ));
+    let out = Command::new(env!("CARGO_BIN_EXE_pontoon"))
+        .arg("config")
+        .current_dir(&crate_dir)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .envs(fixture.vars())
+        .env("HOME", fixture.path("work"))
+        .output()
+        .unwrap();
+    let config: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
+        panic!("{}", String::from_utf8_lossy(&out.stderr));
+    });
+    assert_eq!(config["name"], "tilde-test", "~ is not $HOME");
 }
 
 #[test]
