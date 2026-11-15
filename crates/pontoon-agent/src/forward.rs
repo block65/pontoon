@@ -67,7 +67,10 @@ fn published(cmdline: &str) -> Vec<u16> {
 
 fn serve(stream: Stream, allowed: &[u16]) {
     let mut port = [0u8; 2];
-    if stream.read_exact_within(&mut port, REQUEST_TIMEOUT).is_err() {
+    if stream
+        .read_exact_within(&mut port, REQUEST_TIMEOUT)
+        .is_err()
+    {
         return;
     }
     let port = u16::from_be_bytes(port);
