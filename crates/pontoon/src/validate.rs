@@ -30,11 +30,12 @@ const DEFAULTS_KEYS: [&str; 2] = ["kernel", "alpine"];
 const BUILD_KEYS: [&str; 2] = ["env", "directory"];
 const VSOCK_KEYS: [&str; 1] = ["cid_base"];
 const NETWORK_KEYS: [&str; 5] = ["subnet", "internal", "link", "egress", "host"];
-const SERVICE_KEYS: [&str; 13] = [
+const SERVICE_KEYS: [&str; 14] = [
     "layers",
     "memory",
     "cpus",
     "vsock",
+    "ports",
     "kernel_args",
     "networks",
     "environment",
@@ -53,7 +54,7 @@ const VIRTIO_TRANSPORTS: usize = 8;
 /// Transports every VM takes: the virtio-serial device and the 9p share.
 const FIXED_TRANSPORTS: usize = 2;
 /// Kernel command-line keys pontoon writes; the rest are the user's.
-const RESERVED_KERNEL_ARGS: [&str; 8] = [
+const RESERVED_KERNEL_ARGS: [&str; 9] = [
     "console",
     "net.ifnames",
     "rdinit",
@@ -62,6 +63,7 @@ const RESERVED_KERNEL_ARGS: [&str; 8] = [
     "net.gw",
     "mount.9p",
     "mount.seed",
+    crate::agent_proto::PORTS_ARG,
 ];
 const ATTACHMENT_KEYS: [&str; 3] = ["ipv4_address", "gateway", "capture"];
 const HEALTHCHECK_KEYS: [&str; 5] = ["test", "interval", "timeout", "retries", "start_period"];
@@ -108,7 +110,7 @@ pub fn top_level_keys(root: &Map) -> Result<()> {
     Ok(())
 }
 
-fn known_keys(map: &Map, known: &[&str], place: &str, what: &str) -> Result<()> {
+pub(crate) fn known_keys(map: &Map, known: &[&str], place: &str, what: &str) -> Result<()> {
     if let Some(unknown) = map
         .keys()
         .find(|key| key.as_str().is_none_or(|key| !known.contains(&key)))

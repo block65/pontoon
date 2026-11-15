@@ -493,6 +493,46 @@
         "vsock": {
           "type": "boolean"
         },
+        "ports": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535
+              },
+              {
+                "type": "string",
+                "pattern": "^((\\[[0-9A-Fa-f:.]+\\]|[0-9.]+):)?([0-9]{1,5}:)?[0-9]{1,5}$"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "target": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535,
+                    "description": "The guest TCP port, reached on the guest's loopback."
+                  },
+                  "published": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535,
+                    "description": "The host port; defaults to target."
+                  },
+                  "host_ip": {
+                    "type": "string",
+                    "description": "The host address to listen on; defaults to 127.0.0.1."
+                  }
+                },
+                "required": ["target"],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "description": "Guest TCP ports published on the host: PORT, HOST_PORT:PORT, HOST_IP:HOST_PORT:PORT (an IPv6 HOST_IP in brackets) or {target, published, host_ip}. Unnamed, the host port is the guest's and the address 127.0.0.1. Relayed over vsock to the guest's loopback; gives the VM a vsock device."
+        },
         "kernel_args": {
           "type": "object",
           "propertyNames": {
@@ -507,7 +547,8 @@
                 "net.ip",
                 "net.gw",
                 "mount.9p",
-                "mount.seed"
+                "mount.seed",
+                "pontoon.ports"
               ]
             }
           },

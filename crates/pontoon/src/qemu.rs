@@ -276,6 +276,18 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Option<String> {
     if !seeded.is_empty() {
         parts.push(format!("mount.seed={}", seeded.join(",")));
     }
+    let published: Vec<String> = crate::publish::ports(svc)
+        .iter()
+        .map(|port| port.target.to_string())
+        .collect();
+    if !published.is_empty() {
+        // The guest agent relays these alone, whoever on the host connects.
+        parts.push(format!(
+            "{}={}",
+            crate::agent_proto::PORTS_ARG,
+            published.join(",")
+        ));
+    }
     if let Some(args) = svc.get("kernel_args").and_then(Node::as_map) {
         parts.extend(
             args.iter()

@@ -316,6 +316,7 @@ impl Compose {
         validate::captures(&mut compose.services)?;
         validate::addresses(&compose.services)?;
         validate::vsock(&compose.services)?;
+        crate::publish::normalize(&mut compose.services)?;
         validate::transports(&compose.services)?;
         normalize_healthchecks(&mut compose.services)?;
         normalize_depends_on(&mut compose.services)?;

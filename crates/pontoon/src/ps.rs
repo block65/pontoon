@@ -11,6 +11,7 @@ use crate::runtime::{CONSOLE_LOG, OtherProject, QEMU_LOG};
 use crate::socknet::Wiring;
 use crate::term::{Colour, printable};
 use crate::vmstate::VmState;
+use crate::yaml::Node;
 
 /// What the guest init prints once it has booted; the console log holds it from then on.
 pub const BOOT_TOKEN: &[u8] = b"BOOT_COMPLETE_V2";
@@ -108,6 +109,7 @@ pub fn ps(project: &Project, vms: &[String], uid: u32, out: &mut impl Write) -> 
                         " (not booted: no boot token on its console yet)"
                     }
                 )?;
+                write_ports(project, vm, out)?;
             }
             (_, Some((_, pid))) => writeln!(
                 out,
@@ -200,6 +202,28 @@ fn write_other_projects(others: &[OtherProject], out: &mut impl Write) -> Result
             other.running,
             other.owner
         )?;
+    }
+    Ok(())
+}
+
+/// A running VM's published ports, and whether their relay runs.
+fn write_ports(project: &Project, vm: &str, out: &mut impl Write) -> Result<()> {
+    let Some(svc) = project.compose.services.get(vm).and_then(Node::as_map) else {
+        return Ok(());
+    };
+    let ports = crate::publish::ports(svc);
+    if ports.is_empty() {
+        return Ok(());
+    }
+    let shown: Vec<String> = ports.iter().map(ToString::to_string).collect();
+    match crate::publish::publisher_pid(project, vm) {
+        Some(pid) => writeln!(out, "      ports {} (relay pid={pid})", shown.join(", "))?,
+        None => writeln!(
+            out,
+            "      ports {} {}",
+            shown.join(", "),
+            Colour::Warn.paint("(relay not running; `pontoon restart` brings it back)")
+        )?,
     }
     Ok(())
 }

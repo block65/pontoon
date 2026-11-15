@@ -126,6 +126,7 @@ pub fn main() -> ExitCode {
         crate::switch::COMMAND => return crate::switch::main(&args.rest),
         // Likewise, one per VM with captures.
         crate::capture::COMMAND => return crate::capture::main(&args.rest),
+        crate::publish::COMMAND => return crate::publish::main(&args.rest),
         _ => {}
     }
     if !args.rest.is_empty() && command != "network" && !commands::COMMANDS.contains(&command) {

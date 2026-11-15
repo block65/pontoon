@@ -795,10 +795,22 @@ fn launch_vm(
         .with_context(|| format!("cannot create {}", log_path.display()))?;
     give_to_owner(&log_path, owner)?;
     let pass = links.iter().map(|(_, fd)| fd.as_raw_fd()).collect();
+    // A published address someone else holds fails the launch before QEMU starts.
+    let listeners = crate::publish::bind(project, vm)?;
     // QEMU connects to its capture sockets as it starts, so their process is already listening.
     let mut capture = crate::capture::start(project, vm, &log, run_as, owner)?;
     let mut child = spawn(&argv, &log, pass, run_as)?;
-    let started = await_pidfile(&mut child, &project.pid_file(vm)?, &log_path, "QEMU");
+    let started =
+        await_pidfile(&mut child, &project.pid_file(vm)?, &log_path, "QEMU").and_then(|pid| {
+            crate::publish::start(project, vm, pid, listeners, (&log, &log_path), run_as)
+                .with_context(|| format!("publishing {vm}'s ports"))
+                .map(|_| pid)
+                .inspect_err(|_| {
+                    // A VM never runs without the ports it publishes.
+                    let _ = child.kill();
+                    let _ = child.wait();
+                })
+        });
     if started.is_err()
         && let Some(capture) = &mut capture
     {

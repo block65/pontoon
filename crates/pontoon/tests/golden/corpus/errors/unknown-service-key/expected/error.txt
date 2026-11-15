@@ -1,1 +1,1 @@
-error: vm: unknown key 'mcp'; a service takes layers, memory, cpus, vsock, kernel_args, networks, environment, env_file, healthcheck, depends_on, mounts, secrets, attachments
+error: vm: unknown key 'mcp'; a service takes layers, memory, cpus, vsock, ports, kernel_args, networks, environment, env_file, healthcheck, depends_on, mounts, secrets, attachments

@@ -42,6 +42,7 @@ pub mod newc;
 pub mod paths;
 pub mod project;
 pub mod ps;
+pub mod publish;
 pub mod qemu;
 pub mod random;
 pub mod readiness;
@@ -54,7 +55,10 @@ pub mod spawn;
 pub mod switch;
 pub mod term;
 pub mod validate;
+// vsock streams and their relay, from the guest agent's own source as for agent_proto.
 pub mod vmstate;
+#[path = "../../pontoon-agent/src/vsock.rs"]
+pub mod vsock;
 pub mod yaml;
 
 /// The package version, followed by the git commit it was built from when built from a checkout:
