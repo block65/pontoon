@@ -1,0 +1,6 @@
+# curl to try the uplink, and the gateway as resolver: .254 forwards DNS to
+# the host's own resolver.
+packages:
+  - curl
+configs:
+  - etc/resolv.conf

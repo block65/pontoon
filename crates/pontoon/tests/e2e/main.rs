@@ -9,6 +9,7 @@ mod pcap;
 mod agent_sandbox;
 mod app_db;
 mod cache_cluster;
+mod egress;
 mod nat_office;
 mod quickstart;
 mod shared_egress;

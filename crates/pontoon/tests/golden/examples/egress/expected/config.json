@@ -1,0 +1,39 @@
+{
+  "name": "egress",
+  "profile": null,
+  "mapping": null,
+  "defaults": {
+    "kernel": "{repo}/target/examples/kernel/vmlinuz",
+    "alpine": "3.21"
+  },
+  "networks": {
+    "uplink": {
+      "subnet": "10.20.12.0/24",
+      "egress": true
+    }
+  },
+  "services": {
+    "egress-client": {
+      "memory": "64m",
+      "cpus": 1,
+      "layers": [
+        "base",
+        "client"
+      ],
+      "networks": {
+        "uplink": {
+          "ipv4_address": "10.20.12.10",
+          "gateway": "10.20.12.254"
+        }
+      },
+      "environment": {
+        "PONTOON_PROJECT_DIR": "/egress"
+      }
+    }
+  },
+  "secrets": {},
+  "build": {
+    "directory": "../../target/examples/egress"
+  },
+  "vsock": {}
+}
