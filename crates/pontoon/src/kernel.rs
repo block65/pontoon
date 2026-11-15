@@ -1,32 +1,95 @@
 //! `pontoon build-kernel`: build the guest kernel from its embedded Dockerfile.
+//!
+//! A project that does not name a kernel in `defaults.kernel` boots the one
+//! in the user's cache, `$XDG_CACHE_HOME/pontoon/kernel/<key>/vmlinuz`, which
+//! every such project shares. `<key>` digests the embedded build definition,
+//! so a pontoon whose kernel definition changed boots a kernel built from it,
+//! never one left by an earlier pontoon.
 
+use std::fmt::Write as _;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use anyhow::{Context, Result};
+use sha2::{Digest as _, Sha256};
 
 use crate::assets::{self, KERNEL_CONTEXT};
 use crate::compose::Compose;
-use crate::initrd::{TempDir, build_dir, docker_build, local_output};
+use crate::environ::Environ;
+use crate::initrd::{TempDir, docker_build, local_output};
+use crate::paths::cache_root;
 use crate::yaml::Node;
 
-/// Where the project boots its kernel from: `defaults.kernel`, else `vm/build/vmlinuz` beside pontoon.yml.
+/// The cache directory every key's kernel is kept under.
+const KERNEL_DIR: &str = "kernel";
+
+/// Where the project boots its kernel from: `defaults.kernel`, which loading
+/// a project fills with [`default_kernel`] when it names none.
 #[must_use]
 pub fn kernel_path(compose: &Compose) -> PathBuf {
-    match compose.defaults.get("kernel").and_then(Node::as_str) {
-        Some(kernel) if !kernel.is_empty() => PathBuf::from(kernel),
-        _ => build_dir(compose).join("vmlinuz"),
+    // INVARIANT: Compose::load and Compose::central set defaults.kernel; an
+    // empty path, never booted, fails the launch's existence check.
+    compose
+        .defaults
+        .get("kernel")
+        .and_then(Node::as_str)
+        .map_or_else(PathBuf::new, PathBuf::from)
+}
+
+/// The digest of the embedded kernel build definition: every file's path,
+/// mode and contents. 16 hex digits, enough to tell definitions apart.
+#[must_use]
+pub fn definition_key() -> String {
+    let mut digest = Sha256::new();
+    for (path, asset) in assets::under(KERNEL_CONTEXT) {
+        digest.update(path.as_bytes());
+        digest.update([0]);
+        digest.update(asset.mode.to_le_bytes());
+        digest.update((asset.data.len() as u64).to_le_bytes());
+        digest.update(asset.data);
     }
+    digest.finalize()[..8]
+        .iter()
+        .fold(String::with_capacity(16), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
+}
+
+/// The directory the kernels of every definition are cached in.
+///
+/// # Errors
+/// The user has no cache directory: no `XDG_CACHE_HOME` and no home.
+pub fn cache_dir(env: &Environ) -> Result<PathBuf> {
+    Ok(cache_root(env)?.join(KERNEL_DIR))
+}
+
+/// The kernel a project boots when `defaults.kernel` names none: this
+/// definition's, in the user's cache.
+///
+/// # Errors
+/// The user has no cache directory.
+pub fn default_kernel(env: &Environ) -> Result<PathBuf> {
+    Ok(cache_dir(env)?.join(definition_key()).join("vmlinuz"))
 }
 
 /// Build the kernel to [`kernel_path`], its config beside it as `<name>.config`.
 ///
 /// An existing kernel is kept unless `rebuild`; when rebuilding, the old
-/// kernel stays in place until the new one is built.
+/// kernel stays in place until the new one is built. Building the cached
+/// default removes the cache's kernels of other definitions but the most
+/// recently built one, so going back and forth between two pontoons (an
+/// installed one and a development build) does not rebuild each time.
 ///
 /// # Errors
 /// The build fails or its output cannot be moved into place.
-pub fn build_kernel(compose: &Compose, rebuild: bool, status: &mut impl Write) -> Result<()> {
+pub fn build_kernel(
+    compose: &Compose,
+    env: &Environ,
+    rebuild: bool,
+    status: &mut impl Write,
+) -> Result<()> {
     let vmlinuz = kernel_path(compose);
     if vmlinuz.exists() && !rebuild {
         writeln!(
@@ -58,5 +121,43 @@ pub fn build_kernel(compose: &Compose, rebuild: bool, status: &mut impl Write) -
             .with_context(|| format!("cannot move the built {built} to {}", dest.display()))?;
     }
     writeln!(status, "build-kernel: done → {}", vmlinuz.display())?;
+    if default_kernel(env).is_ok_and(|default| default == vmlinuz) {
+        for removed in prune(dir)? {
+            writeln!(
+                status,
+                "build-kernel: removed the kernel of an older definition, {}",
+                removed.display()
+            )?;
+        }
+    }
     Ok(())
+}
+
+/// Remove the kernel directories beside `current` but the most recently
+/// built one; the directories removed.
+fn prune(current: &Path) -> Result<Vec<PathBuf>> {
+    let Some(cache) = current.parent() else {
+        return Ok(Vec::new());
+    };
+    let mut others: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(cache)
+        .with_context(|| format!("cannot list {}", cache.display()))?
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            if path == current || !path.is_dir() {
+                return None;
+            }
+            let built = std::fs::metadata(path.join("vmlinuz"))
+                .and_then(|meta| meta.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            Some((built, path))
+        })
+        .collect();
+    others.sort_by_key(|(built, _)| std::cmp::Reverse(*built));
+    let mut removed = Vec::new();
+    for (_, path) in others.into_iter().skip(1) {
+        std::fs::remove_dir_all(&path)
+            .with_context(|| format!("cannot remove {}", path.display()))?;
+        removed.push(path);
+    }
+    Ok(removed)
 }

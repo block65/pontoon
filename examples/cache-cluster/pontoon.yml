@@ -3,7 +3,6 @@ build:
   directory: ../../target/examples/cache-cluster
 
 defaults:
-  kernel: ../../target/examples/kernel/vmlinuz
   alpine: "3.21"
 
 networks:

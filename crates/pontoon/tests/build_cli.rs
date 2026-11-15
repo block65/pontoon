@@ -91,6 +91,7 @@ impl Fixture {
             .env("XDG_RUNTIME_DIR", self.dir.path().join("run"))
             .env("XDG_STATE_HOME", self.dir.path().join("state"))
             .env("XDG_CONFIG_HOME", self.dir.path().join("config"))
+            .env("XDG_CACHE_HOME", self.dir.path().join("cache"))
             .envs(env.iter().copied())
             .output()
             .unwrap()
@@ -457,15 +458,72 @@ fn build_kernel_writes_where_defaults_kernel_points_and_keeps_it() {
 }
 
 #[test]
-fn build_kernel_without_defaults_kernel_writes_beside_pontoon_yml() {
+fn build_kernel_without_defaults_kernel_fills_the_shared_cache_for_its_definition() {
     let fixture =
         Fixture::new(&KERNEL_ONLY.replace("defaults:\n  kernel: ../shared/vmlinuz\n", ""));
     let output = fixture.build(&["build-kernel"], &[]);
     assert!(output.status.success(), "{}", stderr(&output));
-    assert_eq!(
-        fs::read(fixture.build_dir().join("vmlinuz")).unwrap(),
-        b"new kernel"
+    let cached = fixture
+        .dir
+        .path()
+        .join("cache/pontoon/kernel")
+        .join(pontoon::kernel::definition_key());
+    assert_eq!(fs::read(cached.join("vmlinuz")).unwrap(), b"new kernel");
+    assert!(cached.join("vmlinuz.config").exists());
+    assert!(
+        !fixture.build_dir().join("vmlinuz").exists(),
+        "no kernel in the project's folder"
     );
+}
+
+#[test]
+fn building_the_shared_kernel_keeps_one_older_definition_and_removes_the_rest() {
+    let fixture =
+        Fixture::new(&KERNEL_ONLY.replace("defaults:\n  kernel: ../shared/vmlinuz\n", ""));
+    let cache = fixture.dir.path().join("cache/pontoon/kernel");
+    for (key, age) in [
+        ("0000000000000001", 300),
+        ("0000000000000002", 100),
+        ("0000000000000003", 200),
+    ] {
+        fs::create_dir_all(cache.join(key)).unwrap();
+        let file = cache.join(key).join("vmlinuz");
+        fs::write(&file, key).unwrap();
+        let built = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(built)
+            .unwrap();
+    }
+    let output = fixture.build(&["build-kernel"], &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let mut left: Vec<String> = fs::read_dir(&cache)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    let mut expected = vec![
+        "0000000000000002".to_owned(),
+        pontoon::kernel::definition_key(),
+    ];
+    expected.sort();
+    assert_eq!(
+        left, expected,
+        "the current and the most recently built other"
+    );
+
+    // A kernel named in defaults.kernel prunes nothing.
+    let named = Fixture::new(KERNEL_ONLY);
+    let other = named
+        .dir
+        .path()
+        .join("cache/pontoon/kernel/0000000000000009");
+    fs::create_dir_all(&other).unwrap();
+    let output = named.build(&["build-kernel"], &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(other.exists());
 }
 
 #[test]

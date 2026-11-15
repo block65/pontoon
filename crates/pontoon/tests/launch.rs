@@ -236,7 +236,13 @@ impl Range {
         fs::write(dir.path().join("pontoon.yml"), topology).unwrap();
         let build = dir.path().join("vm/build");
         fs::create_dir_all(&build).unwrap();
-        fs::write(build.join("vmlinuz"), b"").unwrap();
+        // The shared kernel, in this range's own cache.
+        let kernel = dir
+            .path()
+            .join("cache/pontoon/kernel")
+            .join(pontoon::kernel::definition_key());
+        fs::create_dir_all(&kernel).unwrap();
+        fs::write(kernel.join("vmlinuz"), b"").unwrap();
         for vm in ["a", "b", "c"] {
             fs::write(build.join(format!("initrd-{vm}.gz")), b"").unwrap();
         }
@@ -262,6 +268,10 @@ impl Range {
             (
                 "XDG_CONFIG_HOME".to_owned(),
                 dir.path().join("config").display().to_string(),
+            ),
+            (
+                "XDG_CACHE_HOME".to_owned(),
+                dir.path().join("cache").display().to_string(),
             ),
             (
                 "FAKE_QEMU_RECORD".to_owned(),
@@ -290,6 +300,15 @@ impl Range {
             env,
             tmpfs_run,
         }
+    }
+
+    /// The kernel the range's project boots: the shared one, in its cache.
+    fn kernel(&self) -> PathBuf {
+        self.dir
+            .path()
+            .join("cache/pontoon/kernel")
+            .join(pontoon::kernel::definition_key())
+            .join("vmlinuz")
     }
 
     fn pontoon(&self, args: &[&str], extra: &[(&str, &str)]) -> Output {
@@ -474,15 +493,15 @@ fn launch_leaves_private_records_and_the_environment_in_the_share() {
     );
     assert_eq!(fs::metadata(&env).unwrap().mode() & 0o777, 0o600);
     let booted = fs::read_to_string(run_dir.join("c/booted")).unwrap();
-    let mtime_ns = |name: &str| {
-        let meta = fs::metadata(range.dir.path().join("vm/build").join(name)).unwrap();
+    let mtime_ns = |path: PathBuf| {
+        let meta = fs::metadata(path).unwrap();
         i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec())
     };
     assert!(
         booted.starts_with(&format!(
             "initrd_mtime_ns {}\nkernel_mtime_ns {}\nenv ",
-            mtime_ns("initrd-c.gz"),
-            mtime_ns("vmlinuz")
+            mtime_ns(range.dir.path().join("vm/build/initrd-c.gz")),
+            mtime_ns(range.kernel())
         )),
         "{booted}"
     );
@@ -552,7 +571,7 @@ fn up_leaves_vms_whose_kernel_was_rebuilt_running_and_reports_them() {
     range.ok(&["up"], &[]);
     let pid = range.pid("c");
     std::thread::sleep(Duration::from_millis(20));
-    fs::write(range.dir.path().join("vm/build/vmlinuz"), b"rebuilt").unwrap();
+    fs::write(range.kernel(), b"rebuilt").unwrap();
     let out = range.ok(&["up"], &[]);
     assert!(
         out.contains(
@@ -579,7 +598,7 @@ fn up_does_not_report_a_kernel_a_booted_record_predating_it_omits() {
         .collect();
     fs::write(&record, old.concat()).unwrap();
     std::thread::sleep(Duration::from_millis(20));
-    fs::write(range.dir.path().join("vm/build/vmlinuz"), b"rebuilt").unwrap();
+    fs::write(range.kernel(), b"rebuilt").unwrap();
     let out = range.ok(&["up"], &[]);
     assert!(
         out.contains("up: kernel rebuilt since launch for a b;"),
@@ -737,7 +756,7 @@ fn missing_kernel_or_initrd_is_reported_before_anything_runs() {
         out.contains("error: initrds not built for: b — run `pontoon build` first"),
         "{out}"
     );
-    fs::remove_file(range.dir.path().join("vm/build/vmlinuz")).unwrap();
+    fs::remove_file(range.kernel()).unwrap();
     assert!(
         range
             .fails(&["up"], &[])

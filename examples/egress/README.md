@@ -26,7 +26,7 @@ internet.
 
 ```sh
 cd examples/egress
-pontoon build-kernel                 # one-time, into ../../target/examples/kernel/, shared
+pontoon build-kernel                 # one-time, into ~/.cache/pontoon/kernel/, shared
 pontoon build
 pontoon up
 pontoon exec egress-client "curl -sSI https://example.com/ | head -1"    # through passt

@@ -2,7 +2,9 @@
   "name": "egress",
   "profile": null,
   "mapping": null,
-  "defaults": {},
+  "defaults": {
+    "kernel": "{kernel}/vmlinuz"
+  },
   "networks": {
     "out": {
       "subnet": "10.40.0.0/24",

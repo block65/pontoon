@@ -38,4 +38,4 @@ configurations retain historical paths and require adjustment before reuse.
 ## Build output
 
 Each topology sets `build.directory` to `target/examples/<name>/` at the
-repository root. The shared kernel lives in `target/examples/kernel/`.
+repository root. They boot the kernel every project that names none shares, in `~/.cache/pontoon/kernel/`.

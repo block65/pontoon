@@ -2,7 +2,9 @@
   "name": "healthcheck",
   "profile": null,
   "mapping": null,
-  "defaults": {},
+  "defaults": {
+    "kernel": "{kernel}/vmlinuz"
+  },
   "networks": {
     "lan": {
       "subnet": "10.33.0.0/24"

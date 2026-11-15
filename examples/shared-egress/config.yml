@@ -1,7 +1,8 @@
 # yaml-language-server: $schema=../../schemas/central.schema.json
 # The host's $XDG_CONFIG_HOME/pontoon/config.yml (~/.config/pontoon/config.yml),
 # or the parts of it to merge into an existing one. Relative paths resolve
-# from the directory holding it: layers/<name> and kernel/.
+# from the directory holding it: layers/<name>. The kernel is the one every
+# project that names none shares, in ~/.cache/pontoon/kernel/.
 version: 1
 
 secrets:
@@ -22,7 +23,6 @@ projects:
   shared-egress:
     defaults:
       alpine: "3.23"
-      kernel: kernel/vmlinuz
     networks:
       wan:
         subnet: 10.214.11.0/24
@@ -63,7 +63,6 @@ projects:
       reports: {type: directory}
     defaults:
       alpine: "3.23"
-      kernel: kernel/vmlinuz
     attachments:
       outbound:
         project: shared-egress

@@ -64,7 +64,9 @@ const CLIENT_LAYER: &str = "packages: [curl]\n";
 
 /// The host configuration for this run.
 fn config(root: &Path, tls: &Path) -> String {
-    let kernel = repo_root().join("target/examples/kernel/vmlinuz");
+    // The kernel every project shares, in the real cache: this run's own cache
+    // holds only its images.
+    let kernel = shared_kernel();
     let build = repo_root().join("target/examples/shared-egress");
     let root = root.display();
     let kernel = kernel.display();
@@ -193,7 +195,7 @@ impl Host {
             failures: Vec::new(),
             _serial: serial,
         };
-        if !repo_root().join("target/examples/kernel/vmlinuz").exists() {
+        if !shared_kernel().exists() {
             host.ok(&Where::Shared, &["build-kernel"], BUILD_TIMEOUT);
         }
         host.ok(&Where::Shared, &["build"], BUILD_TIMEOUT);
@@ -684,4 +686,10 @@ fn forced_down_cuts_consumers_off_their_next_up_restores_them(h: &mut Host) {
     assert!(out.contains("registered again"), "{out}");
     let (_, out) = h.fetch(&h.widget, "restored", &sentinel);
     assert!(out.ends_with("200"), "{out}");
+}
+
+/// The kernel projects that name none boot: this pontoon's, in the user's cache.
+fn shared_kernel() -> std::path::PathBuf {
+    let env: pontoon::environ::Environ = std::env::vars().collect();
+    pontoon::kernel::default_kernel(&env).expect("a cache directory for the shared kernel")
 }

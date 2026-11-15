@@ -119,6 +119,15 @@ fn run(case: &Path, spec: &Value, runtime_home: &Path) -> (Outcome, PathBuf) {
 fn placeholders(text: &str, base: &Path, runtime_home: &Path) -> String {
     let mut text = text.to_owned();
     for (path, name) in [
+        // The shared kernel: under the cache HOME gives, keyed by the
+        // kernel's definition, which would otherwise churn every golden.
+        (
+            format!(
+                "/golden-home/.cache/pontoon/kernel/{}",
+                pontoon::kernel::definition_key()
+            ),
+            "{kernel}",
+        ),
         (format!("{}/pontoon", runtime_home.display()), "{run_root}"),
         (
             format!("{}/pontoon", state_home(runtime_home).display()),

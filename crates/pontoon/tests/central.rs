@@ -1007,6 +1007,22 @@ fn cli_a_conflicting_profile_fails_only_what_reads_grants() {
 }
 
 #[test]
+fn a_writable_mount_over_the_cache_cannot_reach_the_shared_kernel() {
+    let fixture = Fixture::new();
+    fs::create_dir_all(fixture.path("cache")).unwrap();
+    let env = fixture.env();
+    let config = "version: 1\nprojects:\n  dev:\n    services:\n      vm:\n        \
+                  layers: [shell]\n        \
+                  mounts: [{source: '@/cache', target: /c, read_only: false}]\n\
+                  directories:\n  '@/work/other': {project: dev, instance: other}\n";
+    let out = error(fixture.project(config, "work/other", &env));
+    assert!(
+        out.contains("the kernel") && out.contains("cache/pontoon/kernel"),
+        "the kernel no project names is protected like a named one: {out}"
+    );
+}
+
+#[test]
 fn a_secret_file_or_kernel_reached_through_a_writable_mount_is_refused() {
     let fixture = Fixture::new();
     fs::create_dir_all(fixture.path("keys")).unwrap();

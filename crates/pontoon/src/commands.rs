@@ -140,7 +140,7 @@ pub fn run(project: &Project, command: &str, args: Vec<OsString>, env: &Environ)
         "down" => crate::lifecycle::down(project, &options.vms, &options.down, uid, &mut stderr),
         "build" => crate::initrd::build(&project.compose, &options.vms, env, &mut stderr),
         "build-kernel" => {
-            crate::kernel::build_kernel(&project.compose, options.no_cache, &mut stderr)
+            crate::kernel::build_kernel(&project.compose, env, options.no_cache, &mut stderr)
         }
         other => Err(UsageError(format!("unknown command {other:?}")).into()),
     };

@@ -13,6 +13,7 @@
       "type": "object",
       "properties": {
         "kernel": {
+          "description": "The guest kernel to boot, relative to this file. Omitted, the project boots the kernel every project that names none shares, $XDG_CACHE_HOME/pontoon/kernel/<key>/vmlinuz, which `pontoon build-kernel` builds.",
           "type": "string",
           "minLength": 1
         },

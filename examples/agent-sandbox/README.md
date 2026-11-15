@@ -57,7 +57,7 @@ To put gateway on the real internet, replace `wan` with a network that has
 that subnet's `.254` as its `gateway`, and point dnsmasq at a public resolver
 instead of inet.
 
-The examples share the kernel built in `../../target/examples/kernel/`.
+The examples boot the kernel pontoon shares between every project that names none, in `~/.cache/pontoon/kernel/`.
 
 ## Why nginx
 
@@ -101,7 +101,7 @@ then copy each `.crt` and `.key` to the path above it replaces.
 
 ```sh
 cd examples/agent-sandbox
-pontoon build-kernel                    # one-time, into ../../target/examples/kernel/, shared
+pontoon build-kernel                    # one-time, into ~/.cache/pontoon/kernel/, shared
 pontoon build
 pontoon up
 pontoon exec agent "curl -sS https://allowed.test/"           # served by inet, through gateway

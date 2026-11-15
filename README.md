@@ -20,7 +20,7 @@ install -m 0755 target/x86_64-unknown-linux-musl/release/pontoon ~/.local/bin/
 
 ```
 pontoon doctor            # check prerequisites
-pontoon build-kernel      # build the Linux kernel (one-time, cached)
+pontoon build-kernel      # build the guest kernel into ~/.cache/pontoon/kernel/ (one-time, shared)
 pontoon build             # build per-VM initrds from layers
 pontoon up                # start all VMs
 ```
@@ -33,7 +33,6 @@ A `pontoon.yml` defines the topology. Pontoon searches upward from the working d
 
 ```yaml
 defaults:
-  kernel: ./vm/build/vmlinuz
   alpine: "3.21"
 
 networks:
@@ -280,8 +279,6 @@ projects:
     inputs:
       data: {type: directory}       # a value from each mapping
       reports: {type: directory}
-    defaults:
-      kernel: kernel/vmlinuz        # ~/.config/pontoon/kernel/vmlinuz
     services:
       shell:
         layers: [analysis]          # ~/.config/pontoon/layers/analysis
@@ -532,7 +529,7 @@ Commands follow `docker compose` conventions where applicable. Global options: `
 | Command | Description |
 |---|---|
 | `pontoon build [vm ...]` | Build per-VM initrds from layer definitions, for all or specific VMs. |
-| `pontoon build-kernel [--no-cache]` | Build the Linux kernel to `defaults.kernel` (default `vm/build/vmlinuz`), with its config beside it as `<name>.config`. Kept, not rebuilt, while that file exists; `--no-cache` rebuilds it, and the old kernel stays until the new one is built. |
+| `pontoon build-kernel [--no-cache]` | Build the guest kernel, with its config beside it as `<name>.config`, to `defaults.kernel`, or, for a project that names none, to the kernel every such project shares: `$XDG_CACHE_HOME/pontoon/kernel/<key>/vmlinuz` (`~/.cache/...`), where `<key>` digests the build definition pontoon carries, so a pontoon whose kernel definition changed builds and boots its own rather than an earlier one's. Kept, not rebuilt, while that file exists; `--no-cache` rebuilds it, and the old kernel stays until the new one is built. Building the shared kernel removes those of other definitions but the most recently built one. |
 
 ### Inspection
 
@@ -686,4 +683,4 @@ MIT
 `build.directory` selects the image and build-context output directory, relative
 to `pontoon.yml` (or absolute). It defaults to `vm/build`; for a central project,
 to `$XDG_CACHE_HOME/pontoon/build/<project>`. The repository examples
-use `target/examples/<name>/` and share a kernel under `target/examples/kernel/`.
+use `target/examples/<name>/`. The kernel is not built there; see `pontoon build-kernel`.

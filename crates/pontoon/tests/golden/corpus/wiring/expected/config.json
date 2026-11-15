@@ -2,7 +2,9 @@
   "name": "wiring",
   "profile": null,
   "mapping": null,
-  "defaults": {},
+  "defaults": {
+    "kernel": "{kernel}/vmlinuz"
+  },
   "networks": {
     "solo": {
       "subnet": "10.41.0.0/24"

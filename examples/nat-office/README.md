@@ -20,13 +20,13 @@ default route. inet has no gateway and no route to the LAN, so
 its replies reach client only because router rewrote the request's source.
 router captures both its networks and inet its one (`capture: true`).
 
-The examples share the kernel built in `../../target/examples/kernel/`.
+The examples boot the kernel pontoon shares between every project that names none, in `~/.cache/pontoon/kernel/`.
 
 ## Run
 
 ```sh
 cd examples/nat-office
-pontoon build-kernel                    # one-time, into ../../target/examples/kernel/, shared
+pontoon build-kernel                    # one-time, into ~/.cache/pontoon/kernel/, shared
 pontoon build
 pontoon up
 pontoon exec client "wget -qO- http://10.20.4.10/"

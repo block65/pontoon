@@ -2,7 +2,9 @@
   "name": "captures",
   "profile": null,
   "mapping": null,
-  "defaults": {},
+  "defaults": {
+    "kernel": "{kernel}/vmlinuz"
+  },
   "networks": {
     "a": {
       "subnet": "10.36.0.0/24"

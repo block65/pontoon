@@ -20,13 +20,13 @@ once the `production` database exists. web
 login attempt, with no retry, and records the result in
 `/var/www/boot-query.status`.
 
-The examples share the kernel built in `../../target/examples/kernel/`.
+The examples boot the kernel pontoon shares between every project that names none, in `~/.cache/pontoon/kernel/`.
 
 ## Run
 
 ```sh
 cd examples/app-db
-pontoon build-kernel                    # one-time, into ../../target/examples/kernel/, shared
+pontoon build-kernel                    # one-time, into ~/.cache/pontoon/kernel/, shared
 pontoon build
 pontoon up                 # db first, web once db is healthy
 pontoon exec web "psql -tAc 'select 1'"   # PG* from web's environment

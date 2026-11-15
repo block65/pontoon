@@ -2,7 +2,9 @@
   "name": "linked-range",
   "profile": null,
   "mapping": null,
-  "defaults": {},
+  "defaults": {
+    "kernel": "{kernel}/vmlinuz"
+  },
   "networks": {
     "p2p": {
       "subnet": "10.35.0.0/30",

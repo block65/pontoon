@@ -3,7 +3,6 @@ build:
   directory: ../../target/examples/agent-sandbox
 
 defaults:
-  kernel: ../../target/examples/kernel/vmlinuz
   alpine: "3.21"
 
 networks:

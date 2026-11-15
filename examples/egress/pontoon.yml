@@ -3,7 +3,6 @@ build:
   directory: ../../target/examples/egress
 
 defaults:
-  kernel: ../../target/examples/kernel/vmlinuz
   alpine: "3.21"
 
 # Public IPv4 through passt at .254, as a Docker network's NAT; private,

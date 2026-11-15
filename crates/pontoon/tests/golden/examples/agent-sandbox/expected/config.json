@@ -3,8 +3,8 @@
   "profile": null,
   "mapping": null,
   "defaults": {
-    "kernel": "{repo}/target/examples/kernel/vmlinuz",
-    "alpine": "3.21"
+    "alpine": "3.21",
+    "kernel": "{kernel}/vmlinuz"
   },
   "networks": {
     "sandbox": {

@@ -2,7 +2,9 @@
   "name": "project-empty-env-ignored",
   "profile": null,
   "mapping": null,
-  "defaults": {},
+  "defaults": {
+    "kernel": "{kernel}/vmlinuz"
+  },
   "networks": {},
   "services": {
     "vm": {

@@ -119,7 +119,7 @@ impl Compose {
             };
         validate::top_level_keys(&root)?;
         let vars = ProjectVars::load(&base, env)?;
-        Self::from_root(
+        let mut compose = Self::from_root(
             root,
             resolve(&file),
             base,
@@ -127,7 +127,9 @@ impl Compose {
             &BTreeMap::new(),
             false,
             warnings,
-        )
+        )?;
+        compose.name_default_kernel(env)?;
+        Ok(compose)
     }
 
     /// The central project `mapping` instantiates, from the host's `config.yml`.
@@ -181,6 +183,9 @@ impl Compose {
             warnings,
         )
         .map_err(|error| anyhow!("{place}: {error:#}"))?;
+        compose
+            .name_default_kernel(env)
+            .map_err(|error| anyhow!("{place}: {error:#}"))?;
         compose.central = Some(Central {
             project: mapping.project.clone(),
             directory: mapping.directory.clone(),
@@ -319,6 +324,25 @@ impl Compose {
             validate::started_layers_listed(&compose.services)?;
         }
         Ok(compose)
+    }
+
+    /// Fill `defaults.kernel`, when the project names none, with the kernel
+    /// every such project shares: this pontoon's, in the user's cache.
+    fn name_default_kernel(&mut self, env: &Environ) -> Result<()> {
+        let named = self
+            .defaults
+            .get("kernel")
+            .and_then(Node::as_str)
+            .is_some_and(|kernel| !kernel.is_empty());
+        if !named {
+            let kernel = crate::kernel::default_kernel(env).context(
+                "defaults.kernel names no kernel, and there is no cache directory for the \
+                 shared one",
+            )?;
+            self.defaults
+                .set("kernel", Node::string(kernel.to_string_lossy()));
+        }
+        Ok(())
     }
 
     fn normalize_defaults(&mut self) -> Result<()> {

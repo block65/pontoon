@@ -51,13 +51,13 @@ either site, so its replies reach app-a only because router-a rewrote the
 source. Postgres takes `POSTGRES_*` from db-b's environment and app-a's libpq
 takes `PG*` from its own, both from `.env` beside `pontoon.yml`.
 
-The examples share the kernel built in `../../target/examples/kernel/`.
+The examples boot the kernel pontoon shares between every project that names none, in `~/.cache/pontoon/kernel/`.
 
 ## Run
 
 ```sh
 cd examples/two-sites
-pontoon build-kernel                    # one-time, into ../../target/examples/kernel/, shared
+pontoon build-kernel                    # one-time, into ~/.cache/pontoon/kernel/, shared
 pontoon build
 pontoon up
 pontoon exec app-a "psql -tAc 'select inet_client_addr()'"     # 10.20.6.10: no NAT between the sites

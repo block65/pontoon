@@ -207,7 +207,7 @@ impl Range {
         );
         range.cfg = serde_json::from_str(&text(&range.pontoon(&["config"]).stdout))
             .expect("`pontoon config` prints JSON");
-        // Examples share one kernel; build-kernel writes it where defaults.kernel points.
+        // Examples share the kernel in the cache; build-kernel writes it where defaults.kernel points.
         let kernel = range.cfg["defaults"]["kernel"].as_str().map(PathBuf::from);
         if kernel.is_none_or(|kernel| !kernel.exists()) {
             range.pontoon_with(&["build-kernel"], &[], BUILD_TIMEOUT);

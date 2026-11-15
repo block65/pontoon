@@ -20,13 +20,13 @@ address. Nothing else is on wan, so that traffic goes nowhere until wan has
 `gateway` (see the README's Internet egress). The host has no address on
 either network and cannot reach web over IP; `pontoon exec` reaches both VMs.
 
-The examples share the kernel built in `../../target/examples/kernel/`.
+The examples boot the kernel pontoon shares between every project that names none, in `~/.cache/pontoon/kernel/`.
 
 ## Run
 
 ```sh
 cd examples/quickstart
-pontoon build-kernel       # one-time, into ../../target/examples/kernel/, shared
+pontoon build-kernel       # one-time, into ~/.cache/pontoon/kernel/, shared
 pontoon build              # build per-VM initrds
 pontoon up                 # web launches once router is up (depends_on)
 pontoon ps

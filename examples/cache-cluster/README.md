@@ -25,13 +25,13 @@ it with `condition: service_healthy`, and are healthy once their link to the
 primary is up, which takes up to 5 s, redis's diskless sync delay. client
 starts last.
 
-The examples share the kernel built in `../../target/examples/kernel/`.
+The examples boot the kernel pontoon shares between every project that names none, in `~/.cache/pontoon/kernel/`.
 
 ## Run
 
 ```sh
 cd examples/cache-cluster
-pontoon build-kernel                    # one-time, into ../../target/examples/kernel/, shared
+pontoon build-kernel                    # one-time, into ~/.cache/pontoon/kernel/, shared
 pontoon build
 pontoon up                 # cache-1, then cache-2 and cache-3, then client
 pontoon exec client "redis-cli -h 10.20.9.11 set greeting hello"
