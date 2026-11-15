@@ -1,9 +1,9 @@
 //! Running one command for the host and streaming its output back.
 
-use std::ffi::{CStr, CString, OsStr, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -35,55 +35,26 @@ impl User {
     fn lookup(name: &[u8]) -> Result<Self, String> {
         let shown = String::from_utf8_lossy(name);
         let c_name = CString::new(name).map_err(|_| format!("invalid user name {shown:?}"))?;
-        let mut buf = vec![0u8; 4096];
-        // SAFETY: a zeroed passwd is a valid out-parameter for getpwnam_r.
-        let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
-        let mut found: *mut libc::passwd = std::ptr::null_mut();
-        // SAFETY: every pointer is valid for the call; buf outlives the strings pwd points into.
-        let rc = unsafe {
-            libc::getpwnam_r(
-                c_name.as_ptr(),
-                &mut pwd,
-                buf.as_mut_ptr().cast(),
-                buf.len(),
-                &mut found,
-            )
+        let text = std::str::from_utf8(name).map_err(|_| format!("invalid user name {shown:?}"))?;
+        let user = match nix::unistd::User::from_name(text) {
+            Ok(Some(user)) => user,
+            Ok(None) => return Err(format!("unknown user {shown:?}")),
+            Err(error) => return Err(format!("cannot look up user {shown:?}: {error}")),
         };
-        if rc != 0 || found.is_null() {
-            return Err(format!("unknown user {shown:?}"));
-        }
-        // SAFETY: getpwnam_r succeeded, so pw_dir is a NUL-terminated string inside buf.
-        let home = unsafe { CStr::from_ptr(pwd.pw_dir) }.to_bytes().to_vec();
         Ok(Self {
             name: c_name,
-            uid: pwd.pw_uid,
-            gid: pwd.pw_gid,
-            home: OsString::from_vec(home),
+            uid: user.uid.as_raw(),
+            gid: user.gid.as_raw(),
+            home: user.dir.into_os_string(),
         })
     }
 
+    /// Every group the user belongs to, its own included; only that one
+    /// when the group database cannot say.
     fn groups(&self) -> Vec<libc::gid_t> {
-        let mut groups = vec![0 as libc::gid_t; 64];
-        loop {
-            let mut count = groups.len() as libc::c_int;
-            // SAFETY: groups holds `count` gid_t slots and name is NUL-terminated.
-            let rc = unsafe {
-                libc::getgrouplist(
-                    self.name.as_ptr(),
-                    self.gid,
-                    groups.as_mut_ptr(),
-                    &mut count,
-                )
-            };
-            if rc >= 0 {
-                groups.truncate(count.max(0) as usize);
-                return groups;
-            }
-            if groups.len() >= 65536 {
-                return vec![self.gid];
-            }
-            groups.resize((count.max(0) as usize).max(groups.len() * 2), 0);
-        }
+        nix::unistd::getgrouplist(&self.name, nix::unistd::Gid::from_raw(self.gid))
+            .map(|groups| groups.into_iter().map(nix::unistd::Gid::as_raw).collect())
+            .unwrap_or_else(|_| vec![self.gid])
     }
 }
 

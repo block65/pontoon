@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 libc = { version = "0.2.190", default-features = false }
+nix = { version = "0.32.0", default-features = false, features = ["user"] }
 
 [profile.release]
 opt-level = "z"
