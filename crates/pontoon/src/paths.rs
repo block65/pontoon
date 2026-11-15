@@ -16,7 +16,6 @@
 //! central projects' images are built under `$XDG_CACHE_HOME/pontoon`
 //! (`~/.cache/pontoon`), the sudo caller's under sudo.
 
-use std::ffi::CStr;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
@@ -226,32 +225,10 @@ fn user_dir(env: &Environ, process_uid: u32, var: &str, fallback: &[&str]) -> Re
 
 /// The user's home directory from the password database.
 fn home_dir(uid: u32) -> Option<PathBuf> {
-    let mut buf = vec![0_u8; 4096];
-    // SAFETY: passwd is plain data; zeroed is a valid (if meaningless) value that getpwuid_r overwrites.
-    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
-    let mut result: *mut libc::passwd = std::ptr::null_mut();
-    loop {
-        // SAFETY: every pointer is valid for the call and buf's length is passed with it.
-        let rc = unsafe {
-            libc::getpwuid_r(
-                uid,
-                &raw mut pwd,
-                buf.as_mut_ptr().cast(),
-                buf.len(),
-                &raw mut result,
-            )
-        };
-        if rc == libc::ERANGE && buf.len() < 1 << 20 {
-            buf.resize(buf.len() * 2, 0);
-            continue;
-        }
-        if rc != 0 || result.is_null() || pwd.pw_dir.is_null() {
-            return None;
-        }
-        // SAFETY: getpwuid_r succeeded, so pw_dir points at a NUL-terminated string inside buf.
-        let dir = unsafe { CStr::from_ptr(pwd.pw_dir) };
-        return Some(PathBuf::from(dir.to_string_lossy().into_owned()));
-    }
+    nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(uid))
+        .ok()
+        .flatten()
+        .map(|user| user.dir)
 }
 
 /// `path` made absolute with symlinks resolved. Components that do not exist are

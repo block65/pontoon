@@ -14,6 +14,7 @@ repository = "https://github.com/block65/pontoon"
 anyhow = { version = "1.0.104", default-features = false, features = ["std"] }
 lexopt = "0.3.2"
 libc = { version = "0.2.190", default-features = false }
+nix = { version = "0.32.0", default-features = false, features = ["user"] }
 saphyr-parser = "0.1.0"
 serde_json = { version = "1.0.151", default-features = false, features = ["std", "preserve_order"] }
 sha1 = { version = "0.11.0", default-features = false }

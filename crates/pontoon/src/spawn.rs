@@ -1,6 +1,6 @@
 //! Starting a QEMU detached, as the user it belongs to, and knowing when it has taken its pidfile.
 
-use std::ffi::{CStr, CString};
+use std::ffi::CString;
 use std::fs::File;
 use std::io;
 use std::os::fd::RawFd;
@@ -39,9 +39,7 @@ impl RunAs {
         let Some((uid, gid)) = owner else {
             return Self::default();
         };
-        let groups = user_name(uid)
-            .and_then(|name| group_list(&name, gid))
-            .unwrap_or_else(|| vec![gid]);
+        let groups = group_list(uid, gid).unwrap_or_else(|| vec![gid]);
         Self {
             ids: Some((uid, gid)),
             groups,
@@ -55,53 +53,15 @@ impl RunAs {
     }
 }
 
-/// A user's login name from the password database.
-fn user_name(uid: u32) -> Option<CString> {
-    let mut buf = vec![0_u8; 4096];
-    // SAFETY: passwd is plain data; getpwuid_r overwrites it.
-    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
-    let mut result: *mut libc::passwd = std::ptr::null_mut();
-    loop {
-        // SAFETY: every pointer is valid for the call and buf's length is passed with it.
-        let rc = unsafe {
-            libc::getpwuid_r(
-                uid,
-                &raw mut pwd,
-                buf.as_mut_ptr().cast(),
-                buf.len(),
-                &raw mut result,
-            )
-        };
-        if rc == libc::ERANGE && buf.len() < 1 << 20 {
-            buf.resize(buf.len() * 2, 0);
-            continue;
-        }
-        if rc != 0 || result.is_null() || pwd.pw_name.is_null() {
-            return None;
-        }
-        // SAFETY: getpwuid_r succeeded, so pw_name points at a NUL-terminated string inside buf.
-        return Some(unsafe { CStr::from_ptr(pwd.pw_name) }.to_owned());
-    }
-}
-
-/// Every group `name` belongs to, `gid` included.
-fn group_list(name: &CStr, gid: libc::gid_t) -> Option<Vec<libc::gid_t>> {
-    let mut groups: Vec<libc::gid_t> = vec![0; 32];
-    loop {
-        let mut count = libc::c_int::try_from(groups.len()).ok()?;
-        // SAFETY: name is NUL-terminated; groups holds `count` entries, which getgrouplist may fill.
-        let rc =
-            unsafe { libc::getgrouplist(name.as_ptr(), gid, groups.as_mut_ptr(), &raw mut count) };
-        let count = usize::try_from(count).ok()?;
-        if rc >= 0 {
-            groups.truncate(count);
-            return Some(groups);
-        }
-        if count <= groups.len() || count > 1 << 16 {
-            return None;
-        }
-        groups.resize(count, 0);
-    }
+/// Every group the user `uid` belongs to, `gid` included, from the
+/// password and group databases.
+fn group_list(uid: u32, gid: libc::gid_t) -> Option<Vec<libc::gid_t>> {
+    let user = nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(uid))
+        .ok()
+        .flatten()?;
+    let name = CString::new(user.name).ok()?;
+    let groups = nix::unistd::getgrouplist(&name, nix::unistd::Gid::from_raw(gid)).ok()?;
+    Some(groups.into_iter().map(nix::unistd::Gid::as_raw).collect())
 }
 
 fn check(rc: libc::c_int) -> io::Result<()> {
