@@ -59,6 +59,9 @@ RUN ./scripts/config \
     -e MISC_FILESYSTEMS \
     -e EROFS_FS \
     -e OVERLAY_FS \
+    `# --- File watching (cargo leptos watch, rust-analyzer, test watchers; ---` \
+    `#     over 9p it sees the guest's own changes, not the host's) ---` \
+    -e INOTIFY_USER \
     `# --- Syscalls needed by Tokio ---` \
     -e FUTEX \
     -e EPOLL \
