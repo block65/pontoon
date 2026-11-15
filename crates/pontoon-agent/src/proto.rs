@@ -34,6 +34,17 @@ pub const MAX_CHUNK: usize = 16 * 1024;
 pub const MAX_REPLY: usize = 64 * 1024;
 pub const MAX_NONCE: usize = 64;
 
+/// The vsock port the agent relays published ports on (`ports:`). The host
+/// connects, sends the guest TCP port as a `u16` BE, and reads one status
+/// byte, [`FORWARD_OK`] or [`FORWARD_REFUSED`]; after `FORWARD_OK` the
+/// connection carries the TCP connection's bytes both ways.
+pub const FORWARD_PORT: u32 = 9300;
+pub const FORWARD_OK: u8 = 0;
+pub const FORWARD_REFUSED: u8 = 1;
+/// The kernel command-line key listing the guest ports the agent relays,
+/// comma-separated; it refuses any other, as any host user may connect.
+pub const PORTS_ARG: &str = "pontoon.ports";
+
 /// Frame kinds the agent takes from the host.
 pub const REQUEST_KINDS: &[u8] = &[HELLO, EXEC];
 /// Frame kinds the host takes from the agent once it has greeted.

@@ -1,10 +1,13 @@
 //! pontoon's guest exec agent. Started by the guest init, it serves one host
 //! connection at a time on the `pontoon.agent` virtio-serial port, running each
-//! requested command and streaming its output as frames (see proto.rs).
+//! requested command and streaming its output as frames (see proto.rs), and
+//! relays the VM's published ports to the host over vsock (see forward.rs).
 
+mod forward;
 mod port;
 mod proto;
 mod session;
+mod vsock;
 
 use std::process::ExitCode;
 use std::thread::sleep;
@@ -85,7 +88,11 @@ fn main() -> ExitCode {
     let Some(path) = path else {
         return ExitCode::SUCCESS;
     };
-    let result = Port::open(&path).and_then(|port| serve(&port));
+    let result = Port::open(&path).and_then(|port| {
+        // After the port blocked SIGIO, so the forwarding threads start with it blocked.
+        forward::spawn();
+        serve(&port)
+    });
     if let Err(err) = result {
         eprintln!("pontoon-agent: {path}: {err}");
     }
