@@ -1,5 +1,9 @@
+# yaml-language-server: $schema=../../schemas/project.schema.json
+build:
+  directory: ../../target/examples/quickstart
+
 defaults:
-  kernel: ../single/vm/build/vmlinuz  # one kernel shared by the examples
+  kernel: ../../target/examples/kernel/vmlinuz
   alpine: "3.21"
 
 networks:

@@ -9,6 +9,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 
+use crate::central::{Host, Mapping};
 use crate::commands::{self, UsageError};
 use crate::compose::Compose;
 use crate::config::config_json;
@@ -24,9 +25,12 @@ usage: pontoon [-f FILE] [-p NAME] COMMAND
 Compose topologies of QEMU microVMs.
 
 options:
-  -f, --file, --compose FILE   pontoon.yml to use (default: walk up from the current directory)
-  -p, --project-name NAME      project name (default: PONTOON_PROJECT_NAME, then `name:` in
-                               pontoon.yml, then the directory name)
+  -f, --file, --compose FILE   pontoon.yml to use (default: the central project config.yml maps
+                               this directory to, else walk up from the current directory)
+  -p, --project-name NAME      project name (default: the mapping's instance, else
+                               PONTOON_PROJECT_NAME, then `name:` in pontoon.yml, then the
+                               directory name); a shared project in config.yml, one with
+                               exports, is selected by its name from anywhere
   -h, --help                   show this help
 
 commands:
@@ -42,12 +46,17 @@ commands:
   exec VM COMMAND [ARG...]     run a command in a VM
   console [VM]                 attach to a VM's serial console; default or only VM if none (Ctrl-] detaches)
   cp SRC DEST                  copy a file between the host and a VM (VM:PATH on one side)
-  stop [VM...]                 stop VMs, keeping their runtime directories
+  stop [VM...] [--force]       stop VMs, keeping their runtime directories (--force: even an
+                               export's service with consumers attached)
   kill [-s SIGNAL] [VM...]     send a signal to VMs (default: KILL)
   rm [-s] [VM...]              remove stopped VMs' runtime directories (-s: stop them first)
-  down [VM...] [--purge]       stop VMs and remove their runtime files (--purge: logs too)
-  network up|down              create or remove the project's host bridges, TAPs and egress
-                               rules (as root; PONTOON_IPTABLES=false leaves iptables alone)
+  down [VM...] [--purge] [--force]
+                               stop VMs and remove their runtime files (--purge: logs too,
+                               and volumes without VMs named; --force: even an export's
+                               service with consumers attached)
+  network up|down              create or remove the host bridges, TAPs and egress rules of the
+                               project's `host: true` networks (as root; PONTOON_IPTABLES=false
+                               leaves iptables alone)
   mcp                          serve the project's VMs to an MCP client on stdin and stdout
   version                      show pontoon's version
 ";
@@ -114,6 +123,10 @@ pub fn main() -> ExitCode {
         "cp" => return crate::cp::main(&args.rest, || load_project_warning(&args)),
         "console" => return crate::console::main(&args.rest, || load_project_warning(&args)),
         "mcp" => return crate::mcp::main(&args.rest, &|| load_project_warning(&args)),
+        // Not in the usage: pontoon starts it itself, one per switched socket network.
+        crate::switch::COMMAND => return crate::switch::main(&args.rest),
+        // Likewise, one per VM with captures.
+        crate::capture::COMMAND => return crate::capture::main(&args.rest),
         _ => {}
     }
     if !args.rest.is_empty() && command != "network" && !commands::COMMANDS.contains(&command) {
@@ -164,16 +177,71 @@ fn print_stdout(text: &str) -> Result<()> {
         .context("cannot write to stdout")
 }
 
-/// Load the project the command line names.
+/// Load the project the command line names: `-f`'s file; else the shared
+/// project `-p` names, one with exports in the host's `config.yml`; else the
+/// central project `config.yml` maps this directory to; else the nearest pontoon.yml.
 fn load_project(args: &Args, env: &Environ, warnings: &mut Vec<String>) -> Result<Project> {
-    let path = match &args.compose {
-        Some(path) => path.clone(),
-        None => {
-            find_compose(&std::env::current_dir().context("cannot read the current directory")?)?
+    if let Some(path) = &args.compose {
+        let compose = Compose::load(path, env, warnings)?;
+        return Project::new(compose, args.project_name.as_deref(), env);
+    }
+    let cwd = std::env::current_dir().context("cannot read the current directory")?;
+    let host = Host::load(env)?;
+    if let Some(host) = &host
+        && let Some(provider) = args
+            .project_name
+            .as_deref()
+            .and_then(|name| host.provider(name))
+    {
+        return Project::provider(host, &provider, env, warnings);
+    }
+    if let Some(host) = &host
+        && let Some(mapping) = host.mapping(&cwd)?
+    {
+        if let Some(local) = shadowed_compose(&cwd, &mapping.directory) {
+            warnings.push(format!(
+                "ignoring {}: {} maps {} to project {}; pass -f to use the file",
+                local.display(),
+                host.config.display(),
+                mapping.written,
+                mapping.project
+            ));
         }
-    };
-    let compose = Compose::load(&path, env, warnings)?;
+        let compose = Compose::central(host, &mapping, env, warnings)?;
+        return Project::mapped(compose, host, &mapping, args.project_name.as_deref(), env);
+    }
+    if let Some((host, mapping)) = host
+        .as_ref()
+        .and_then(|host| Some((host, owned_instance(host, args, env)?)))
+    {
+        let compose = Compose::central(host, &mapping, env, warnings)?;
+        return Project::mapped(compose, host, &mapping, args.project_name.as_deref(), env);
+    }
+    let compose = Compose::load(&find_compose(&cwd)?, env, warnings)?;
     Project::new(compose, args.project_name.as_deref(), env)
+}
+
+/// For `ps` and `down` outside every mapped directory, the mapping whose
+/// instance `-p` names, when `config.yml` owns that instance's runtime
+/// directory: the way to see and stop an instance whose directory has moved.
+fn owned_instance(host: &Host, args: &Args, env: &Environ) -> Option<Mapping> {
+    if !matches!(args.command.as_deref(), Some("ps" | "down")) {
+        return None;
+    }
+    let name = args.project_name.as_deref()?;
+    let mapping = host.instance(name)?;
+    let run_dir = crate::paths::runtime_root(env).ok()?.join(name);
+    let owner = crate::runtime::project_owner(&run_dir)?;
+    (Path::new(&owner) == crate::paths::resolve(&host.config)).then_some(mapping)
+}
+
+/// The nearest pontoon.yml from `dir` up to the mapped directory `root`, which the mapping overrides.
+fn shadowed_compose(dir: &Path, root: &Path) -> Option<PathBuf> {
+    let dir = crate::paths::resolve(dir);
+    dir.ancestors()
+        .take_while(|ancestor| ancestor.starts_with(root))
+        .map(|ancestor| ancestor.join("pontoon.yml"))
+        .find(|candidate| candidate.exists())
 }
 
 /// [`load_project`] from this process's environment, printing compose warnings as they arise.
@@ -188,7 +256,7 @@ fn load_project_warning(args: &Args) -> Result<Project> {
 
 fn config(args: &Args, env: &Environ, warnings: &mut Vec<String>) -> Result<()> {
     let project = load_project(args, env, warnings)?;
-    let json = serde_json::to_string_pretty(&config_json(&project))?;
+    let json = serde_json::to_string_pretty(&config_json(&project)?)?;
     print_stdout(&format!("{json}\n"))
 }
 

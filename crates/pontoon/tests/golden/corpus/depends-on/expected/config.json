@@ -1,5 +1,7 @@
 {
   "name": "depends-on",
+  "profile": null,
+  "mapping": null,
   "defaults": {},
   "networks": {
     "lan": {
@@ -23,6 +25,9 @@
         "cache": {
           "condition": "service_started"
         }
+      },
+      "environment": {
+        "PONTOON_PROJECT_DIR": "/depends-on"
       }
     },
     "db": {
@@ -40,6 +45,9 @@
         "timeout": 5,
         "retries": 3,
         "start_period": 0
+      },
+      "environment": {
+        "PONTOON_PROJECT_DIR": "/depends-on"
       }
     },
     "cache": {
@@ -55,6 +63,9 @@
         "db": {
           "condition": "service_healthy"
         }
+      },
+      "environment": {
+        "PONTOON_PROJECT_DIR": "/depends-on"
       }
     },
     "worker": {
@@ -73,6 +84,9 @@
         "web": {
           "condition": "service_started"
         }
+      },
+      "environment": {
+        "PONTOON_PROJECT_DIR": "/depends-on"
       }
     },
     "standalone": {
@@ -83,9 +97,13 @@
         "lan": {
           "ipv4_address": "10.34.0.50"
         }
+      },
+      "environment": {
+        "PONTOON_PROJECT_DIR": "/depends-on"
       }
     }
   },
+  "secrets": {},
   "build": {},
   "vsock": {}
 }

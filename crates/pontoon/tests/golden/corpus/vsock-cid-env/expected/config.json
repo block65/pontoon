@@ -1,5 +1,7 @@
 {
   "name": "vsock-cid-env",
+  "profile": null,
+  "mapping": null,
   "defaults": {},
   "networks": {},
   "services": {
@@ -7,15 +9,22 @@
       "layers": [
         "base"
       ],
-      "vsock": true
+      "vsock": true,
+      "environment": {
+        "PONTOON_PROJECT_DIR": "/vsock-cid-env"
+      }
     },
     "second": {
       "layers": [
         "base"
       ],
-      "vsock": false
+      "vsock": false,
+      "environment": {
+        "PONTOON_PROJECT_DIR": "/vsock-cid-env"
+      }
     }
   },
+  "secrets": {},
   "build": {},
   "vsock": {
     "cid_base": 100

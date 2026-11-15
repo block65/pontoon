@@ -10,10 +10,8 @@
     ]
   ],
   "links": {},
-  "bridges": {
-    "lan": "pb6034-lan",
-    "wan": "pb6034-wan"
-  },
+  "bridges": {},
+  "switches": {},
   "vms": {
     "router": {
       "index": 0,
@@ -22,16 +20,16 @@
         {
           "network": "lan",
           "mac": "52:54:00:00:00:00",
-          "tap": "t6034router-0e0"
+          "tap": null
         },
         {
           "network": "wan",
           "mac": "52:54:00:00:00:01",
-          "tap": "t6034router-0e1"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=router net.ip=eth0:10.10.0.1/24,eth1:10.10.1.1/24 svc.pre=router",
-      "env_sha256": "7deb0b1f20f11cfbda5d0fe00568197a1c7b6566cbd7b46d040f9e848c839125"
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=router net.ip=eth0:10.10.0.1/24,eth1:10.10.1.1/24 svc.pre=router",
+      "env_sha256": "cf49577dff5fe33afe64ec9a12841952b73fec1e4402c2350179c03b41e96619"
     },
     "web": {
       "index": 1,
@@ -40,11 +38,11 @@
         {
           "network": "lan",
           "mac": "52:54:00:00:01:00",
-          "tap": "t6034web-1e0"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=web net.ip=eth0:10.10.0.80/24 net.gw=10.10.0.1 svc.start=web",
-      "env_sha256": null
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=web net.ip=eth0:10.10.0.80/24 net.gw=10.10.0.1 svc.start=web",
+      "env_sha256": "9c49f5380f7cf2939ac8a8850410ccee01d1fe34d771fd001bb371d7323b88a2"
     }
   }
 }

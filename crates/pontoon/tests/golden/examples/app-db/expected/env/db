@@ -1,3 +1,4 @@
+export PONTOON_PROJECT_DIR='/app-db'
 export POSTGRES_USER='app'
 export POSTGRES_PASSWORD='supersecret'
 export POSTGRES_DB='production'

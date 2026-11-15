@@ -1,1 +1,2 @@
+export PONTOON_PROJECT_DIR='/agent-sandbox'
 export AGENT_IFACE='eth0'

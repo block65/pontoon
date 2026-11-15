@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 
+use crate::central::{Grants, Host, Mapping};
 use crate::compose::{Compose, attachments};
 use crate::environ::Environ;
 use crate::network;
@@ -34,8 +35,10 @@ pub struct Project {
     pub cid_base: i64,
     /// The project's runtime directory: sockets, pidfiles, shares.
     pub run_dir: Result<PathBuf, String>,
-    /// The project's state directory: logs and captures.
+    /// The project's state directory: logs, captures and volumes.
     pub state_dir: Result<PathBuf, String>,
+    /// What the host's selected profile grants; only launching and `config` need it.
+    pub grants: Result<Grants, String>,
 }
 
 /// Directory name → project name, as compose derives one: lowercase, only `[a-z0-9_-]`, no leading `-` or `_`.
@@ -166,11 +169,79 @@ impl Project {
             compose.name_key.as_ref(),
             &compose.path,
         )?;
-        let cid_base = resolve_cid_base(env.get(ENV_CID_BASE), &compose.vsock)?;
-        let run_dir = runtime_root(env)
+        let grants = Grants::resolve(env).map_err(|error| format!("{error:#}"));
+        Self::scoped(name, compose, grants, env)
+    }
+
+    /// Scope the central project `mapping` instantiates to its instance: the
+    /// instance names it, and the mapping's profile grants it.
+    ///
+    /// `-p` and `PONTOON_PROJECT_NAME` may repeat the instance's name, never
+    /// give another, as `PONTOON_PROFILE` may only repeat the mapping's profile.
+    ///
+    /// # Errors
+    /// A conflicting name or profile, or as [`Project::new`].
+    pub fn mapped(
+        compose: Compose,
+        host: &Host,
+        mapping: &Mapping,
+        cli_name: Option<&str>,
+        env: &Environ,
+    ) -> Result<Self> {
+        for (source, value) in [
+            ("-p/--project-name", cli_name),
+            (ENV_PROJECT_NAME, env.get(ENV_PROJECT_NAME)),
+        ] {
+            if let Some(name) = value.filter(|name| !name.is_empty() && *name != mapping.instance) {
+                bail!(
+                    "{source} names project {}, but {} maps {} to instance {}; the mapping \
+                     names it, so drop {source} or pass -f to use a pontoon.yml instead",
+                    repr_str(name),
+                    host.config.display(),
+                    mapping.written,
+                    mapping.instance
+                );
+            }
+        }
+        // As PONTOON_PROFILE's own: only commands that read grants fail on a conflict.
+        let grants = host
+            .mapped_grants(mapping, env)
+            .map_err(|error| format!("{error:#}"));
+        Self::scoped(mapping.instance.clone(), compose, grants, env)
+    }
+
+    /// The shared project `provider` names: a central project with exports,
+    /// run as the one instance its name names, with no profile's grants.
+    ///
+    /// # Errors
+    /// As [`Compose::central`] and [`Project::new`].
+    pub fn provider(
+        host: &Host,
+        provider: &Mapping,
+        env: &Environ,
+        warnings: &mut Vec<String>,
+    ) -> Result<Self> {
+        let compose = Compose::central(host, provider, env, warnings)?;
+        Self::scoped(
+            provider.instance.clone(),
+            compose,
+            Ok(host.provider_grants()),
+            env,
+        )
+    }
+
+    fn scoped(
+        name: String,
+        mut compose: Compose,
+        grants: Result<Grants, String>,
+        env: &Environ,
+    ) -> Result<Self> {
+        let state_dir = state_root(env)
             .map(|root| root.join(&name))
             .map_err(|error| error.to_string());
-        let state_dir = state_root(env)
+        compose.place(&name, state_dir.as_deref().map_err(String::as_str))?;
+        let cid_base = resolve_cid_base(env.get(ENV_CID_BASE), &compose.vsock)?;
+        let run_dir = runtime_root(env)
             .map(|root| root.join(&name))
             .map_err(|error| error.to_string());
         let project = Self {
@@ -179,9 +250,20 @@ impl Project {
             cid_base,
             run_dir,
             state_dir,
+            grants,
         };
         project.check_names()?;
         Ok(project)
+    }
+
+    /// What the host's selected profile grants this project.
+    ///
+    /// # Errors
+    /// A profile is selected and cannot be read from the host's configuration.
+    pub fn grants(&self) -> Result<&Grants> {
+        self.grants
+            .as_ref()
+            .map_err(|error| anyhow::anyhow!("{error}"))
     }
 
     /// A service's vsock CID: the base plus its position, whether or not the services before it use vsock.
@@ -242,7 +324,7 @@ impl Project {
                     "MAC",
                     &mut problems,
                 );
-                if self.compose.link(net).is_none() {
+                if self.compose.network_flag(net, "host") {
                     claim(
                         network::tap(&self.name, index, vm, iface),
                         label,
@@ -252,7 +334,23 @@ impl Project {
                 }
             }
             if let Some(run_dir) = run_dir {
-                for socket in ["console.sock", "agent.sock"] {
+                let attached = match svc.get("attachments") {
+                    Some(Node::Seq(names)) => names.len(),
+                    _ => 0,
+                };
+                let networks = attachments(svc).count();
+                let interfaces = attachments(svc)
+                    .enumerate()
+                    .filter(|(_, (net, _))| {
+                        self.compose.link(net).is_none() && !self.compose.network_flag(net, "host")
+                    })
+                    .map(|(iface, _)| iface)
+                    .chain(networks..networks + attached)
+                    .map(|iface| format!("net{iface}.sock"));
+                for socket in ["console.sock".to_owned(), "agent.sock".to_owned()]
+                    .into_iter()
+                    .chain(interfaces)
+                {
                     let path = run_dir.join(vm).join(socket);
                     if path.as_os_str().len() > UNIX_PATH_MAX {
                         problems.push(format!(
@@ -263,7 +361,20 @@ impl Project {
                 }
             }
         }
-        for net in self.compose.bridged_networks() {
+        if run_dir.is_some() {
+            for net in self.switched_networks() {
+                let files = self.switch_files(net)?;
+                for path in [files.socket, files.gateway] {
+                    if path.as_os_str().len() > UNIX_PATH_MAX {
+                        problems.push(format!(
+                            "socket path {} exceeds {UNIX_PATH_MAX} bytes — use a shorter project or network name",
+                            path.display()
+                        ));
+                    }
+                }
+            }
+        }
+        for net in self.compose.host_networks() {
             claim(
                 self.bridge(net),
                 format!("network {net}"),

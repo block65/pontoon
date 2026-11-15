@@ -9,8 +9,18 @@
     ]
   ],
   "links": {},
-  "bridges": {
-    "lan": "pb45c9-lan"
+  "bridges": {},
+  "switches": {
+    "lan": [
+      "__switch",
+      "merge-keys",
+      "lan",
+      "{run_root}/merge-keys/.net",
+      "--",
+      "{run_root}/merge-keys/one/net0.sock",
+      "{run_root}/merge-keys/two/net0.sock",
+      "{run_root}/merge-keys/three/net0.sock"
+    ]
   },
   "vms": {
     "one": {
@@ -20,11 +30,11 @@
         {
           "network": "lan",
           "mac": "52:54:00:00:00:00",
-          "tap": "t45c9one-0e0"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=one net.ip=eth0:10.37.0.10/24 svc.start=web",
-      "env_sha256": "27dadfa604721ad434ca918a0b3c71c2af23f7e7598dc18e89be6c5a24bc82f0"
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=one net.ip=eth0:10.37.0.10/24 svc.start=web",
+      "env_sha256": "66ba733e7417bf61c1f175be6099bdb2c7cdaec1c9699b66e045d2f396fa363a"
     },
     "two": {
       "index": 1,
@@ -33,11 +43,11 @@
         {
           "network": "lan",
           "mac": "52:54:00:00:01:00",
-          "tap": "t45c9two-1e0"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=two net.ip=eth0:10.37.0.11/24 svc.start=web",
-      "env_sha256": "27dadfa604721ad434ca918a0b3c71c2af23f7e7598dc18e89be6c5a24bc82f0"
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=two net.ip=eth0:10.37.0.11/24 svc.start=web",
+      "env_sha256": "66ba733e7417bf61c1f175be6099bdb2c7cdaec1c9699b66e045d2f396fa363a"
     },
     "three": {
       "index": 2,
@@ -46,11 +56,11 @@
         {
           "network": "lan",
           "mac": "52:54:00:00:02:00",
-          "tap": "t45c9three-2e0"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=three net.ip=eth0:10.37.0.12/24 svc.start=web",
-      "env_sha256": "27dadfa604721ad434ca918a0b3c71c2af23f7e7598dc18e89be6c5a24bc82f0"
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=three net.ip=eth0:10.37.0.12/24 svc.start=web",
+      "env_sha256": "66ba733e7417bf61c1f175be6099bdb2c7cdaec1c9699b66e045d2f396fa363a"
     }
   }
 }

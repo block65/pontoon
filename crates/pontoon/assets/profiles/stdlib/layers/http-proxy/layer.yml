@@ -1,0 +1,19 @@
+# The intercepting proxy behind an `http-proxy` export (see exports in
+# config.yml). pontoon builds the binary from the source it embeds; it takes
+# its consumers' registrations from pontoon, never from its own configuration.
+binary: pontoon-proxy -> /usr/local/bin/pontoon-proxy
+runtime_memory: 16m
+start: |
+  set -eu
+  # Registrations and their credentials live in RAM only, root's alone.
+  mkdir -p /run/pontoon-proxy
+  mount -t ramfs -o mode=0700,nodev,nosuid,noexec pontoon-proxy /run/pontoon-proxy
+  mkdir -m 700 /run/pontoon-proxy/attachments
+  # The egress gateway's own resolver is denied to guests; ask a public one,
+  # or the one the service's PROXY_NAMESERVER names.
+  echo "nameserver ${PROXY_NAMESERVER:-1.1.1.1}" > /etc/resolv.conf
+  # Restarted if it exits; its registrations outlast it.
+  while :; do
+    /usr/local/bin/pontoon-proxy || echo "pontoon-proxy exited with $?" >&2
+    sleep 1
+  done

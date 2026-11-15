@@ -17,8 +17,20 @@
     ]
   ],
   "links": {},
-  "bridges": {
-    "lan": "pb8370-lan"
+  "bridges": {},
+  "switches": {
+    "lan": [
+      "__switch",
+      "depends-on",
+      "lan",
+      "{run_root}/depends-on/.net",
+      "--",
+      "{run_root}/depends-on/web/net0.sock",
+      "{run_root}/depends-on/db/net0.sock",
+      "{run_root}/depends-on/cache/net0.sock",
+      "{run_root}/depends-on/worker/net0.sock",
+      "{run_root}/depends-on/standalone/net0.sock"
+    ]
   },
   "vms": {
     "web": {
@@ -28,11 +40,11 @@
         {
           "network": "lan",
           "mac": "52:54:00:00:00:00",
-          "tap": "t8370web-0e0"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=web net.ip=eth0:10.34.0.30/24",
-      "env_sha256": null
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=web net.ip=eth0:10.34.0.30/24",
+      "env_sha256": "8026265d39ab605be8e8cce4b8c8a85b46cc11d6e31f4672812236a65a0b0ccf"
     },
     "db": {
       "index": 1,
@@ -41,11 +53,11 @@
         {
           "network": "lan",
           "mac": "52:54:00:00:01:00",
-          "tap": "t8370db-1e0"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=db net.ip=eth0:10.34.0.10/24",
-      "env_sha256": null
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=db net.ip=eth0:10.34.0.10/24",
+      "env_sha256": "8026265d39ab605be8e8cce4b8c8a85b46cc11d6e31f4672812236a65a0b0ccf"
     },
     "cache": {
       "index": 2,
@@ -54,11 +66,11 @@
         {
           "network": "lan",
           "mac": "52:54:00:00:02:00",
-          "tap": "t8370cache-2e0"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=cache net.ip=eth0:10.34.0.20/24",
-      "env_sha256": null
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=cache net.ip=eth0:10.34.0.20/24",
+      "env_sha256": "8026265d39ab605be8e8cce4b8c8a85b46cc11d6e31f4672812236a65a0b0ccf"
     },
     "worker": {
       "index": 3,
@@ -67,11 +79,11 @@
         {
           "network": "lan",
           "mac": "52:54:00:00:03:00",
-          "tap": "t8370worker-3e0"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=worker net.ip=eth0:10.34.0.40/24",
-      "env_sha256": null
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=worker net.ip=eth0:10.34.0.40/24",
+      "env_sha256": "8026265d39ab605be8e8cce4b8c8a85b46cc11d6e31f4672812236a65a0b0ccf"
     },
     "standalone": {
       "index": 4,
@@ -80,11 +92,11 @@
         {
           "network": "lan",
           "mac": "52:54:00:00:04:00",
-          "tap": "t8370standa-4e0"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=standalone net.ip=eth0:10.34.0.50/24",
-      "env_sha256": null
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=standalone net.ip=eth0:10.34.0.50/24",
+      "env_sha256": "8026265d39ab605be8e8cce4b8c8a85b46cc11d6e31f4672812236a65a0b0ccf"
     }
   }
 }

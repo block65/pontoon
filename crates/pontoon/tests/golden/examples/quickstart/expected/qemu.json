@@ -15,9 +15,9 @@
     "-smp",
     "1",
     "-kernel",
-    "{repo}/examples/single/vm/build/vmlinuz",
+    "{repo}/target/examples/kernel/vmlinuz",
     "-initrd",
-    "{base}/vm/build/initrd-router.gz",
+    "{base}/../../target/examples/quickstart/initrd-router.gz",
     "-nographic",
     "-no-reboot",
     "-monitor",
@@ -37,15 +37,15 @@
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
     "-netdev",
-    "tap,id=net0,ifname=t6034router-0e0,script=no,downscript=no",
+    "dgram,id=net0,local.type=unix,local.path={run_root}/quickstart/router/net0.sock,remote.type=unix,remote.path={run_root}/quickstart/web/net0.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:00:00",
     "-netdev",
-    "tap,id=net1,ifname=t6034router-0e1,script=no,downscript=no",
+    "dgram,id=net1,local.type=unix,local.path={run_root}/quickstart/router/net1.sock,remote.type=unix,remote.path={run_root}/quickstart/.net/wan.sock",
     "-device",
     "virtio-net-device,netdev=net1,mac=52:54:00:00:00:01",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=router net.ip=eth0:10.10.0.1/24,eth1:10.10.1.1/24 svc.pre=router"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=router net.ip=eth0:10.10.0.1/24,eth1:10.10.1.1/24 svc.pre=router"
   ],
   "web": [
     "qemu-system-x86_64",
@@ -63,9 +63,9 @@
     "-smp",
     "1",
     "-kernel",
-    "{repo}/examples/single/vm/build/vmlinuz",
+    "{repo}/target/examples/kernel/vmlinuz",
     "-initrd",
-    "{base}/vm/build/initrd-web.gz",
+    "{base}/../../target/examples/quickstart/initrd-web.gz",
     "-nographic",
     "-no-reboot",
     "-monitor",
@@ -85,10 +85,10 @@
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
     "-netdev",
-    "tap,id=net0,ifname=t6034web-1e0,script=no,downscript=no",
+    "dgram,id=net0,local.type=unix,local.path={run_root}/quickstart/web/net0.sock,remote.type=unix,remote.path={run_root}/quickstart/router/net0.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:01:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=web net.ip=eth0:10.10.0.80/24 net.gw=10.10.0.1 svc.start=web"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=web net.ip=eth0:10.10.0.80/24 net.gw=10.10.0.1 svc.start=web"
   ]
 }

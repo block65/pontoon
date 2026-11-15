@@ -1,6 +1,9 @@
 # Alpine's busybox has no httpd applet; busybox-extras provides it.
 packages:
   - busybox-extras
+# A dotfile in the image's home, which the empty home volume is seeded with.
+run:
+  - echo 'alias ll="ls -l"' > /home/pontoon/.ashrc
 start: |
   mkdir -p /var/www
   echo "<h1>pontoon single</h1>" > /var/www/index.html

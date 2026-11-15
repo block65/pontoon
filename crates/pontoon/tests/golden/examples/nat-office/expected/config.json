@@ -1,7 +1,9 @@
 {
   "name": "nat-office",
+  "profile": null,
+  "mapping": null,
   "defaults": {
-    "kernel": "{repo}/examples/single/vm/build/vmlinuz",
+    "kernel": "{repo}/target/examples/kernel/vmlinuz",
     "alpine": "3.21"
   },
   "networks": {
@@ -32,6 +34,9 @@
         "timeout": 3,
         "retries": 5,
         "start_period": 1
+      },
+      "environment": {
+        "PONTOON_PROJECT_DIR": "/nat-office"
       }
     },
     "router": {
@@ -65,6 +70,7 @@
         "start_period": 1
       },
       "environment": {
+        "PONTOON_PROJECT_DIR": "/nat-office",
         "WAN_IFACE": "eth1"
       }
     },
@@ -91,9 +97,15 @@
         "timeout": 3,
         "retries": 5,
         "start_period": 1
+      },
+      "environment": {
+        "PONTOON_PROJECT_DIR": "/nat-office"
       }
     }
   },
-  "build": {},
+  "secrets": {},
+  "build": {
+    "directory": "../../target/examples/nat-office"
+  },
   "vsock": {}
 }

@@ -17,10 +17,18 @@
       "connector": "router-b"
     }
   },
-  "bridges": {
-    "up": "pbbf23-up",
-    "site-a": "pbbf23-site-a",
-    "site-b": "pbbf23-site-b"
+  "bridges": {},
+  "switches": {
+    "site-b": [
+      "__switch",
+      "two-sites",
+      "site-b",
+      "{run_root}/two-sites/.net",
+      "--",
+      "{run_root}/two-sites/router-b/net1.sock",
+      "{run_root}/two-sites/db-b/net0.sock",
+      "{run_root}/two-sites/svc-b/net0.sock"
+    ]
   },
   "vms": {
     "inet": {
@@ -30,11 +38,11 @@
         {
           "network": "up",
           "mac": "52:54:00:00:00:00",
-          "tap": "tbf23inet-0e0"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=inet net.ip=eth0:10.20.5.10/24 svc.start=inet",
-      "env_sha256": null
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=inet net.ip=eth0:10.20.5.10/24 svc.start=inet",
+      "env_sha256": "7e625dfa40abd7c6d9e590a66712bc61b33341895cd901625bedd66e411d29ae"
     },
     "router-a": {
       "index": 1,
@@ -43,7 +51,7 @@
         {
           "network": "site-a",
           "mac": "52:54:00:00:01:00",
-          "tap": "tbf23router-1e0"
+          "tap": null
         },
         {
           "network": "p2p",
@@ -53,11 +61,11 @@
         {
           "network": "up",
           "mac": "52:54:00:00:01:02",
-          "tap": "tbf23router-1e2"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=router-a net.ip=eth0:10.20.6.1/24,eth1:10.20.8.1/30,eth2:10.20.5.1/24 svc.pre=router-a net.route=10.20.7.0/24=10.20.8.2",
-      "env_sha256": "cf067b2a7d77b38ed69995e220dd34a685edbd699950d2150062a9ae80ba0909"
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=router-a net.ip=eth0:10.20.6.1/24,eth1:10.20.8.1/30,eth2:10.20.5.1/24 svc.pre=router-a net.route=10.20.7.0/24=10.20.8.2",
+      "env_sha256": "2b530aebf03c240ec5b16f66fa8d46ba68924fa008f443241ab50a7ef5a5b3ef"
     },
     "app-a": {
       "index": 2,
@@ -66,11 +74,11 @@
         {
           "network": "site-a",
           "mac": "52:54:00:00:02:00",
-          "tap": "tbf23appa-2e0"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=app-a net.ip=eth0:10.20.6.10/24 net.gw=10.20.6.1",
-      "env_sha256": "2973cd2a9059067b13edd49046aad801ee7ff9d652e45018e20f24f3f2ea498f"
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=app-a net.ip=eth0:10.20.6.10/24 net.gw=10.20.6.1",
+      "env_sha256": "7ef2afe055151079d1ba1d8a332ea001b3d3455918a03740443cac7540d37898"
     },
     "router-b": {
       "index": 3,
@@ -84,11 +92,11 @@
         {
           "network": "site-b",
           "mac": "52:54:00:00:03:01",
-          "tap": "tbf23router-3e1"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=router-b net.ip=eth0:10.20.8.2/30,eth1:10.20.7.1/24 svc.pre=router-b net.route=10.20.6.0/24=10.20.8.1",
-      "env_sha256": "19f6ed3a6d59f99976db5e43b842f9a36c8b6e01e55998f6963503a319cdb6bc"
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=router-b net.ip=eth0:10.20.8.2/30,eth1:10.20.7.1/24 svc.pre=router-b net.route=10.20.6.0/24=10.20.8.1",
+      "env_sha256": "e5e1762bf57536ebe97a5dfe41bb42f7136d28ff95f47a96b8437a61c0d01834"
     },
     "db-b": {
       "index": 4,
@@ -97,11 +105,11 @@
         {
           "network": "site-b",
           "mac": "52:54:00:00:04:00",
-          "tap": "tbf23dbb-4e0"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=db-b net.ip=eth0:10.20.7.10/24 net.gw=10.20.7.1 svc.start=postgres",
-      "env_sha256": "4de5256c8aa9751a92254675584633620b12c3bafb25fb7a89ee1ca4ea66be09"
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=db-b net.ip=eth0:10.20.7.10/24 net.gw=10.20.7.1 svc.start=postgres",
+      "env_sha256": "5f89e4f38e51a0da97ac82854f6c6411e776951e32eba23078b37a853a147761"
     },
     "svc-b": {
       "index": 5,
@@ -110,11 +118,11 @@
         {
           "network": "site-b",
           "mac": "52:54:00:00:05:00",
-          "tap": "tbf23svcb-5e0"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=svc-b net.ip=eth0:10.20.7.20/24 net.gw=10.20.7.1 svc.start=svc-b",
-      "env_sha256": null
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=svc-b net.ip=eth0:10.20.7.20/24 net.gw=10.20.7.1 svc.start=svc-b",
+      "env_sha256": "7e625dfa40abd7c6d9e590a66712bc61b33341895cd901625bedd66e411d29ae"
     }
   }
 }

@@ -10,27 +10,28 @@
   ],
   "links": {},
   "bridges": {},
+  "switches": {},
   "vms": {
     "first": {
       "index": 0,
       "cid": 100,
       "interfaces": [],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=first",
-      "env_sha256": null
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=first",
+      "env_sha256": "882b7a8f1a7c6acf302940016c1f534cc4b8238c0305327fd6afa8c5b325a960"
     },
     "second": {
       "index": 1,
       "cid": 101,
       "interfaces": [],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=second",
-      "env_sha256": null
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=second",
+      "env_sha256": "882b7a8f1a7c6acf302940016c1f534cc4b8238c0305327fd6afa8c5b325a960"
     },
     "third": {
       "index": 2,
       "cid": 102,
       "interfaces": [],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=third",
-      "env_sha256": null
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=third",
+      "env_sha256": "882b7a8f1a7c6acf302940016c1f534cc4b8238c0305327fd6afa8c5b325a960"
     }
   }
 }

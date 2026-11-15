@@ -1,5 +1,7 @@
 {
   "name": "linked-range",
+  "profile": null,
+  "mapping": null,
   "defaults": {},
   "networks": {
     "p2p": {
@@ -37,6 +39,9 @@
       "kernel_args": {
         "svc.pre": "router",
         "net.route": "10.35.9.0/24=10.35.0.2"
+      },
+      "environment": {
+        "PONTOON_PROJECT_DIR": "/linked-range"
       }
     },
     "far-router": {
@@ -49,7 +54,10 @@
           "gateway": "10.35.0.1"
         }
       },
-      "vsock": true
+      "vsock": true,
+      "environment": {
+        "PONTOON_PROJECT_DIR": "/linked-range"
+      }
     },
     "host-1": {
       "layers": [
@@ -62,9 +70,13 @@
           "ipv4_address": "10.35.2.10",
           "gateway": "10.35.2.1"
         }
+      },
+      "environment": {
+        "PONTOON_PROJECT_DIR": "/linked-range"
       }
     }
   },
+  "secrets": {},
   "build": {},
   "vsock": {}
 }

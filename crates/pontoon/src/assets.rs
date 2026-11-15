@@ -1,4 +1,5 @@
-//! Files pontoon carries in its binary: the stdlib profile, the kernel's Dockerfile, the guest agent's source.
+//! Files pontoon carries in its binary: the stdlib profile, the kernel's
+//! Dockerfile, and the sources of the guest agent and the export proxy.
 
 use std::io::Write as _;
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
@@ -28,6 +29,8 @@ pub const STDLIB_LAYERS: &str = "profiles/stdlib/layers";
 pub const KERNEL_CONTEXT: &str = "kernel";
 /// The guest agent's Docker build context.
 pub const AGENT_CONTEXT: &str = "agent";
+/// The export proxy's Docker build context, built only for a VM whose layers need it.
+pub const PROXY_CONTEXT: &str = "proxy";
 
 /// The embedded file at `path`.
 #[must_use]

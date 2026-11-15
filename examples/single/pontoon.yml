@@ -1,10 +1,18 @@
+# yaml-language-server: $schema=../../schemas/project.schema.json
+build:
+  directory: ../../target/examples/single
+
 defaults:
-  kernel: ./vm/build/vmlinuz
+  kernel: ../../target/examples/kernel/vmlinuz
   alpine: "3.21"
 
 networks:
   single:
     subnet: 10.20.1.0/24
+
+# The pontoon user's home outlives restart and down; `down --purge` removes it.
+volumes:
+  home: {}
 
 services:
   single-web:
@@ -16,6 +24,10 @@ services:
     networks:
       single:
         ipv4_address: 10.20.1.10
+    mounts:
+      - source: {volume: home}
+        target: /home/pontoon
+        read_only: false
     kernel_args:
       svc.start: web
     healthcheck:

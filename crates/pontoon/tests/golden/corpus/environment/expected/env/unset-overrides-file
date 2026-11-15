@@ -1,2 +1,3 @@
+export PONTOON_PROJECT_DIR='/environment'
 export BOTH='one'
 export SHARED='one'

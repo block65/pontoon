@@ -1,0 +1,10 @@
+name: shop
+services:
+  vm:
+    layers: [base]
+    mounts:
+      - source: ./data
+        read_only: true
+      - source: ./other
+        target: /shop/data/inner
+        read_only: true

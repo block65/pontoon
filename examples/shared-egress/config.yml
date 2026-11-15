@@ -1,0 +1,100 @@
+# yaml-language-server: $schema=../../schemas/central.schema.json
+# The host's $XDG_CONFIG_HOME/pontoon/config.yml (~/.config/pontoon/config.yml),
+# or the parts of it to merge into an existing one. Relative paths resolve
+# from the directory holding it: layers/<name> and kernel/.
+version: 1
+
+secrets:
+  claude-subscription:
+    # Secret Service item with these attributes plus application=pontoon.
+    keychain: {account: default, credential: claude-subscription}
+
+profiles:
+  personal:
+    attachments:
+      shared-egress.http:
+        bindings:
+          claude-token: claude-subscription   # the export's credential → a key under secrets
+
+projects:
+  # One proxy VM for every consumer on the host, started by the first
+  # consumer that needs it. pontoon builds its proxy and keeps its CA.
+  shared-egress:
+    defaults:
+      alpine: "3.23"
+      kernel: kernel/vmlinuz
+    networks:
+      wan:
+        subnet: 10.214.11.0/24
+        egress: true
+    services:
+      proxy:
+        memory: 96m
+        layers: [http-proxy]
+        networks:
+          wan:
+            ipv4_address: 10.214.11.1
+            gateway: 10.214.11.254
+        environment:
+          PROXY_CAPTURE_BODIES: "1"
+    exports:
+      http:
+        service: proxy
+        type: http-proxy
+        port: 3128
+        network:
+          isolation: per-attachment
+          access: proxy-only
+        # Each credential is bound to one destination and header: the proxy
+        # replaces its sentinel there, and refuses it anywhere else. Where the
+        # proxy may connect is the wan network's concern, not the export's.
+        credentials:
+          claude-token:
+            host: api.anthropic.com
+            port: 443
+            header: Authorization
+            scheme: Bearer
+
+  # Claude Code over a read-only export and a writable reports directory,
+  # whose only network is its attachment to the shared proxy.
+  claude-analysis:
+    inputs:
+      data: {type: directory}
+      reports: {type: directory}
+    defaults:
+      alpine: "3.23"
+      kernel: kernel/vmlinuz
+    attachments:
+      outbound:
+        project: shared-egress
+        export: http
+        start: if-needed
+    services:
+      default:
+        memory: 2g
+        cpus: 2
+        layers: [claude-code]
+        attachments: [outbound]
+        # Without a target, each lands at /<instance>/<input>: /analysis-q3/data.
+        mounts:
+          - source: {input: data}
+            read_only: true
+          - source: {input: reports}
+            read_only: false
+        environment:
+          HTTPS_PROXY: {attachment: outbound, output: url}
+          NODE_EXTRA_CA_CERTS: {attachment: outbound, output: ca_bundle_path}
+          CLAUDE_CODE_OAUTH_TOKEN: {attachment: outbound, output: sentinel, binding: claude-token}
+          CLAUDE_CODE_PROXY_RESOLVES_HOSTS: "1"
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+          CLAUDE_CODE_GZIP_REQUEST_BODIES: "0"
+
+directories:
+  # Every directory under analyses/ is its own instance, named analysis-<dir>.
+  /home/alice/analyses/*:
+    project: claude-analysis
+    instance: analysis-{name}
+    profile: personal
+    inputs:
+      data: "{dir}/data"
+      reports: "{dir}/reports"

@@ -7,9 +7,8 @@
     ]
   ],
   "links": {},
-  "bridges": {
-    "single": "pbce0b-single"
-  },
+  "bridges": {},
+  "switches": {},
   "vms": {
     "single-web": {
       "index": 0,
@@ -18,11 +17,11 @@
         {
           "network": "single",
           "mac": "52:54:00:00:00:00",
-          "tap": "tce0bsingle-0e0"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=single-web net.ip=eth0:10.20.1.10/24 svc.start=web",
-      "env_sha256": null
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=single-web net.ip=eth0:10.20.1.10/24 mount.9p=m0:/home/pontoon:rw mount.seed=m0 svc.start=web",
+      "env_sha256": "ae26197360e4db74ce146b25c35350fda3a5790009a2e15bf1291aa98ae89d9f"
     }
   }
 }

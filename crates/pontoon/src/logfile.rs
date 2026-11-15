@@ -147,6 +147,41 @@ pub fn scan_log(reader: &mut impl Read, token: &[u8], carry: &mut Vec<u8>) -> io
     }
 }
 
+/// As [`scan_log`] for several tokens: the index in `tokens` of the first one
+/// found in what `reader` has gained, if any. Tokens must not be empty.
+///
+/// # Errors
+/// Reading fails.
+pub fn scan_log_any(
+    reader: &mut impl Read,
+    tokens: &[&[u8]],
+    carry: &mut Vec<u8>,
+) -> io::Result<Option<usize>> {
+    let keep = tokens
+        .iter()
+        .map(|token| token.len().saturating_sub(1))
+        .max()
+        .unwrap_or(0);
+    let mut chunk = vec![0_u8; LOG_SCAN_CHUNK_BYTES];
+    loop {
+        let read = match reader.read(&mut chunk) {
+            Ok(0) => return Ok(None),
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        carry.extend_from_slice(&chunk[..read]);
+        if let Some(found) = tokens.iter().position(|token| {
+            !token.is_empty() && carry.windows(token.len()).any(|window| window == *token)
+        }) {
+            carry.clear();
+            return Ok(Some(found));
+        }
+        let drop = carry.len().saturating_sub(keep);
+        carry.drain(..drop);
+    }
+}
+
 /// Whether `token` appears anywhere in the log, holding one chunk at a time.
 ///
 /// The whole log is scanned rather than its tail: a token printed early can be

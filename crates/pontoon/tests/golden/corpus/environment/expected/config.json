@@ -1,5 +1,7 @@
 {
   "name": "environment",
+  "profile": null,
+  "mapping": null,
   "defaults": {},
   "networks": {
     "lan": {
@@ -17,6 +19,7 @@
         }
       },
       "environment": {
+        "PONTOON_PROJECT_DIR": "/environment",
         "ONE": "1",
         "BOTH": "environment",
         "SHARED": "two",
@@ -38,6 +41,7 @@
         }
       },
       "environment": {
+        "PONTOON_PROJECT_DIR": "/environment",
         "A": "1",
         "B": "x=y",
         "EMPTY": "",
@@ -55,6 +59,7 @@
         }
       },
       "environment": {
+        "PONTOON_PROJECT_DIR": "/environment",
         "URL": "postgres://host/app",
         "LIT": "${FROM_HOST}",
         "CHAIN": "postgres://host/app"
@@ -70,6 +75,7 @@
         }
       },
       "environment": {
+        "PONTOON_PROJECT_DIR": "/environment",
         "BOTH": "one",
         "SHARED": "one"
       }
@@ -82,9 +88,13 @@
         "lan": {
           "ipv4_address": "10.32.0.14"
         }
+      },
+      "environment": {
+        "PONTOON_PROJECT_DIR": "/environment"
       }
     }
   },
+  "secrets": {},
   "build": {},
   "vsock": {}
 }

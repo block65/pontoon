@@ -7,9 +7,8 @@
     ]
   ],
   "links": {},
-  "bridges": {
-    "lan": "pb4de9-lan"
-  },
+  "bridges": {},
+  "switches": {},
   "vms": {
     "vm": {
       "index": 0,
@@ -18,11 +17,11 @@
         {
           "network": "lan",
           "mac": "52:54:00:00:00:00",
-          "tap": "t4de9vm-0e0"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=vm net.ip=eth0:10.31.0.10/24 plain=value hash=a#b exported=yes spaced=padded single=lit $A \\n # not a comment double=tab\there \"q\" $A host ref=value-host empty=was-empty inherited=from-host shell-wins=from-shell",
-      "env_sha256": null
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=vm net.ip=eth0:10.31.0.10/24",
+      "env_sha256": "003346f516f98dad4c6b3b889e7e4425a5a94901a4ededa75d4408167b22965b"
     }
   }
 }

@@ -151,6 +151,28 @@ struct Report<'a, W: Write> {
     ok: bool,
 }
 
+/// How many datagrams a Unix socket may have queued; a socket network's frames wait there.
+const MAX_DGRAM_QLEN: &str = "/proc/sys/net/unix/max_dgram_qlen";
+/// The queue length socket networks are sized for, systemd's default; the kernel's own is 10.
+const RECOMMENDED_DGRAM_QLEN: u64 = 512;
+
+/// The network backends `qemu-system-x86_64 -netdev help` lists; none when it cannot run.
+fn qemu_netdev_backends() -> Vec<String> {
+    std::process::Command::new(crate::vmstate::QEMU)
+        .args(["-netdev", "help"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .skip(1)
+                .map(|line| line.trim().to_owned())
+                .filter(|line| !line.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 impl<W: Write> Report<'_, W> {
     fn heading(&mut self, text: &str) -> std::io::Result<()> {
         writeln!(self.out, "{}", Colour::Bold.paint(text))
@@ -340,9 +362,46 @@ impl<W: Write> Report<'_, W> {
 
     fn network(&mut self, project: &Project) -> Result<()> {
         self.heading("doctor: network")?;
+        let compose = &project.compose;
+        if compose.socket_networks().next().is_some() {
+            let backends = qemu_netdev_backends();
+            self.check(
+                "qemu has the dgram network backend (socket networks)",
+                backends.iter().any(|name| name == "dgram"),
+                "install a QEMU built with dgram (7.2 or later)",
+            )?;
+            if compose
+                .socket_networks()
+                .any(|net| compose.network_flag(net, "egress"))
+            {
+                self.check(
+                    "qemu has the user network backend (libslirp, for egress)",
+                    backends.iter().any(|name| name == "user"),
+                    "install a QEMU built with libslirp, or give egress networks `host: true`",
+                )?;
+            }
+            let queue = std::fs::read_to_string(MAX_DGRAM_QLEN)
+                .ok()
+                .and_then(|text| text.trim().parse::<u64>().ok());
+            match queue {
+                Some(length) if length < RECOMMENDED_DGRAM_QLEN => self.note(
+                    &format!(
+                        "net.unix.max_dgram_qlen is {length}: a burst of more frames than that waiting for one VM is dropped"
+                    ),
+                    &[format!(
+                        "sudo sysctl -w net.unix.max_dgram_qlen={RECOMMENDED_DGRAM_QLEN}, and set it in /etc/sysctl.conf to keep it"
+                    )],
+                )?,
+                _ => self.check("net.unix.max_dgram_qlen", true, "")?,
+            }
+        }
         for net in project.compose.networks.str_keys() {
             if project.compose.link(net).is_some() {
                 self.check(&format!("link {net}"), true, "")?;
+                continue;
+            }
+            if !project.compose.network_flag(net, "host") {
+                self.check(&format!("socket network {net}"), true, "")?;
                 continue;
             }
             let bridge = project.bridge(net);

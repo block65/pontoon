@@ -1,1 +1,1 @@
-error: service name 'compose' is reserved for pontoon's runtime files — rename the service
+error: service name 'compose' is reserved for pontoon's own files — rename the service

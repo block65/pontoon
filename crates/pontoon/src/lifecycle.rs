@@ -1,4 +1,4 @@
-//! Stopping VMs: `stop`, `kill`, `rm` and `down`.
+//! Stopping VMs, and the switches of networks left without one: `stop`, `kill`, `rm` and `down`.
 //!
 //! Status lines go to `status` (stderr in the CLI); nothing here writes data.
 
@@ -69,17 +69,24 @@ pub fn remove_tree(path: &Path) -> Result<()> {
     }
 }
 
-/// `pontoon stop`: stop VMs, keeping their runtime directories so `ps` shows them exited.
+/// `pontoon stop`: stop VMs, keeping their runtime directories so `ps` shows
+/// them exited, and revoking their attachments. A shared project's export
+/// service with consumers attached is stopped only when `force`.
 ///
 /// # Errors
-/// An unknown VM, no runtime directory, or `status` cannot be written.
-pub fn stop(project: &Project, vms: &[String], status: &mut impl Write) -> Result<()> {
+/// An unknown VM, consumers attached without `force`, no runtime directory,
+/// or `status` cannot be written.
+pub fn stop(project: &Project, vms: &[String], force: bool, status: &mut impl Write) -> Result<()> {
     let running = project.running_vms(&project.resolve_vm_names(vms)?)?;
     if running.is_empty() {
         writeln!(status, "stop: no VMs to stop")?;
         return Ok(());
     }
+    let names: Vec<String> = running.iter().map(|(vm, _)| vm.clone()).collect();
+    crate::attach::guard_provider(project, &names, force, "stop", status)?;
     stop_running(&running, "stop", status)?;
+    crate::attach::revoke(project, &names, status)?;
+    project.stop_idle_switches("stop", status)?;
     writeln!(status, "stop: {} VMs stopped", running.len())?;
     Ok(())
 }
@@ -163,7 +170,11 @@ pub fn rm(
     let running = project.running_vms(&targets)?;
     if !running.is_empty() {
         if stop_first {
+            let names: Vec<String> = running.iter().map(|(vm, _)| vm.clone()).collect();
+            crate::attach::guard_provider(project, &names, false, "stop", status)?;
             stop_running(&running, "rm", status)?;
+            crate::attach::revoke(project, &names, status)?;
+            project.stop_idle_switches("rm", status)?;
         } else if !vms.is_empty() {
             let names: Vec<&str> = running.iter().map(|(vm, _)| vm.as_str()).collect();
             let names = names.join(" ");
@@ -185,21 +196,35 @@ pub fn rm(
     Ok(())
 }
 
-/// `pontoon down`: stop VMs, orphans included, and remove their runtime files; `purge` also removes logs and captures.
+/// How `pontoon down` goes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DownOptions {
+    /// Remove logs and captures too, and with no VMs named, volumes.
+    pub purge: bool,
+    /// Stop a shared project's export service even with consumers attached.
+    pub force: bool,
+}
+
+/// `pontoon down`: stop VMs, orphans included, revoke their attachments and
+/// remove their runtime files; `purge` also removes logs and captures, and
+/// with no VMs named, the project's volumes.
 ///
 /// With no names the whole runtime directory goes. Naming VMs removes only
 /// theirs, leaving the rest of the project in place.
 ///
 /// # Errors
-/// An unknown VM, no runtime or state directory, or a directory that cannot be removed.
+/// An unknown VM, consumers attached to a shared project without `force`, no
+/// runtime or state directory, or a directory that cannot be removed.
 pub fn down(
     project: &Project,
     vms: &[String],
-    purge: bool,
+    options: &DownOptions,
     uid: u32,
     status: &mut impl Write,
 ) -> Result<()> {
+    let purge = options.purge;
     let targets = project.resolve_vm_names(vms)?;
+    crate::attach::guard_provider(project, &targets, options.force, "down", status)?;
     let mut to_kill: Vec<(String, i32)> = project
         .orphaned_vms(uid)
         .into_iter()
@@ -207,8 +232,10 @@ pub fn down(
         .collect();
     to_kill.extend(project.running_vms(&targets)?);
     stop_running(&to_kill, "down", status)?;
+    crate::attach::revoke(project, &targets, status)?;
 
     if !vms.is_empty() {
+        project.stop_idle_switches("down", status)?;
         for vm in &targets {
             remove_tree(&project.vm_dir(vm)?)?;
             if purge {
@@ -219,6 +246,7 @@ pub fn down(
         return Ok(());
     }
 
+    project.stop_all_switches("down", status)?;
     remove_tree(project.run_dir()?)?;
     writeln!(status, "down: all VMs stopped")?;
     let state_dir = project.state_dir()?;
@@ -226,13 +254,13 @@ pub fn down(
         remove_tree(state_dir)?;
         writeln!(
             status,
-            "down: removed logs and captures in {}",
+            "down: removed logs, captures and volumes in {}",
             state_dir.display()
         )?;
     } else if state_dir.is_dir() {
         writeln!(
             status,
-            "down: logs and captures kept in {} (`pontoon down --purge` removes them)",
+            "down: logs, captures and volumes kept in {} (`pontoon down --purge` removes them)",
             state_dir.display()
         )?;
     }

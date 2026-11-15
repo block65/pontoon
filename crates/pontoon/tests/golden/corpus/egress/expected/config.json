@@ -1,5 +1,7 @@
 {
   "name": "egress",
+  "profile": null,
+  "mapping": null,
   "defaults": {},
   "networks": {
     "out": {
@@ -27,9 +29,13 @@
         "lan": {
           "ipv4_address": "10.40.1.1"
         }
+      },
+      "environment": {
+        "PONTOON_PROJECT_DIR": "/egress"
       }
     }
   },
+  "secrets": {},
   "build": {},
   "vsock": {}
 }

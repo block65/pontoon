@@ -9,9 +9,10 @@ use anyhow::{Result, bail};
 
 use crate::agent_client::Discard;
 use crate::guest::{Command, Guest, Timeouts};
-use crate::logfile::{read_log_tail, scan_log};
+use crate::lifecycle::stop_running;
+use crate::logfile::{read_log_tail, scan_log_any};
 use crate::project::Project;
-use crate::ps::BOOT_TOKEN;
+use crate::ps::{BOOT_FAILED_TOKEN, BOOT_TOKEN};
 use crate::vmstate::VmState;
 use crate::yaml::{Map, Node};
 
@@ -32,18 +33,19 @@ struct Booting<'a> {
 }
 
 /// Wait until every VM in `vms` has printed the boot token on its console,
-/// failing as soon as one's QEMU exits.
+/// failing as soon as one's QEMU exits. `on_ready` runs for each VM as it boots.
 ///
 /// Each console log is read on from where the last look stopped, one chunk at
 /// a time, so memory stays flat however much a guest prints.
 ///
 /// # Errors
-/// A QEMU exits, or a VM does not boot within `timeout`.
+/// A QEMU exits, a VM does not boot within `timeout`, or `on_ready` fails.
 pub fn wait_ready(
     project: &Project,
     vms: &[String],
     timeout: Duration,
     status: &mut impl Write,
+    on_ready: &mut dyn FnMut(&str) -> Result<()>,
 ) -> Result<()> {
     let mut booting: Vec<Booting> = vms
         .iter()
@@ -78,13 +80,18 @@ pub fn wait_ready(
                 entry.log = File::open(project.vm_log(vm)?).ok();
             }
             let found = match &mut entry.log {
-                Some(log) => scan_log(log, BOOT_TOKEN, &mut entry.carry).unwrap_or(false),
-                None => false,
+                Some(log) => scan_log_any(log, &[BOOT_TOKEN, BOOT_FAILED_TOKEN], &mut entry.carry)
+                    .unwrap_or(None),
+                None => None,
             };
-            if found {
+            if found == Some(1) {
+                return Err(boot_failed(project, vm, status));
+            }
+            if found == Some(0) {
                 ready += 1;
                 writeln!(status, "  [{vm}] ready ({ready}/{})", vms.len())?;
                 booting.swap_remove(index);
+                on_ready(vm)?;
             } else {
                 index += 1;
             }
@@ -116,6 +123,27 @@ pub fn wait_ready(
         std::thread::sleep(BOOT_POLL);
     }
     Ok(())
+}
+
+/// The guest's init said it cannot boot `vm`: stop its QEMU, which the halted
+/// guest leaves running, and fail with what the console last said.
+fn boot_failed(project: &Project, vm: &str, status: &mut impl Write) -> anyhow::Error {
+    let tail = project
+        .vm_log(vm)
+        .ok()
+        .and_then(|log| read_log_tail(&log, 5).ok())
+        .unwrap_or_default();
+    let _ = writeln!(status, "  [{vm}] boot failed:");
+    for line in tail.trim().lines() {
+        let _ = writeln!(status, "    {line}");
+    }
+    if let Ok(VmState::Running(pid)) = project.vm_state(vm) {
+        let _ = stop_running(&[(vm.to_owned(), pid)], "up", status);
+    }
+    anyhow::anyhow!(
+        "VM {} failed to boot; its init stopped it",
+        crate::yaml::repr_str(vm)
+    )
 }
 
 /// A healthcheck as `pontoon config` normalises it.

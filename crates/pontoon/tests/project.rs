@@ -256,6 +256,8 @@ fn pontoon(args: &[&str], cwd: &Path, env: &[(&str, &str)]) -> std::process::Out
     Command::new(env!("CARGO_BIN_EXE_pontoon"))
         .args(args)
         .current_dir(cwd)
+        // Never the developer's own config.yml: a directory that holds none.
+        .env("XDG_CONFIG_HOME", cwd.join(".no-config"))
         .envs(env.iter().copied())
         .output()
         .unwrap()

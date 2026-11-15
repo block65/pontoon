@@ -1,4 +1,5 @@
-//! Where pontoon keeps a project's files: per-user runtime and state directories.
+//! Where pontoon keeps a project's files: per-user runtime and state directories,
+//! and the user's own configuration.
 //!
 //! Runtime files (sockets, pidfiles, the 9p share) live under the user's runtime
 //! directory and go when the VM or the user's session does. Logs and captures
@@ -10,6 +11,10 @@
 //! sudo:       /run/user/$SUDO_UID/pontoon  ~$SUDO_USER/.local/state/pontoon
 //! real root:  /run/pontoon                 /var/lib/pontoon
 //! ```
+//!
+//! Configuration is `$XDG_CONFIG_HOME/pontoon` (`~/.config/pontoon`), and
+//! central projects' images are built under `$XDG_CACHE_HOME/pontoon`
+//! (`~/.cache/pontoon`), the sudo caller's under sudo.
 
 use std::ffi::CStr;
 use std::os::unix::fs::MetadataExt;
@@ -27,8 +32,10 @@ pub const USER_RUNTIME_BASE: &str = "/run/user";
 
 /// The entry in a project's runtime directory naming the compose file that owns it.
 pub const OWNER_LINK: &str = "compose";
-/// Entries of a project's runtime directory beside its VMs' own, so no VM may take these names.
-pub const RESERVED_NAMES: [&str; 1] = [OWNER_LINK];
+/// The entry in a project's state directory holding its named volumes.
+pub const VOLUMES_DIR: &str = "volumes";
+/// Entries of a project's runtime or state directory beside its VMs' own, so no VM may take these names.
+pub const RESERVED_NAMES: [&str; 3] = [OWNER_LINK, VOLUMES_DIR, crate::compose::EXPORTS_DIR];
 
 /// Whether `name` may name a project, service or network: each becomes a path
 /// component, and some a shell word. `[a-z0-9][a-z0-9_-]*`.
@@ -162,12 +169,43 @@ pub fn state_root(env: &Environ) -> Result<PathBuf> {
 /// # Errors
 /// As [`state_root`].
 pub fn state_root_as(env: &Environ, process_uid: u32) -> Result<PathBuf> {
-    let sudo = sudo_ids_as(env, process_uid);
-    if process_uid == 0 && sudo.is_none() {
+    if process_uid == 0 && sudo_ids_as(env, process_uid).is_none() {
         return Ok(PathBuf::from(ROOT_STATE_ROOT));
     }
+    user_dir(env, process_uid, "XDG_STATE_HOME", &[".local", "state"])
+}
+
+/// Directory holding the user's own pontoon configuration: `config.yml`.
+///
+/// # Errors
+/// No home directory can be found for the user.
+pub fn config_root(env: &Environ) -> Result<PathBuf> {
+    config_root_as(env, getuid())
+}
+
+/// [`config_root`] for a process running as `process_uid`. Under sudo it is
+/// the caller's, never root's.
+///
+/// # Errors
+/// As [`config_root`].
+pub fn config_root_as(env: &Environ, process_uid: u32) -> Result<PathBuf> {
+    user_dir(env, process_uid, "XDG_CONFIG_HOME", &[".config"])
+}
+
+/// Directory holding what pontoon can make again: central projects' images.
+///
+/// # Errors
+/// No home directory can be found for the user.
+pub fn cache_root(env: &Environ) -> Result<PathBuf> {
+    user_dir(env, getuid(), "XDG_CACHE_HOME", &[".cache"])
+}
+
+/// `$var/pontoon`, else `pontoon` under `fallback` in the owner's home. Under
+/// sudo, `$var` counts only when the caller owns it, and `HOME` (root's) never.
+fn user_dir(env: &Environ, process_uid: u32, var: &str, fallback: &[&str]) -> Result<PathBuf> {
+    let sudo = sudo_ids_as(env, process_uid);
     let uid = owner_uid_as(env, process_uid);
-    if let Some(xdg) = env.non_empty("XDG_STATE_HOME")
+    if let Some(xdg) = env.non_empty(var)
         && Path::new(xdg).is_absolute()
         && (sudo.is_none() || owned_dir(Some(xdg), uid))
     {
@@ -177,10 +215,13 @@ pub fn state_root_as(env: &Environ, process_uid: u32) -> Result<PathBuf> {
         Some(home) => PathBuf::from(home),
         None => match home_dir(uid) {
             Some(home) => home,
-            None => bail!("no home directory for uid {uid}; set XDG_STATE_HOME"),
+            None => bail!("no home directory for uid {uid}; set {var}"),
         },
     };
-    Ok(home.join(".local").join("state").join(APP))
+    Ok(fallback
+        .iter()
+        .fold(home, |path, part| path.join(part))
+        .join(APP))
 }
 
 /// The user's home directory from the password database.
@@ -217,6 +258,13 @@ fn home_dir(uid: u32) -> Option<PathBuf> {
 /// kept as written, and `..` past them is taken lexically.
 #[must_use]
 pub fn resolve(path: &Path) -> PathBuf {
+    resolve_visiting(path).0
+}
+
+/// [`resolve`], with every path looked at on the way: each component as
+/// reached, before any link there is followed, in order, the result last.
+#[must_use]
+pub fn resolve_visiting(path: &Path) -> (PathBuf, Vec<PathBuf>) {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -225,14 +273,16 @@ pub fn resolve(path: &Path) -> PathBuf {
             .join(path)
     };
     let mut out = PathBuf::from("/");
-    resolve_into(&mut out, &absolute, 0);
-    out
+    let mut visited = Vec::new();
+    resolve_into(&mut out, &absolute, 0, &mut visited);
+    visited.push(out.clone());
+    (out, visited)
 }
 
 /// Symlinks followed before giving up, as Linux's MAXSYMLINKS.
 const MAX_SYMLINKS: usize = 40;
 
-fn resolve_into(out: &mut PathBuf, path: &Path, depth: usize) -> usize {
+fn resolve_into(out: &mut PathBuf, path: &Path, depth: usize, visited: &mut Vec<PathBuf>) -> usize {
     let mut followed = depth;
     for component in path.components() {
         match component {
@@ -243,9 +293,10 @@ fn resolve_into(out: &mut PathBuf, path: &Path, depth: usize) -> usize {
             }
             Component::Normal(name) => {
                 let candidate = out.join(name);
+                visited.push(candidate.clone());
                 match std::fs::read_link(&candidate) {
                     Ok(target) if followed < MAX_SYMLINKS => {
-                        followed = resolve_into(out, &target, followed + 1);
+                        followed = resolve_into(out, &target, followed + 1, visited);
                     }
                     _ => *out = candidate,
                 }

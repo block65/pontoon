@@ -1,0 +1,677 @@
+//! Exports: what a central project offers other projects, and the grants and
+//! requests that attach a consumer to one.
+//!
+//! The one export type is `http-proxy`: the export's service runs the stdlib
+//! `http-proxy` layer, and each consumer VM that attaches gets its own port on
+//! an isolated segment to it (see [`crate::switch`]), its own address and
+//! generated sentinels, and the credentials its profile binds. The proxy
+//! guards credentials: each is bound to one destination and header, and its
+//! sentinel is replaced only on a request there. Where consumers may connect
+//! is not the proxy's concern but the provider's networks'.
+
+use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
+
+use anyhow::{Result, bail};
+
+use crate::hostnet::Cidr;
+use crate::paths::valid_name;
+use crate::yaml::{Map, Node, repr_str};
+
+/// The one export type.
+pub const HTTP_PROXY: &str = "http-proxy";
+/// The stdlib layer an `http-proxy` export's service must run.
+pub const PROXY_LAYER: &str = "http-proxy";
+/// The port the proxy listens on when the export names none.
+pub const DEFAULT_PORT: u16 = 3128;
+/// The attachment segment's subnet when the export names none.
+pub const DEFAULT_SUBNET: &str = "10.254.0.0/24";
+/// Where the proxy VM keeps the CA pontoon gives it, mounted from the provider's state directory.
+pub const GUEST_CA_DIR: &str = "/var/lib/pontoon-proxy/ca";
+/// The file the proxy creates once it listens; the export service's healthcheck waits for it.
+pub const GUEST_READY: &str = "/run/pontoon-proxy/ready";
+/// Where the proxy reads registrations, one directory per consumer address.
+pub const GUEST_ATTACHMENTS: &str = "/run/pontoon-proxy/attachments";
+/// The values `start` takes: the provider is started when it is not running.
+pub const START_IF_NEEDED: &str = "if-needed";
+
+const EXPORT_KEYS: [&str; 5] = ["service", "type", "port", "network", "credentials"];
+const NETWORK_KEYS: [&str; 3] = ["isolation", "access", "subnet"];
+const CREDENTIAL_KEYS: [&str; 4] = ["host", "port", "header", "scheme"];
+const REQUEST_KEYS: [&str; 3] = ["project", "export", "start"];
+const GRANT_KEYS: [&str; 1] = ["bindings"];
+/// The outputs a consumer's environment may take from an attachment.
+pub const OUTPUTS: [&str; 3] = ["url", "ca_bundle_path", "sentinel"];
+
+/// An export a central project offers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Export {
+    /// Its name under `exports`.
+    pub name: String,
+    /// The service that runs the proxy.
+    pub service: String,
+    /// The port the proxy listens on.
+    pub port: u16,
+    /// The attachment segment: the proxy at its first host address, consumers after it.
+    pub subnet: Cidr,
+    /// The credentials a profile may bind for its consumers, by name.
+    pub credentials: BTreeMap<String, Credential>,
+}
+
+/// Where a credential goes: the one destination and header the proxy puts it
+/// in, in place of the consumer's sentinel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Credential {
+    /// A lowercase host name, or `*.suffix`.
+    pub host: String,
+    /// Its port.
+    pub port: u16,
+    /// The header, lowercase.
+    pub header: String,
+    /// The scheme before the value (`Bearer`), if any.
+    pub scheme: Option<String>,
+}
+
+impl Export {
+    /// The proxy's address on the attachment segment: the subnet's first host.
+    #[must_use]
+    pub fn proxy_address(&self) -> Ipv4Addr {
+        nth_host(self.subnet, 1).unwrap_or(self.subnet.address)
+    }
+
+    /// The address of attachment slot `slot` (1 and up), if the subnet has room for it.
+    #[must_use]
+    pub fn slot_address(&self, slot: u32) -> Option<Ipv4Addr> {
+        nth_host(self.subnet, slot.checked_add(1)?)
+    }
+
+    /// How many attachments the segment has addresses for: all its hosts but the proxy.
+    #[must_use]
+    pub fn capacity(&self) -> u32 {
+        (1_u32 << (32 - u32::from(self.subnet.prefix))).saturating_sub(3)
+    }
+
+    /// The URL consumers set as their proxy.
+    #[must_use]
+    pub fn url(&self) -> String {
+        format!("http://{}:{}", self.proxy_address(), self.port)
+    }
+
+    /// The provider network that carries the export's segment.
+    #[must_use]
+    pub fn network(&self) -> String {
+        network_name(&self.name)
+    }
+}
+
+/// The provider network name an export's segment takes.
+#[must_use]
+pub fn network_name(export: &str) -> String {
+    format!("export-{export}")
+}
+
+/// The `n`th address after `subnet`'s network address, when it is a host address of it.
+fn nth_host(subnet: Cidr, n: u32) -> Option<Ipv4Addr> {
+    let network = u32::from(subnet.network().address);
+    let address = Ipv4Addr::from(network.checked_add(n)?);
+    (subnet.contains(address) && address != subnet.broadcast()).then_some(address)
+}
+
+/// A consumer's request to attach to another project's export.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    /// Its name under `attachments`.
+    pub name: String,
+    /// The central project that exports it.
+    pub project: String,
+    /// The export.
+    pub export: String,
+}
+
+impl Request {
+    /// The key a profile grants it under: `<project>.<export>`.
+    #[must_use]
+    pub fn grant_key(&self) -> String {
+        format!("{}.{}", self.project, self.export)
+    }
+}
+
+/// What a profile grants a consumer of one export: the secret bound to each
+/// of the export's credentials it may use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Grant {
+    /// Credential → key under the top-level secrets.
+    pub bindings: BTreeMap<String, String>,
+}
+
+/// An environment variable a consumer service takes from one of its attachments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Output {
+    /// The service.
+    pub vm: String,
+    /// The variable.
+    pub variable: String,
+    /// The attachment, one the service lists.
+    pub attachment: String,
+    /// One of [`OUTPUTS`].
+    pub output: String,
+    /// For a `sentinel`, the credential whose sentinel it is.
+    pub binding: Option<String>,
+}
+
+/// Take the `{attachment, output, binding}` values out of service `vm`'s
+/// `environment`, leaving the plain ones, and check each against the
+/// attachments it lists, each one of `requests`.
+///
+/// # Errors
+/// A malformed value, an attachment the service does not list, an unknown
+/// output, or a binding missing from a sentinel or given to anything else.
+pub fn take_outputs(
+    vm: &str,
+    svc: &mut Map,
+    requests: &BTreeMap<String, Request>,
+) -> Result<Vec<Output>> {
+    let listed: Vec<String> = match svc.get("attachments") {
+        None => Vec::new(),
+        Some(node) if node.is_null() => Vec::new(),
+        Some(Node::Seq(items)) => {
+            let mut listed: Vec<String> = Vec::new();
+            for item in items {
+                match item.as_str().filter(|name| requests.contains_key(*name)) {
+                    Some(name) if !listed.iter().any(|seen| seen == name) => {
+                        listed.push(name.to_owned());
+                    }
+                    Some(name) => bail!("{vm}.attachments lists {name} twice"),
+                    None => bail!(
+                        "{vm}.attachments: {} is not a key under the top-level attachments",
+                        item.repr()
+                    ),
+                }
+            }
+            listed
+        }
+        Some(other) => bail!(
+            "{vm}.attachments must be a list of the top-level attachments' names, got {}",
+            other.repr()
+        ),
+    };
+    if listed.is_empty() {
+        svc.remove("attachments");
+    } else {
+        svc.set(
+            "attachments",
+            Node::Seq(listed.iter().map(Node::string).collect()),
+        );
+    }
+    let Some(Node::Map(environment)) = svc.get_mut("environment") else {
+        return Ok(Vec::new());
+    };
+    let mut outputs = Vec::new();
+    let mut kept = Map::new();
+    for (key, value) in environment.iter() {
+        if value.as_map().is_none() {
+            kept.insert(key.clone(), value.clone());
+            continue;
+        }
+        let variable = key.to_text();
+        let place = format!("{vm}.environment.{variable}");
+        let reference = mapping(value, &place, &["attachment", "output", "binding"])?;
+        let Some(attachment) = reference.get("attachment").and_then(Node::as_str) else {
+            bail!("{place}.attachment is required: one of the attachments {vm} lists");
+        };
+        if !listed.iter().any(|name| name == attachment) {
+            bail!("{place}.attachment {attachment} is not one {vm} lists under attachments");
+        }
+        let output = reference.get("output").and_then(Node::as_str).unwrap_or("");
+        if !OUTPUTS.contains(&output) {
+            bail!("{place}.output must be one of {}", OUTPUTS.join(", "));
+        }
+        let binding = reference
+            .get("binding")
+            .map(|binding| {
+                binding
+                    .as_str()
+                    .filter(|name| valid_name(name))
+                    .map(str::to_owned)
+                    .ok_or_else(|| anyhow::anyhow!("{place}.binding must name a credential"))
+            })
+            .transpose()?;
+        if (output == "sentinel") != binding.is_some() {
+            bail!(
+                "{place}: binding names the credential whose sentinel a sentinel output \
+                 takes; it is required for sentinel and refused otherwise"
+            );
+        }
+        outputs.push(Output {
+            vm: vm.to_owned(),
+            variable,
+            attachment: attachment.to_owned(),
+            output: output.to_owned(),
+            binding,
+        });
+    }
+    *environment = kept;
+    Ok(outputs)
+}
+
+/// A project's `exports`, absent or null being none.
+///
+/// # Errors
+/// A malformed export or credential.
+pub fn parse_exports(node: Option<&Node>, place: &str) -> Result<BTreeMap<String, Export>> {
+    let mut exports = BTreeMap::new();
+    for (name, export) in entries(node, place, "an export")? {
+        let place = format!("{place}.{name}");
+        let export = export_definition(&name, &export, &place)?;
+        exports.insert(name, export);
+    }
+    Ok(exports)
+}
+
+fn export_definition(name: &str, node: &Node, place: &str) -> Result<Export> {
+    let map = mapping(node, place, &EXPORT_KEYS)?;
+    let Some(service) = map
+        .get("service")
+        .and_then(Node::as_str)
+        .filter(|service| valid_name(service))
+    else {
+        bail!("{place}.service is required: the service that runs the proxy");
+    };
+    match map.get("type").and_then(Node::as_str) {
+        Some(HTTP_PROXY) => {}
+        other => bail!(
+            "{place}.type must be {HTTP_PROXY}, the one export type, got {}",
+            other.map_or_else(|| "nothing".to_owned(), repr_str)
+        ),
+    }
+    let port = match map.get("port") {
+        None => DEFAULT_PORT,
+        Some(port) => port_number(port, &format!("{place}.port"))?,
+    };
+    let mut subnet = Cidr::parse(DEFAULT_SUBNET).unwrap_or(Cidr {
+        address: Ipv4Addr::new(10, 254, 0, 0),
+        prefix: 24,
+    });
+    if let Some(network) = map.get("network").filter(|node| !node.is_null()) {
+        let network_place = format!("{place}.network");
+        let network = mapping(network, &network_place, &NETWORK_KEYS)?;
+        fixed(network, "isolation", "per-attachment", &network_place)?;
+        fixed(network, "access", "proxy-only", &network_place)?;
+        if let Some(text) = network.get("subnet") {
+            subnet = text
+                .as_str()
+                .and_then(Cidr::parse)
+                .filter(|cidr| (16..=28).contains(&cidr.prefix))
+                .map(Cidr::network)
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "{network_place}.subnet must be an IPv4 ADDRESS/PREFIX with a prefix of 16 \
+                         to 28, got {}",
+                        text.repr()
+                    )
+                })?;
+        }
+    }
+    let mut credentials = BTreeMap::new();
+    for (credential, definition) in entries(
+        map.get("credentials"),
+        &format!("{place}.credentials"),
+        "a credential",
+    )? {
+        let credential_place = format!("{place}.credentials.{credential}");
+        credentials.insert(
+            credential,
+            credential_definition(&definition, &credential_place)?,
+        );
+    }
+    Ok(Export {
+        name: name.to_owned(),
+        service: service.to_owned(),
+        port,
+        subnet,
+        credentials,
+    })
+}
+
+fn credential_definition(node: &Node, place: &str) -> Result<Credential> {
+    let map = mapping(node, place, &CREDENTIAL_KEYS)?;
+    let Some(host) = map
+        .get("host")
+        .and_then(Node::as_str)
+        .filter(|host| valid_host(host))
+    else {
+        bail!(
+            "{place}.host must be a lowercase host name or *.suffix, got {}",
+            map.get("host")
+                .map_or_else(|| "nothing".to_owned(), Node::repr)
+        );
+    };
+    let port = match map.get("port") {
+        None => 443,
+        Some(port) => port_number(port, &format!("{place}.port"))?,
+    };
+    let Some(header) = map
+        .get("header")
+        .and_then(Node::as_str)
+        .filter(|header| is_token(header))
+    else {
+        bail!("{place}.header is required: the HTTP header the credential goes in");
+    };
+    let scheme = match map.get("scheme") {
+        None => None,
+        Some(scheme) => match scheme.as_str().filter(|scheme| is_token(scheme)) {
+            Some(scheme) => Some(scheme.to_owned()),
+            None => bail!(
+                "{place}.scheme must be an authorization scheme such as Bearer, got {}",
+                scheme.repr()
+            ),
+        },
+    };
+    Ok(Credential {
+        host: host.to_owned(),
+        port,
+        header: header.to_ascii_lowercase(),
+        scheme,
+    })
+}
+
+/// A project's `attachments`: what it asks of other projects' exports.
+///
+/// # Errors
+/// A malformed request.
+pub fn parse_requests(node: Option<&Node>, place: &str) -> Result<BTreeMap<String, Request>> {
+    let mut requests = BTreeMap::new();
+    for (name, request) in entries(node, place, "an attachment")? {
+        let request_place = format!("{place}.{name}");
+        let map = mapping(&request, &request_place, &REQUEST_KEYS)?;
+        let field = |key: &str, what: &str| -> Result<String> {
+            map.get(key)
+                .and_then(Node::as_str)
+                .filter(|value| valid_name(value))
+                .map(str::to_owned)
+                .ok_or_else(|| anyhow::anyhow!("{request_place}.{key} is required: {what}"))
+        };
+        let project = field("project", "the central project that exports it")?;
+        let export = field("export", "the export under that project's exports")?;
+        fixed(map, "start", START_IF_NEEDED, &request_place)?;
+        requests.insert(
+            name.clone(),
+            Request {
+                name,
+                project,
+                export,
+            },
+        );
+    }
+    Ok(requests)
+}
+
+/// A profile's `attachments`: grants keyed `<project>.<export>`, each binding
+/// some of the export's credentials to top-level secrets.
+///
+/// # Errors
+/// A grant naming an export, credential or secret that does not exist.
+pub fn parse_grants(
+    node: Option<&Node>,
+    place: &str,
+    exports: &dyn Fn(&str) -> Option<BTreeMap<String, Export>>,
+    secret_defined: &dyn Fn(&str) -> bool,
+) -> Result<BTreeMap<String, Grant>> {
+    let map = match node {
+        None => return Ok(BTreeMap::new()),
+        Some(node) if node.is_null() => return Ok(BTreeMap::new()),
+        Some(Node::Map(map)) => map,
+        Some(other) => bail!("{place} must be a mapping, got {}", other.repr()),
+    };
+    let mut grants = BTreeMap::new();
+    for (key, value) in map.iter() {
+        let written = key.to_text();
+        let Some((project, export)) = written
+            .split_once('.')
+            .filter(|(project, export)| valid_name(project) && valid_name(export))
+        else {
+            bail!("{place}: {} is not PROJECT.EXPORT", key.repr());
+        };
+        let grant_place = format!("{place}.{written}");
+        let Some(provided) = exports(project) else {
+            bail!("{grant_place}: projects does not define {project}");
+        };
+        let Some(export) = provided.get(export) else {
+            bail!("{grant_place}: project {project} exports no {export}");
+        };
+        let grant = mapping(value, &grant_place, &GRANT_KEYS)?;
+        let mut bindings = BTreeMap::new();
+        for (credential, secret) in entries(
+            grant.get("bindings"),
+            &format!("{grant_place}.bindings"),
+            "a binding",
+        )? {
+            if !export.credentials.contains_key(&credential) {
+                bail!(
+                    "{grant_place}.bindings.{credential}: export {written} has no credential {credential}"
+                );
+            }
+            match secret.as_str().filter(|secret| secret_defined(secret)) {
+                Some(secret) => bindings.insert(credential, secret.to_owned()),
+                None => bail!(
+                    "{grant_place}.bindings.{credential} must be a key under the top-level \
+                     secrets, got {}",
+                    secret.repr()
+                ),
+            };
+        }
+        grants.insert(written.clone(), Grant { bindings });
+    }
+    Ok(grants)
+}
+
+/// Whether `host` is a lowercase DNS name, or `*.` and one.
+fn valid_host(host: &str) -> bool {
+    let name = host.strip_prefix("*.").unwrap_or(host);
+    !name.is_empty()
+        && name.len() <= 253
+        && name.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
+/// Whether `text` is an HTTP token: a header name or auth scheme.
+fn is_token(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+}
+
+fn port_number(node: &Node, place: &str) -> Result<u16> {
+    node.scalar_text()
+        .and_then(|text| text.parse::<u16>().ok())
+        .filter(|port| *port != 0)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "{place} must be a port from 1 to 65535, got {}",
+                node.repr()
+            )
+        })
+}
+
+/// A key that, when present, may take only `value`.
+fn fixed(map: &Map, key: &str, value: &str, place: &str) -> Result<()> {
+    match map.get(key) {
+        None => Ok(()),
+        Some(node) if node.as_str() == Some(value) => Ok(()),
+        Some(node) => bail!(
+            "{place}.{key} must be {value}, the one supported, got {}",
+            node.repr()
+        ),
+    }
+}
+
+fn mapping<'a>(node: &'a Node, place: &str, known: &[&str]) -> Result<&'a Map> {
+    let Some(map) = node.as_map() else {
+        bail!("{place} must be a mapping, got {}", node.repr());
+    };
+    if let Some(unknown) = map
+        .keys()
+        .find(|key| key.as_str().is_none_or(|key| !known.contains(&key)))
+    {
+        bail!(
+            "{place}: unknown key {}; it takes {}",
+            unknown.repr(),
+            known.join(", ")
+        );
+    }
+    Ok(map)
+}
+
+/// A mapping keyed by valid names; absent or null is empty.
+fn entries(node: Option<&Node>, place: &str, what: &str) -> Result<Vec<(String, Node)>> {
+    let map = match node {
+        None => return Ok(Vec::new()),
+        Some(node) if node.is_null() => return Ok(Vec::new()),
+        Some(Node::Map(map)) => map,
+        Some(other) => bail!("{place} must be a mapping, got {}", other.repr()),
+    };
+    map.iter()
+        .map(|(name, value)| match name.as_str().filter(|name| valid_name(name)) {
+            Some(name) => Ok((name.to_owned(), value.clone())),
+            None => bail!(
+                "{place}: invalid name {} for {what}: must be lowercase letters, digits, '-' or \
+                 '_', starting with a letter or digit",
+                name.repr()
+            ),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parsed(text: &str) -> Result<BTreeMap<String, Export>> {
+        let node = crate::yaml::parse(text).unwrap();
+        parse_exports(node.as_ref(), "exports")
+    }
+
+    const PROXY: &str = "
+http:
+  service: proxy
+  type: http-proxy
+  credentials:
+    api:
+      host: api.example.com
+      header: Authorization
+      scheme: Bearer
+    other:
+      host: '*.example.org'
+      port: 8443
+      header: x-api-key
+";
+
+    #[test]
+    fn an_export_reads_with_its_defaults() {
+        let exports = parsed(PROXY).unwrap();
+        let export = &exports["http"];
+        assert_eq!(export.port, 3128);
+        assert_eq!(export.subnet.to_string(), "10.254.0.0/24");
+        assert_eq!(export.proxy_address(), Ipv4Addr::new(10, 254, 0, 1));
+        assert_eq!(export.slot_address(1), Some(Ipv4Addr::new(10, 254, 0, 2)));
+        assert_eq!(
+            export.slot_address(253),
+            Some(Ipv4Addr::new(10, 254, 0, 254))
+        );
+        assert_eq!(export.slot_address(254), None);
+        assert_eq!(export.capacity(), 253);
+        assert_eq!(export.url(), "http://10.254.0.1:3128");
+        let api = &export.credentials["api"];
+        assert_eq!((api.port, api.header.as_str()), (443, "authorization"));
+        assert_eq!(api.scheme.as_deref(), Some("Bearer"));
+        assert_eq!(export.credentials["other"].host, "*.example.org");
+        assert_eq!(export.credentials["other"].scheme, None);
+    }
+
+    #[test]
+    fn unsupported_values_are_refused_with_where_they_are() {
+        for (from, to, said) in [
+            ("type: http-proxy", "type: socks", "exports.http.type"),
+            (
+                "host: api.example.com",
+                "host: API.example.com",
+                "host must be",
+            ),
+            ("port: 8443", "port: 0", "port must be"),
+            (
+                "header: x-api-key",
+                "header: 'x api key'",
+                "header is required",
+            ),
+            (
+                "  credentials:",
+                "  policies: {}\n  credentials:",
+                "unknown key 'policies'",
+            ),
+            (
+                "      scheme: Bearer",
+                "      scheme: Bearer\n      allow: []",
+                "unknown key 'allow'",
+            ),
+        ] {
+            let error = parsed(&PROXY.replace(from, to)).unwrap_err().to_string();
+            assert!(error.contains(said), "{to}: {error}");
+        }
+    }
+
+    #[test]
+    fn grants_bind_defined_credentials_to_defined_secrets() {
+        let exports = parsed(PROXY).unwrap();
+        let lookup = |project: &str| (project == "egress").then(|| exports.clone());
+        let defined = |secret: &str| secret == "token";
+        let grant = |text: &str| {
+            let node = crate::yaml::parse(text).unwrap();
+            parse_grants(node.as_ref(), "profiles.p.attachments", &lookup, &defined)
+        };
+        let ok = grant("egress.http: {bindings: {api: token}}").unwrap();
+        assert_eq!(ok["egress.http"].bindings["api"], "token");
+        assert!(
+            grant("egress.http: {}").unwrap()["egress.http"]
+                .bindings
+                .is_empty()
+        );
+        for (text, said) in [
+            ("egress.http: {bindings: {api: nope}}", "top-level secrets"),
+            ("egress.http: {bindings: {x: token}}", "has no credential x"),
+            ("egress.http: {policy: api}", "unknown key 'policy'"),
+            ("egress.ftp: {}", "exports no ftp"),
+            ("other.http: {}", "does not define other"),
+            ("http: {}", "is not PROJECT.EXPORT"),
+        ] {
+            let error = grant(text).unwrap_err().to_string();
+            assert!(error.contains(said), "{text}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_request_names_project_and_export() {
+        let node =
+            crate::yaml::parse("outbound: {project: egress, export: http, start: if-needed}")
+                .unwrap();
+        let requests = parse_requests(node.as_ref(), "attachments").unwrap();
+        assert_eq!(requests["outbound"].grant_key(), "egress.http");
+        for text in [
+            "outbound: {project: egress, export: http, start: always}",
+            "outbound: {project: egress, export: http, policy: api}",
+        ] {
+            let node = crate::yaml::parse(text).unwrap();
+            assert!(
+                parse_requests(node.as_ref(), "attachments").is_err(),
+                "{text}"
+            );
+        }
+    }
+}

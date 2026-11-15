@@ -1,0 +1,261 @@
+//! Secrets: a project asks for them by name; only the host's `config.yml`
+//! says where one comes from, and only its selected profile grants one.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
+
+use pontoon::central::{Grants, Source};
+use pontoon::compose::Compose;
+use pontoon::config::config_json;
+use pontoon::environ::Environ;
+use pontoon::project::Project;
+use serde_json::json;
+
+fn load(yml: &str) -> anyhow::Result<(Compose, tempfile::TempDir)> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pontoon.yml");
+    fs::write(&path, yml).unwrap();
+    let compose = Compose::load(&path, &Environ::default(), &mut Vec::new())?;
+    Ok((compose, dir))
+}
+
+fn error(yml: &str) -> String {
+    format!("{:#}", load(yml).expect_err("expected an error"))
+}
+
+fn grants(config: &str, profile: &str) -> anyhow::Result<Grants> {
+    Grants::from_text(config, Path::new("/cfg/config.yml"), profile)
+}
+
+fn grant_error(config: &str) -> String {
+    format!("{:#}", grants(config, "p").expect_err("expected an error"))
+}
+
+const CENTRAL: &str = "\
+version: 1
+secrets:
+  sub: {keychain: {account: one, credential: 7}}
+  disk: {file: /keys/token}
+  shell: {environment: TOKEN}
+profiles:
+  work:
+    grants:
+      claude-token: {secret: sub}
+      db: {secret: disk}
+  personal:
+    grants:
+      claude-token: {secret: shell}
+  empty: {}
+";
+
+#[test]
+fn a_project_cannot_say_where_a_secret_comes_from() {
+    let out = error("secrets:\n  t: {environment: T}\nservices:\n  a: {layers: [base]}\n");
+    assert!(
+        out.contains("secrets is not read from pontoon.yml") && out.contains("config.yml"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_service_asks_for_distinct_valid_names() {
+    let (compose, _dir) =
+        load("services:\n  a: {layers: [base], secrets: [x, y]}\n  b: {layers: [base]}\n").unwrap();
+    assert_eq!(compose.service_secrets("a").collect::<Vec<_>>(), ["x", "y"]);
+    assert_eq!(compose.service_secrets("b").count(), 0);
+    for (listed, expected) in [
+        ("[x, x]", "listed twice"),
+        ("x", "must be a list"),
+        ("[{source: x}]", "must be secret names"),
+        ("[../x]", "must be secret names"),
+    ] {
+        let out = error(&format!(
+            "services:\n  a:\n    layers: [base]\n    secrets: {listed}\n"
+        ));
+        assert!(out.contains(expected), "{listed}: {out}");
+    }
+}
+
+#[test]
+fn the_selected_profile_binds_each_wanted_name_to_one_host_secret() {
+    let work = grants(CENTRAL, "work").unwrap();
+    assert_eq!(work.profile.as_deref(), Some("work"));
+    let token = work.require("claude-token").unwrap();
+    assert_eq!(token.secret, "sub");
+    assert_eq!(
+        token.source,
+        Source::Keychain(vec![
+            ("account".into(), "one".into()),
+            ("credential".into(), "7".into())
+        ])
+    );
+    assert_eq!(
+        work.require("db").unwrap().source,
+        Source::File("/keys/token".into())
+    );
+    // The same wanted name is filled by another secret under another profile.
+    let personal = grants(CENTRAL, "personal").unwrap();
+    assert_eq!(
+        personal.require("claude-token").unwrap().source,
+        Source::Environment("TOKEN".into())
+    );
+    let out = format!("{:#}", personal.require("db").unwrap_err());
+    assert!(
+        out.contains("profile personal in /cfg/config.yml has no grants.db"),
+        "{out}"
+    );
+    assert!(
+        grants(CENTRAL, "empty")
+            .unwrap()
+            .get("claude-token")
+            .is_none()
+    );
+    let out = format!("{:#}", grants(CENTRAL, "nope").unwrap_err());
+    assert!(out.contains("does not define"), "{out}");
+}
+
+#[test]
+fn without_a_selected_profile_nothing_is_granted_and_no_file_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    // A file that would not parse: unread while no profile is selected.
+    let config = dir.path().join("pontoon/config.yml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, "not: [valid").unwrap();
+    let env: Environ = [("XDG_CONFIG_HOME", dir.path().to_str().unwrap())]
+        .into_iter()
+        .collect();
+    let none = Grants::resolve(&env).unwrap();
+    assert_eq!(none.profile, None);
+    assert_eq!(none.config, None);
+    // No home or XDG directory is needed to find nothing granted.
+    assert_eq!(
+        Grants::resolve(&Environ::default()).unwrap(),
+        Grants::default()
+    );
+    let out = format!("{:#}", none.require("claude-token").unwrap_err());
+    assert!(
+        out.contains("no profile is selected") && out.contains("PONTOON_PROFILE"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_selected_profile_is_read_only_from_a_file_no_other_user_can_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("pontoon/config.yml");
+    let mut env: Environ = [
+        ("XDG_CONFIG_HOME", dir.path().to_str().unwrap()),
+        ("PONTOON_PROFILE", "work"),
+    ]
+    .into_iter()
+    .collect();
+    let out = format!("{:#}", Grants::resolve(&env).unwrap_err());
+    assert!(out.contains("does not exist"), "{out}");
+
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, CENTRAL).unwrap();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o664)).unwrap();
+    let out = format!("{:#}", Grants::resolve(&env).unwrap_err());
+    assert!(out.contains("writable by other users"), "{out}");
+
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(Grants::resolve(&env).unwrap().get("claude-token").is_some());
+    env.set("PONTOON_PROFILE", "");
+    assert_eq!(Grants::resolve(&env).unwrap().profile, None);
+}
+
+#[test]
+fn a_keychain_lookup_cannot_name_its_own_application() {
+    let out =
+        grant_error("version: 1\nsecrets:\n  t: {keychain: {application: other, account: one}}\n");
+    assert!(out.contains("application is not allowed"), "{out}");
+}
+
+#[test]
+fn a_host_secret_has_exactly_one_well_formed_source() {
+    for (secret, expected) in [
+        ("{}", "exactly one of"),
+        ("{file: /a, environment: B}", "exactly one of"),
+        ("{external: true}", "unknown key 'external'"),
+        ("{keychain: {}}", "at least one attribute"),
+        ("{keychain: one}", "must be a mapping"),
+        ("{keychain: {account: ''}}", "keychain.account"),
+        ("{keychain: {account: -x}}", "keychain.account"),
+        ("{keychain: {--all: x}}", "invalid attribute"),
+        ("{environment: 1BAD}", "must name an environment variable"),
+        ("{file: ''}", "must be an absolute path"),
+        ("{file: ./token}", "must be an absolute path"),
+        ("token", "must be a mapping"),
+    ] {
+        let out = grant_error(&format!("version: 1\nsecrets:\n  t: {secret}\n"));
+        assert!(out.contains(expected), "{secret}: {out}");
+        assert!(out.starts_with("/cfg/config.yml: "), "{out}");
+    }
+}
+
+#[test]
+fn the_file_is_versioned_and_refuses_what_it_does_not_yet_read() {
+    for (config, expected) in [
+        ("secrets: {}\n", "version: 1 is required"),
+        ("version: 2\n", "version must be 1"),
+        ("version: 1\nnope: 1\n", "unknown key 'nope'"),
+        (
+            "version: 1\nprofiles:\n  p: {attachments: {egress.http: {policy: api}}}\n",
+            "profiles.p.attachments.egress.http: projects does not define egress",
+        ),
+        (
+            "version: 1\nprofiles:\n  p: {grants: {t: {secret: missing}}}\n",
+            "profiles.p.grants.t.secret must be a key under the top-level secrets",
+        ),
+        (
+            "version: 1\nprofiles:\n  p: {grants: {t: sub}}\n",
+            "profiles.p.grants.t must be a mapping",
+        ),
+        (
+            "version: 1\nprofiles:\n  p: {grants: {t: {}}}\n",
+            "profiles.p.grants.t.secret is required",
+        ),
+        (
+            "version: 1\nprofiles:\n  p: {secrets: {}}\n",
+            "profiles.p: unknown key 'secrets'",
+        ),
+        ("version: 1\nprofiles:\n  P: {}\n", "invalid name 'P'"),
+    ] {
+        let out = grant_error(config);
+        assert!(out.contains(expected), "{config}: {out}");
+    }
+}
+
+#[test]
+fn config_shows_the_profile_and_each_grant_but_never_where_a_secret_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("pontoon/config.yml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, CENTRAL).unwrap();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+    let (compose, _project_dir) = load(
+        "services:\n  a: {layers: [base], secrets: [claude-token]}\n  b: {layers: [base], secrets: [db]}\n",
+    )
+    .unwrap();
+    let mut env: Environ = [("XDG_CONFIG_HOME", dir.path().to_str().unwrap())]
+        .into_iter()
+        .collect();
+    let show = |env: &Environ| {
+        let project = Project::new(compose.clone(), Some("t"), env).unwrap();
+        config_json(&project).map(|config| (config["profile"].clone(), config["secrets"].clone()))
+    };
+    assert_eq!(
+        show(&env).unwrap(),
+        (json!(null), json!({"claude-token": null, "db": null}))
+    );
+    env.set("PONTOON_PROFILE", "personal");
+    let (profile, secrets) = show(&env).unwrap();
+    assert_eq!(profile, json!("personal"));
+    assert_eq!(
+        secrets,
+        json!({"claude-token": {"secret": "shell", "source": "environment"}, "db": null})
+    );
+    env.set("PONTOON_PROFILE", "nope");
+    assert!(format!("{:#}", show(&env).unwrap_err()).contains("does not define"));
+}

@@ -7,9 +7,8 @@
     ]
   ],
   "links": {},
-  "bridges": {
-    "lan": "pb5cc6-lan"
-  },
+  "bridges": {},
+  "switches": {},
   "vms": {
     "vm": {
       "index": 0,
@@ -18,11 +17,11 @@
         {
           "network": "lan",
           "mac": "52:54:00:00:00:00",
-          "tap": "t5cc6vm-0e0"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=vm net.ip=eth0:10.39.0.10/24 flag=yes num=3.10 quoted=yes",
-      "env_sha256": "a6ce14d50892f239b2653660fd0c8582d0c6dc626e2b7e2e5dd681502fa03600"
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=vm net.ip=eth0:10.39.0.10/24 flag=yes num=3.10 quoted=yes",
+      "env_sha256": "2938a2da8fc9375590f86871d82d499ecdca6750257eec139a11358931e65eaf"
     }
   }
 }

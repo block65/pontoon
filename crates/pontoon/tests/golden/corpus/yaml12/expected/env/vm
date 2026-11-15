@@ -1,3 +1,4 @@
+export PONTOON_PROJECT_DIR='/yaml12'
 export DEBUG='yes'
 export OFF='no'
 export ON='on'

@@ -90,6 +90,7 @@ impl Fixture {
             .env_remove("WALLHACK_BINARY")
             .env("XDG_RUNTIME_DIR", self.dir.path().join("run"))
             .env("XDG_STATE_HOME", self.dir.path().join("state"))
+            .env("XDG_CONFIG_HOME", self.dir.path().join("config"))
             .envs(env.iter().copied())
             .output()
             .unwrap()

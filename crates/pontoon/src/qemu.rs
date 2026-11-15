@@ -1,15 +1,15 @@
 //! What each VM's QEMU is started with.
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result, anyhow, bail};
 
 use crate::compose::attachments;
 use crate::initrd::initrd_path;
 use crate::kernel::kernel_path;
 use crate::project::Project;
 use crate::runtime::CONSOLE_LOG;
-use crate::validate::parse_memory;
+use crate::validate::{mount_tag, parse_memory};
 use crate::vmstate::{QEMU, qemu_name};
-use crate::yaml::Node;
+use crate::yaml::{Map, Node};
 
 /// The name the guest agent finds its virtio-serial port by in /sys/class/virtio-ports.
 pub const AGENT_PORT_NAME: &str = "pontoon.agent";
@@ -19,7 +19,7 @@ pub const AGENT_PORT_NAME: &str = "pontoon.agent";
 ///
 /// # Errors
 /// An unknown VM, a memory size that does not parse, a link network with no
-/// descriptor, or no runtime or state directory.
+/// descriptor, a mount source that is not a directory, or no runtime or state directory.
 pub fn argv(
     project: &Project,
     vm: &str,
@@ -43,7 +43,7 @@ pub fn argv(
     let state = project.vm_state_dir(vm)?;
     let path = |name: &str| dir.join(name).display().to_string();
 
-    let netdevs = netdev_args(project, vm, svc, &state, link_fd)?;
+    let netdevs = netdev_args(project, vm, svc, &dir, link_fd)?;
 
     let mut argv: Vec<String> = [
         QEMU.to_owned(),
@@ -95,6 +95,7 @@ pub fn argv(
         "virtio-9p-device,fsdev=fs0,mount_tag=hostshare".to_owned(),
     ]
     .into();
+    argv.extend(directories(vm, svc)?);
     argv.extend(netdevs);
     if svc.get("vsock").is_some_and(Node::truthy) {
         let cid = project.cid(vm).unwrap_or_default();
@@ -110,24 +111,44 @@ pub fn argv(
     Ok(argv)
 }
 
-/// The `-netdev`, `-device` and capture `-object` arguments for each of a VM's interfaces, in attachment order.
+/// Each captured attachment of a service, as validation normalised it: the
+/// interface index, the network, and the snaplen ([`crate::capture::DEFAULT_SNAPLEN`] when none).
+pub fn captures(svc: &Map) -> impl Iterator<Item = (usize, &str, u32)> {
+    attachments(svc)
+        .enumerate()
+        .filter_map(|(iface, (net, attachment))| Some((iface, net, capture_snaplen(attachment)?)))
+}
+
+/// The snaplen of a captured attachment; `None` when it is not captured.
+fn capture_snaplen(attachment: &Node) -> Option<u32> {
+    let capture = attachment.as_map()?.get("capture")?.as_map()?;
+    Some(
+        capture
+            .get("snaplen")
+            .filter(|snaplen| snaplen.truthy())
+            .and_then(|snaplen| snaplen.to_text().parse().ok())
+            .unwrap_or(crate::capture::DEFAULT_SNAPLEN),
+    )
+}
+
+/// The `-netdev`, `-device` and capture `-chardev` and `-object` arguments for
+/// each of a VM's interfaces, in attachment order; `dir` is the VM's runtime directory.
 fn netdev_args(
     project: &Project,
     vm: &str,
-    svc: &crate::yaml::Map,
-    state: &std::path::Path,
+    svc: &Map,
+    dir: &std::path::Path,
     link_fd: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Vec<String>> {
     let mut netdevs: Vec<String> = Vec::new();
     for (iface, (net, attachment)) in attachments(svc).enumerate() {
         let id = format!("net{iface}");
-        let netdev = if project.compose.link(net).is_some() {
+        let netdev = if let Some(netdev) = netdev(project, vm, iface, net)? {
+            netdev
+        } else {
             let fd =
                 link_fd(net).with_context(|| format!("{vm}: no socket for link network {net}"))?;
             format!("stream,id={id},server=off,addr.type=fd,addr.str={fd}")
-        } else {
-            let tap = project.tap(vm, iface).unwrap_or_default();
-            format!("tap,id={id},ifname={tap},script=no,downscript=no")
         };
         let mac = project.mac(vm, iface).unwrap_or_default();
         netdevs.extend([
@@ -136,27 +157,63 @@ fn netdev_args(
             "-device".to_owned(),
             format!("virtio-net-device,netdev={id},mac={mac}"),
         ]);
-        // QEMU writes every frame this NIC sends or receives, as the user it runs as.
-        if let Some(capture) = attachment
-            .as_map()
-            .and_then(|cfg| cfg.get("capture"))
-            .and_then(Node::as_map)
-        {
-            let file = state.join(format!("{net}.pcap"));
-            let mut dump = format!(
-                "filter-dump,id=capture{iface},netdev={id},file={}",
-                file.display()
-            );
-            if let Some(snaplen) = capture.get("snaplen").filter(|snaplen| snaplen.truthy()) {
-                dump = format!("{dump},maxlen={}", snaplen.to_text());
-            }
-            netdevs.extend(["-object".to_owned(), dump]);
+        // Every frame this NIC sends or receives is dumped down a pipe to the
+        // VM's capture process ([`crate::capture`]), which restamps it with
+        // the wall clock; filter-dump's own stamps are its virtual clock,
+        // which stops whenever the host sleeps.
+        if let Some(snaplen) = capture_snaplen(attachment) {
+            netdevs.extend([
+                "-object".to_owned(),
+                format!(
+                    "filter-dump,id=capture{iface},netdev={id},file={},maxlen={snaplen}",
+                    dir.join(crate::capture::pipe_name(iface)).display()
+                ),
+            ]);
         }
+    }
+    // Each attachment's port on its shared project's segment, after the networks.
+    for (iface, record) in crate::attach::interfaces(project, vm)? {
+        let id = format!("net{iface}");
+        netdevs.extend([
+            "-netdev".to_owned(),
+            format!(
+                "dgram,id={id},local.type=unix,local.path={},remote.type=unix,remote.path={}",
+                record.socket.display(),
+                record.segment.display()
+            ),
+            "-device".to_owned(),
+            format!("virtio-net-device,netdev={id},mac={}", record.mac),
+        ]);
     }
     Ok(netdevs)
 }
 
-/// The guest kernel command line: console, hostname, addresses, gateway, then `kernel_args` in order.
+/// The `-netdev` of `vm`'s `iface`th interface, on `net`: a TAP on a host
+/// network, a datagram socket on a socket network; `None` on a link network,
+/// whose descriptor is known only at launch.
+///
+/// # Errors
+/// No runtime directory.
+pub fn netdev(project: &Project, vm: &str, iface: usize, net: &str) -> Result<Option<String>> {
+    let id = format!("net{iface}");
+    Ok(if project.compose.link(net).is_some() {
+        None
+    } else if project.compose.network_flag(net, "host") {
+        let tap = project.tap(vm, iface).unwrap_or_default();
+        Some(format!("tap,id={id},ifname={tap},script=no,downscript=no"))
+    } else {
+        Some(format!(
+            "dgram,id={id},local.type=unix,local.path={},remote.type=unix,remote.path={}",
+            project.vm_socket(vm, iface)?.display(),
+            project.peer_socket(vm, net)?.display()
+        ))
+    })
+}
+
+/// The guest kernel command line: console, hostname, addresses, gateway,
+/// mounts as `mount.9p=TAG:TARGET:ro|rw,...`, the writable volumes the stdlib
+/// init seeds from the image while empty as `mount.seed=TAG,...`, then
+/// `kernel_args` in order.
 ///
 /// Each interface is `ethN` in attachment order and takes its network's
 /// prefix length (24 when the network gives no subnet).
@@ -183,10 +240,16 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Option<String> {
             gateway = Some(gw);
         }
     }
+    for (iface, record) in crate::attach::interfaces(project, vm).unwrap_or_default() {
+        addresses.push(format!("eth{iface}:{}/{}", record.address, record.prefix));
+    }
     let mut parts = vec![
         "console=ttyS0".to_owned(),
         "net.ifnames=0".to_owned(),
         "rdinit=/init".to_owned(),
+        // With SHMEM, rootfs defaults to tmpfs capped at half of RAM, which a
+        // small VM's initramfs overflows; ramfs has no cap.
+        "rootfstype=ramfs".to_owned(),
         format!("net.hostname={vm}"),
     ];
     if !addresses.is_empty() {
@@ -195,6 +258,24 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Option<String> {
     if let Some(gateway) = gateway.filter(|gw| gw.truthy()) {
         parts.push(format!("net.gw={}", gateway.to_text()));
     }
+    let mounted: Vec<String> = mounts(svc)
+        .enumerate()
+        .map(|(index, mount)| {
+            let mode = if mount.read_only { "ro" } else { "rw" };
+            format!("{}:{}:{mode}", mount_tag(index), mount.target)
+        })
+        .collect();
+    if !mounted.is_empty() {
+        parts.push(format!("mount.9p={}", mounted.join(",")));
+    }
+    let seeded: Vec<String> = mounts(svc)
+        .enumerate()
+        .filter(|(_, mount)| mount.volume && !mount.read_only)
+        .map(|(index, _)| mount_tag(index))
+        .collect();
+    if !seeded.is_empty() {
+        parts.push(format!("mount.seed={}", seeded.join(",")));
+    }
     if let Some(args) = svc.get("kernel_args").and_then(Node::as_map) {
         parts.extend(
             args.iter()
@@ -202,4 +283,64 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Option<String> {
         );
     }
     Some(parts.join(" "))
+}
+
+/// The 9p devices of a service's `mounts`.
+///
+/// # Errors
+/// A source that is not an existing directory.
+fn directories(vm: &str, svc: &Map) -> Result<Vec<String>> {
+    let mut argv = Vec::new();
+    for (index, mount) in mounts(svc).enumerate() {
+        if !std::path::Path::new(mount.source).is_dir() {
+            bail!(
+                "{vm}: mount source {} is not an existing directory",
+                mount.source
+            );
+        }
+        let id = format!("mount{index}");
+        argv.extend([
+            "-fsdev".to_owned(),
+            format!(
+                "local,id={id},path={},security_model=none,readonly={}",
+                mount.source,
+                if mount.read_only { "on" } else { "off" }
+            ),
+            "-device".to_owned(),
+            format!("virtio-9p-device,fsdev={id},mount_tag={}", mount_tag(index)),
+        ]);
+    }
+    Ok(argv)
+}
+
+/// One of a service's normalised `mounts`.
+struct Mount<'a> {
+    source: &'a str,
+    /// Whether the source is one of the project's volumes.
+    volume: bool,
+    target: &'a str,
+    read_only: bool,
+}
+
+/// A service's mounts, in order; each one's position numbers its tag.
+fn mounts(svc: &Map) -> impl Iterator<Item = Mount<'_>> {
+    let items = match svc.get("mounts") {
+        Some(Node::Seq(items)) => items.as_slice(),
+        _ => &[],
+    };
+    items.iter().filter_map(Node::as_map).map(|mount| Mount {
+        source: mount
+            .get("source")
+            .and_then(Node::as_str)
+            .unwrap_or_default(),
+        volume: mount.contains("volume"),
+        target: mount
+            .get("target")
+            .and_then(Node::as_str)
+            .unwrap_or_default(),
+        read_only: mount
+            .get("read_only")
+            .and_then(Node::as_bool)
+            .unwrap_or(false),
+    })
 }

@@ -1,5 +1,7 @@
 {
   "name": "captures",
+  "profile": null,
+  "mapping": null,
   "defaults": {},
   "networks": {
     "a": {
@@ -41,9 +43,13 @@
           }
         },
         "e": {}
+      },
+      "environment": {
+        "PONTOON_PROJECT_DIR": "/captures"
       }
     }
   },
+  "secrets": {},
   "build": {},
   "vsock": {}
 }

@@ -1,0 +1,13 @@
+name: shop
+services:
+  app:
+    layers: [base]
+    mounts:
+      # No target: under /shop, named for the source's last component.
+      - source: ./data
+        read_only: true
+      - source: work/reports/
+        read_only: false
+      - source: ./cache
+        target: /var/cache/app
+        read_only: false

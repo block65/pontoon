@@ -7,14 +7,8 @@
     ]
   ],
   "links": {},
-  "bridges": {
-    "a": "pbad49-a",
-    "b": "pbad49-b",
-    "c": "pbad49-c",
-    "d": "pbad49-d",
-    "e": "pbad49-e",
-    "z": "pbad49-z"
-  },
+  "bridges": {},
+  "switches": {},
   "vms": {
     "vm": {
       "index": 0,
@@ -23,31 +17,31 @@
         {
           "network": "a",
           "mac": "52:54:00:00:00:00",
-          "tap": "tad49vm-0e0"
+          "tap": null
         },
         {
           "network": "b",
           "mac": "52:54:00:00:00:01",
-          "tap": "tad49vm-0e1"
+          "tap": null
         },
         {
           "network": "c",
           "mac": "52:54:00:00:00:02",
-          "tap": "tad49vm-0e2"
+          "tap": null
         },
         {
           "network": "d",
           "mac": "52:54:00:00:00:03",
-          "tap": "tad49vm-0e3"
+          "tap": null
         },
         {
           "network": "e",
           "mac": "52:54:00:00:00:04",
-          "tap": "tad49vm-0e4"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=vm net.ip=eth0:10.36.0.10/24,eth1:10.36.1.10/16",
-      "env_sha256": null
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=vm net.ip=eth0:10.36.0.10/24,eth1:10.36.1.10/16",
+      "env_sha256": "249da5bee67dcb1dad7a09c3910cef9b6e8bfa41e4c3d5280b3db81d73410c7f"
     }
   }
 }

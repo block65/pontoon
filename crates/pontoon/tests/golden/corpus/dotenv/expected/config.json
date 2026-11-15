@@ -1,5 +1,7 @@
 {
   "name": "dotenv",
+  "profile": null,
+  "mapping": null,
   "defaults": {},
   "networks": {
     "lan": {
@@ -16,20 +18,25 @@
           "ipv4_address": "10.31.0.10"
         }
       },
-      "kernel_args": {
-        "plain": "value",
-        "hash": "a#b",
-        "exported": "yes",
-        "spaced": "padded",
-        "single": "lit $A \\n # not a comment",
-        "double": "tab\there \"q\" $A host",
-        "ref": "value-host",
-        "empty": "was-empty",
-        "inherited": "from-host",
-        "shell-wins": "from-shell"
+      "environment": {
+        "PONTOON_PROJECT_DIR": "/dotenv"
       }
     }
   },
-  "build": {},
+  "secrets": {},
+  "build": {
+    "env": {
+      "plain": "value",
+      "hash": "a#b",
+      "exported": "yes",
+      "spaced": "padded",
+      "single": "lit $A \\n # not a comment",
+      "double": "tab\there \"q\" $A host",
+      "ref": "value-host",
+      "empty": "was-empty",
+      "inherited": "from-host",
+      "shell-wins": "from-shell"
+    }
+  },
   "vsock": {}
 }

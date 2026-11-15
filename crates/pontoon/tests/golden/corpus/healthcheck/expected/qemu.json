@@ -37,11 +37,11 @@
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
     "-netdev",
-    "tap,id=net0,ifname=tc6e3string-0e0,script=no,downscript=no",
+    "dgram,id=net0,local.type=unix,local.path={run_root}/healthcheck/string-test/net0.sock,remote.type=unix,remote.path={run_root}/healthcheck/.net/lan.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:00:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=string-test net.ip=eth0:10.33.0.10/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=string-test net.ip=eth0:10.33.0.10/24"
   ],
   "cmd-list": [
     "qemu-system-x86_64",
@@ -81,11 +81,11 @@
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
     "-netdev",
-    "tap,id=net0,ifname=tc6e3cmdlis-1e0,script=no,downscript=no",
+    "dgram,id=net0,local.type=unix,local.path={run_root}/healthcheck/cmd-list/net0.sock,remote.type=unix,remote.path={run_root}/healthcheck/.net/lan.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:01:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=cmd-list net.ip=eth0:10.33.0.11/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=cmd-list net.ip=eth0:10.33.0.11/24"
   ],
   "plain-list": [
     "qemu-system-x86_64",
@@ -125,11 +125,11 @@
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
     "-netdev",
-    "tap,id=net0,ifname=tc6e3plainl-2e0,script=no,downscript=no",
+    "dgram,id=net0,local.type=unix,local.path={run_root}/healthcheck/plain-list/net0.sock,remote.type=unix,remote.path={run_root}/healthcheck/.net/lan.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:02:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=plain-list net.ip=eth0:10.33.0.12/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=plain-list net.ip=eth0:10.33.0.12/24"
   ],
   "upper-units": [
     "qemu-system-x86_64",
@@ -169,11 +169,11 @@
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
     "-netdev",
-    "tap,id=net0,ifname=tc6e3upperu-3e0,script=no,downscript=no",
+    "dgram,id=net0,local.type=unix,local.path={run_root}/healthcheck/upper-units/net0.sock,remote.type=unix,remote.path={run_root}/healthcheck/.net/lan.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:03:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=upper-units net.ip=eth0:10.33.0.13/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=upper-units net.ip=eth0:10.33.0.13/24"
   ],
   "quoted-argv": [
     "qemu-system-x86_64",
@@ -213,11 +213,11 @@
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
     "-netdev",
-    "tap,id=net0,ifname=tc6e3quoted-4e0,script=no,downscript=no",
+    "dgram,id=net0,local.type=unix,local.path={run_root}/healthcheck/quoted-argv/net0.sock,remote.type=unix,remote.path={run_root}/healthcheck/.net/lan.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:04:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=quoted-argv net.ip=eth0:10.33.0.14/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=quoted-argv net.ip=eth0:10.33.0.14/24"
   ],
   "shell-list": [
     "qemu-system-x86_64",
@@ -257,11 +257,11 @@
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
     "-netdev",
-    "tap,id=net0,ifname=tc6e3shelll-5e0,script=no,downscript=no",
+    "dgram,id=net0,local.type=unix,local.path={run_root}/healthcheck/shell-list/net0.sock,remote.type=unix,remote.path={run_root}/healthcheck/.net/lan.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:05:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=shell-list net.ip=eth0:10.33.0.15/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=shell-list net.ip=eth0:10.33.0.15/24"
   ],
   "disabled": [
     "qemu-system-x86_64",
@@ -301,10 +301,10 @@
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
     "-netdev",
-    "tap,id=net0,ifname=tc6e3disabl-6e0,script=no,downscript=no",
+    "dgram,id=net0,local.type=unix,local.path={run_root}/healthcheck/disabled/net0.sock,remote.type=unix,remote.path={run_root}/healthcheck/.net/lan.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:06:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=disabled net.ip=eth0:10.33.0.16/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=disabled net.ip=eth0:10.33.0.16/24"
   ]
 }

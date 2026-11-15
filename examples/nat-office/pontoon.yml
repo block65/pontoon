@@ -1,14 +1,18 @@
+# yaml-language-server: $schema=../../schemas/project.schema.json
+build:
+  directory: ../../target/examples/nat-office
+
 defaults:
-  kernel: ../single/vm/build/vmlinuz  # one kernel shared by the examples
+  kernel: ../../target/examples/kernel/vmlinuz
   alpine: "3.21"
 
 networks:
-  # The office LAN. internal: the host bridge carries no address, so the host
-  # neither routes to the LAN nor answers on it; client's way out is router.
+  # The office LAN; client's way out is router. internal matters only with
+  # host: true, where it keeps the host's address off the bridge.
   lan:
     subnet: 10.20.3.0/24
     internal: true
-  # The outside. The host holds 10.20.4.254 on this bridge.
+  # The outside: router and inet. The host has no address on it.
   wan:
     subnet: 10.20.4.0/24
 

@@ -1,0 +1,6 @@
+services:
+  vm:
+    layers: [base]
+    mounts:
+      - source: "./two words"
+        read_only: true

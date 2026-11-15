@@ -210,9 +210,17 @@ fn run(project: &Project, name: &str, args: &Args) -> Result<String> {
     };
     match name {
         "helo" => helo(project),
-        "topology_get" => Ok(serde_json::to_string_pretty(&topology(project))?),
+        "topology_get" => Ok(serde_json::to_string_pretty(&topology(project)?)?),
         "range_up" => reported(|status| launch::up(project, &[], &caller, status)),
-        "range_down" => reported(|status| lifecycle::down(project, &[], false, caller.uid, status)),
+        "range_down" => reported(|status| {
+            lifecycle::down(
+                project,
+                &[],
+                &lifecycle::DownOptions::default(),
+                caller.uid,
+                status,
+            )
+        }),
         "range_status" => reported(|out| ps::ps(project, &[], caller.uid, out)),
         "vm_exec" => {
             let vm = find_vm(project, args)?;
@@ -253,9 +261,11 @@ fn helo(project: &Project) -> Result<String> {
 }
 
 /// The resolved topology with each service's environment values blanked and its `env_file` dropped.
-#[must_use]
-pub fn topology(project: &Project) -> Value {
-    let mut config = config_json(project);
+///
+/// # Errors
+/// As [`config_json`].
+pub fn topology(project: &Project) -> Result<Value> {
+    let mut config = config_json(project)?;
     if let Some(services) = config.get_mut("services").and_then(Value::as_object_mut) {
         for svc in services.values_mut().filter_map(Value::as_object_mut) {
             svc.remove("env_file");
@@ -274,7 +284,7 @@ pub fn topology(project: &Project) -> Value {
             }
         }
     }
-    config
+    Ok(config)
 }
 
 fn str_arg<'a>(args: &'a Args, key: &str) -> Result<&'a str> {
@@ -417,11 +427,10 @@ fn cp(project: &Project, args: &Args, owner: Option<(u32, u32)>) -> Result<Strin
     let vm = find_vm(project, args)?;
     let src_arg = str_arg(args, "src")?;
     let dst = str_arg(args, "dst")?;
-    let base = project
-        .compose
-        .base
+    let workspace = project.compose.workspace();
+    let base = workspace
         .canonicalize()
-        .with_context(|| format!("cannot resolve {}", project.compose.base.display()))?;
+        .with_context(|| format!("cannot resolve {}", workspace.display()))?;
     let src = base
         .join(src_arg)
         .canonicalize()

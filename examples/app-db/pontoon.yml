@@ -1,5 +1,9 @@
+# yaml-language-server: $schema=../../schemas/project.schema.json
+build:
+  directory: ../../target/examples/app-db
+
 defaults:
-  kernel: ../single/vm/build/vmlinuz  # one kernel shared by the examples
+  kernel: ../../target/examples/kernel/vmlinuz
   alpine: "3.21"
 
 networks:
@@ -15,7 +19,7 @@ services:
     networks:
       app-db:
         ipv4_address: 10.20.2.10
-        # QEMU writes db's traffic to ~/.local/state/pontoon/app-db/db/app-db.pcap.
+        # db's traffic is written to ~/.local/state/pontoon/app-db/db/app-db.pcap.
         capture: true
     kernel_args:
       svc.start: postgres

@@ -7,9 +7,8 @@
     ]
   ],
   "links": {},
-  "bridges": {
-    "lan": "pbbd3e-lan"
-  },
+  "bridges": {},
+  "switches": {},
   "vms": {
     "vm": {
       "index": 0,
@@ -18,11 +17,11 @@
         {
           "network": "lan",
           "mac": "52:54:00:00:00:00",
-          "tap": "tbd3evm-0e0"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=vm net.ip=eth0:10.30.0.10/24 bare=s braced=s glued=xsys.z escaped=$SET and ${SET} and cost $5 default-colon-unset=d default-colon-empty=d default-colon-set=s default-unset=d default-empty= required-set=s required-empty-no-colon= replace-colon-set=r replace-colon-empty= replace-empty=r replace-unset= nested=s-b nested-replace=<x> unused-default-unset=s blank=- shell=test \"$(cat /x)\" = 1",
-      "env_sha256": null
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=vm net.ip=eth0:10.30.0.10/24",
+      "env_sha256": "d6a82c597e5bc4acd3877be078914ac83bf4e0b0dae0d898a447d5087b502e1e"
     }
   }
 }

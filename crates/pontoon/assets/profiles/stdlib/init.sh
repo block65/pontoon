@@ -8,6 +8,8 @@
 #   net.route=DEST=GW,DEST=GW              static next-hop routes
 #   svc.pre=a,b                            /svc/<name>/start.sh, run to completion
 #   svc.start=a,b                          /svc/<name>/start.sh, backgrounded
+#   mount.9p=TAG:/DIR:ro,TAG:/DIR:rw       9p shares to mount (pontoon.yml mounts:)
+#   mount.seed=TAG,TAG                     of those, volumes to seed from the image while empty
 # and the service environment from /mnt/share/.pontoon-env (see below).
 set -e
 
@@ -27,6 +29,8 @@ NET_GW=""
 NET_ROUTE=""
 SVC_PRE=""
 SVC_START=""
+MOUNT_9P=""
+MOUNT_SEED=""
 
 for arg in $(cat /proc/cmdline); do
     case "$arg" in
@@ -36,6 +40,8 @@ for arg in $(cat /proc/cmdline); do
         net.route=*)      NET_ROUTE="${arg#*=}" ;;
         svc.pre=*)        SVC_PRE="${arg#*=}" ;;
         svc.start=*)      SVC_START="${arg#*=}" ;;
+        mount.9p=*)       MOUNT_9P="${arg#*=}" ;;
+        mount.seed=*)     MOUNT_SEED="${arg#*=}" ;;
     esac
 done
 
@@ -92,6 +98,49 @@ echo "0 2147483647" > /proc/sys/net/ipv4/ping_group_range
 mkdir -p /mnt/share
 mount -t 9p -o trans=virtio,version=9p2000.L hostshare /mnt/share 2>/dev/null || true
 
+# A volume still empty takes what the image holds at its target before it
+# covers it, as a Docker named volume does, so one mounted over a home
+# directory keeps the image's dotfiles. It is filled through a mount of its
+# own, since the target's contents are hidden once the volume is on it.
+seed_volume() {
+    tag="$1"
+    dir="$2"
+    [ -d "$dir" ] || return 0
+    mkdir -p /run/pontoon-seed
+    mount -t 9p -o trans=virtio,version=9p2000.L,rw "$tag" /run/pontoon-seed || return 1
+    seeded=0
+    if [ -n "$(ls -A /run/pontoon-seed)" ] || cp -a "$dir/." /run/pontoon-seed/; then
+        seeded=1
+    fi
+    umount /run/pontoon-seed
+    [ "$seeded" = 1 ]
+}
+
+# The service's mounts, before anything that might read them starts. pontoon
+# allows targets only of characters that need no quoting here. A VM missing
+# one halts with PONTOON_BOOT_FAILED_V1 on the console, on which pontoon fails
+# the launch and stops its QEMU, rather than its services running without it.
+for entry in $(echo "$MOUNT_9P" | tr ',' ' '); do
+    tag="${entry%%:*}"
+    rest="${entry#*:}"
+    dir="${rest%:*}"
+    mode="${rest##*:}"
+    case ",$MOUNT_SEED," in
+        *",$tag,"*)
+            if ! seed_volume "$tag" "$dir"; then
+                echo "PONTOON_BOOT_FAILED_V1 cannot seed volume $tag from $dir" > /dev/console
+                poweroff -f
+                while :; do sleep 3600; done
+            fi
+            ;;
+    esac
+    if ! { mkdir -p "$dir" && mount -t 9p -o "trans=virtio,version=9p2000.L,$mode" "$tag" "$dir"; }; then
+        echo "PONTOON_BOOT_FAILED_V1 cannot mount $tag at $dir" > /dev/console
+        poweroff -f
+        while :; do sleep 3600; done
+    fi
+done
+
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # The kernel starts init with HOME=/. Services run as root, so give them the
 # environment `pontoon exec -u root` gets, and both find the same ~/ paths.
@@ -105,6 +154,22 @@ export HOME=/root USER=root LOGNAME=root SHELL=/bin/sh
 if [ -f /mnt/share/.pontoon-env ]; then
     . /mnt/share/.pontoon-env
     rm -f /mnt/share/.pontoon-env
+fi
+
+# The secrets pontoon.yml lists for this VM, staged in the share for this boot.
+# Each moves to /run/secrets/<name> on a root-only ramfs, which never swaps and
+# goes when the VM stops. pontoon fails the launch if any is left in the share,
+# so a failure here is reported rather than stopping boot.
+if [ -d /mnt/share/.pontoon-secrets ]; then
+    if mkdir -p /run/secrets && mount -t ramfs -o mode=0700,nodev,nosuid,noexec secrets /run/secrets; then
+        for secret in /mnt/share/.pontoon-secrets/*; do
+            [ -f "$secret" ] || continue
+            target="/run/secrets/${secret##*/}"
+            cp "$secret" "$target" && chmod 600 "$target" && rm -f "$secret" || true
+        done
+    else
+        echo "warning: cannot mount /run/secrets; secrets not delivered" >&2
+    fi
 fi
 
 # The default prompt for every login shell, the console's and sshd's alike.

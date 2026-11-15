@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, anyhow, bail};
 
-use crate::assets::{self, AGENT_CONTEXT, Asset, STDLIB_INIT};
+use crate::assets::{self, AGENT_CONTEXT, Asset, PROXY_CONTEXT, STDLIB_INIT};
 use crate::compose::Compose;
 use crate::environ::Environ;
 use crate::interpolate::interpolate;
@@ -23,7 +23,13 @@ pub const DEFAULT_ALPINE: &str = "3.21";
 /// Where `pontoon build` writes its contexts, rootfs tars and initrds.
 #[must_use]
 pub fn build_dir(compose: &Compose) -> PathBuf {
-    compose.base.join("vm").join("build")
+    let directory = compose
+        .build
+        .as_map()
+        .and_then(|build| build.get("directory"))
+        .and_then(Node::as_str)
+        .unwrap_or("vm/build");
+    compose.base.join(directory)
 }
 
 /// The initrd `pontoon build` makes for `vm`, which `up` boots.
@@ -50,7 +56,25 @@ pub struct BuildContext {
     pub files: Vec<(String, Source)>,
     /// The generated Dockerfile.
     pub dockerfile: String,
+    /// The programs pontoon builds from embedded source that the context copies in.
+    pub programs: Vec<&'static Program>,
 }
+
+/// A program pontoon builds from source it embeds, which a stdlib layer's
+/// `binary:` names in place of a host path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Program {
+    /// Its name: the binary's file name, and what `binary:` writes.
+    pub name: &'static str,
+    /// Its embedded Docker build context.
+    pub context: &'static str,
+}
+
+/// The programs a stdlib layer may name.
+pub const PROGRAMS: [Program; 1] = [Program {
+    name: "pontoon-proxy",
+    context: PROXY_CONTEXT,
+}];
 
 /// A file the image gets, and whether it is made executable.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +91,12 @@ pub fn resolve_init(base: &Path) -> Source {
         .into_iter()
         .find(|candidate| candidate.is_file())
         .map_or_else(|| Source::Embedded(stdlib_init()), Source::Host)
+}
+
+/// The stdlib guest init.
+#[must_use]
+pub fn stdlib_init_source() -> Source {
+    Source::Embedded(stdlib_init())
 }
 
 fn stdlib_init() -> &'static Asset {
@@ -142,6 +172,61 @@ fn binary_path(
     Ok(crate::paths::resolve(&base.join(expanded)))
 }
 
+/// What a layer's `binary:` puts in the image.
+struct LayerBinary {
+    /// The host file.
+    path: PathBuf,
+    /// Its name.
+    file_name: String,
+    /// Where the image has it.
+    dest: String,
+    /// The program pontoon builds to make it, if it is one.
+    program: Option<&'static Program>,
+}
+
+impl LayerBinary {
+    /// Resolve `binary`, `HOST_PATH -> /GUEST/PATH`, of the layer at `source`;
+    /// a program pontoon builds is taken from `build_dir`.
+    fn resolve(
+        binary: &str,
+        source: &LayerSource,
+        build_dir: &Path,
+        base: &Path,
+        env: &Environ,
+        build_env: Option<&crate::yaml::Map>,
+    ) -> Result<Self> {
+        let (src, dest) = split_binary(binary)?;
+        let program = program_named(source, src);
+        let path = if let Some(program) = program {
+            build_dir.join(program.name)
+        } else {
+            let path = binary_path(src, base, env, build_env)?;
+            if !path.is_file() {
+                bail!("{} not found", path.display());
+            }
+            path
+        };
+        let file_name = path
+            .file_name()
+            .ok_or_else(|| anyhow!("{} names no file", path.display()))?
+            .to_string_lossy()
+            .into_owned();
+        Ok(Self {
+            path,
+            file_name,
+            dest: dest.to_owned(),
+            program,
+        })
+    }
+}
+
+/// The program a stdlib layer's `binary:` names in place of a host path, if it names one.
+fn program_named(source: &LayerSource, src: &str) -> Option<&'static Program> {
+    matches!(source, LayerSource::Stdlib(_))
+        .then(|| PROGRAMS.iter().find(|program| program.name == src))
+        .flatten()
+}
+
 /// Split `HOST -> /GUEST` and check the guest side is an absolute path a Dockerfile line can hold.
 fn split_binary(binary: &str) -> Result<(&str, &str)> {
     let shape = || {
@@ -185,7 +270,7 @@ pub fn plan(compose: &Compose, vm: &str, env: &Environ, agent: &Path) -> Result<
         .and_then(Node::as_map);
 
     let mut files = vec![
-        ("init".to_owned(), resolve_init(&compose.base)),
+        ("init".to_owned(), compose.init()),
         (
             "pontoon-agent".to_owned(),
             Source::Host(agent.to_path_buf()),
@@ -205,6 +290,8 @@ pub fn plan(compose: &Compose, vm: &str, env: &Environ, agent: &Path) -> Result<
     ];
     let mut packages = BTreeSet::new();
     let mut run = Vec::new();
+    let mut programs: Vec<&'static Program> = Vec::new();
+    let build_dir = agent.parent().unwrap_or(agent);
     // Guest path → its copy; a later layer's file replaces an earlier one's.
     let mut by_dest: BTreeMap<String, (String, bool)> = BTreeMap::new();
 
@@ -240,19 +327,17 @@ pub fn plan(compose: &Compose, vm: &str, env: &Environ, agent: &Path) -> Result<
             by_dest.insert(format!("/svc/{name}/start.sh"), (ctx_rel, true));
         }
         if let Some(binary) = &layer.binary {
-            let context = || format!("{vm}: layer {name}: binary");
-            let (src, dest) = split_binary(binary).with_context(context)?;
-            let path = binary_path(src, &compose.base, env, build_env).with_context(context)?;
-            if !path.is_file() {
-                bail!("{}: {} not found", context(), path.display());
+            let found =
+                LayerBinary::resolve(binary, &source, build_dir, &compose.base, env, build_env)
+                    .with_context(|| format!("{vm}: layer {name}: binary"))?;
+            if let Some(program) = found.program
+                && !programs.contains(&program)
+            {
+                programs.push(program);
             }
-            let file_name = path
-                .file_name()
-                .ok_or_else(|| anyhow!("{}: {} names no file", context(), path.display()))?
-                .to_string_lossy();
-            let ctx_rel = format!("binaries/{name}/{file_name}");
-            files.push((ctx_rel.clone(), Source::Host(path.clone())));
-            by_dest.insert(dest.to_owned(), (ctx_rel, true));
+            let ctx_rel = format!("binaries/{name}/{}", found.file_name);
+            files.push((ctx_rel.clone(), Source::Host(found.path)));
+            by_dest.insert(found.dest, (ctx_rel, true));
         }
     }
     copies.extend(by_dest.into_iter().map(|(dest, (src, executable))| Copy {
@@ -268,6 +353,7 @@ pub fn plan(compose: &Compose, vm: &str, env: &Environ, agent: &Path) -> Result<
     Ok(BuildContext {
         dockerfile: dockerfile(alpine, &packages, &run, &copies),
         files,
+        programs,
     })
 }
 
@@ -386,19 +472,35 @@ pub fn local_output(dir: &Path) -> String {
 /// # Errors
 /// The build fails or its output is missing.
 pub fn build_agent(build_dir: &Path) -> Result<PathBuf> {
-    let work = TempDir::new(build_dir, ".build-agent-")?;
+    build_embedded(
+        build_dir,
+        &Program {
+            name: "pontoon-agent",
+            context: AGENT_CONTEXT,
+        },
+    )
+    .context("building the guest agent")
+}
+
+/// Build `program` from its embedded source into `build_dir`. Docker caches it after once.
+///
+/// # Errors
+/// The build fails or its output is missing.
+pub fn build_embedded(build_dir: &Path, program: &Program) -> Result<PathBuf> {
+    let work = TempDir::new(build_dir, &format!(".build-{}-", program.name))?;
     let context = work.path().join("context");
     let out = work.path().join("out");
-    assets::materialise(AGENT_CONTEXT, &context)?;
-    docker_build(&["-q"], &local_output(&out), &context).context("building the guest agent")?;
-    let agent = build_dir.join("pontoon-agent");
-    std::fs::rename(out.join("pontoon-agent"), &agent).with_context(|| {
+    assets::materialise(program.context, &context)?;
+    docker_build(&["-q"], &local_output(&out), &context)?;
+    let built = build_dir.join(program.name);
+    std::fs::rename(out.join(program.name), &built).with_context(|| {
         format!(
-            "the agent build left no {}",
-            out.join("pontoon-agent").display()
+            "the build of {} left no {}",
+            program.name,
+            out.join(program.name).display()
         )
     })?;
-    Ok(agent)
+    Ok(built)
 }
 
 /// Pack the rootfs tar `rootfs` into a gzip-compressed newc cpio at `initrd`, owners and modes as the image has them.
@@ -461,6 +563,19 @@ pub fn build(
         .with_context(|| format!("cannot create {}", build_dir.display()))?;
     writeln!(status, "build: guest agent")?;
     build_agent(&build_dir)?;
+    let mut programs: Vec<&Program> = Vec::new();
+    for (_, context) in &contexts {
+        for program in &context.programs {
+            if !programs.contains(program) {
+                programs.push(program);
+            }
+        }
+    }
+    for program in programs {
+        writeln!(status, "build: {}", program.name)?;
+        build_embedded(&build_dir, program)
+            .with_context(|| format!("building {}", program.name))?;
+    }
 
     for (vm, context) in &contexts {
         let names: Vec<String> = compose

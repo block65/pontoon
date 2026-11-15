@@ -1,5 +1,7 @@
 {
   "name": "merge-keys",
+  "profile": null,
+  "mapping": null,
   "defaults": {},
   "networks": {
     "lan": {
@@ -23,6 +25,7 @@
         }
       },
       "environment": {
+        "PONTOON_PROJECT_DIR": "/merge-keys",
         "SHARED": "base"
       }
     },
@@ -41,6 +44,7 @@
         }
       },
       "environment": {
+        "PONTOON_PROJECT_DIR": "/merge-keys",
         "SHARED": "base"
       }
     },
@@ -59,10 +63,12 @@
         }
       },
       "environment": {
+        "PONTOON_PROJECT_DIR": "/merge-keys",
         "SHARED": "base"
       }
     }
   },
+  "secrets": {},
   "build": {},
   "vsock": {}
 }

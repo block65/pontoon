@@ -1,1 +1,1 @@
-error: unknown key 'servics'; the top level takes name, defaults, networks, services, build, vsock and x- extension fields
+error: unknown key 'servics'; the top level takes name, defaults, networks, services, volumes, build, vsock, attachments and x- extension fields

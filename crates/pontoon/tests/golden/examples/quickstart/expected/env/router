@@ -1,1 +1,2 @@
+export PONTOON_PROJECT_DIR='/quickstart'
 export WAN_IFACE='eth1'

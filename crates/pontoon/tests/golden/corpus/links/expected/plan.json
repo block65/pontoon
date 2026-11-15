@@ -14,10 +14,8 @@
       "connector": "far-router"
     }
   },
-  "bridges": {
-    "lan-with-a-long-name": "pb2527-lan-wb36",
-    "internal-net": "pb2527-inter9e8"
-  },
+  "bridges": {},
+  "switches": {},
   "vms": {
     "edge-router-with-long-name": {
       "index": 0,
@@ -26,7 +24,7 @@
         {
           "network": "lan-with-a-long-name",
           "mac": "52:54:00:00:00:00",
-          "tap": "t2527edgero-0e0"
+          "tap": null
         },
         {
           "network": "p2p",
@@ -36,11 +34,11 @@
         {
           "network": "internal-net",
           "mac": "52:54:00:00:00:02",
-          "tap": "t2527edgero-0e2"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=edge-router-with-long-name net.ip=eth0:10.35.1.1/24,eth1:10.35.0.1/30,eth2:10.35.2.1/24 svc.pre=router net.route=10.35.9.0/24=10.35.0.2",
-      "env_sha256": null
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=edge-router-with-long-name net.ip=eth0:10.35.1.1/24,eth1:10.35.0.1/30,eth2:10.35.2.1/24 svc.pre=router net.route=10.35.9.0/24=10.35.0.2",
+      "env_sha256": "b133dbb595129c7cefca65e3f1db4478180f68f4118501ce7bbdca20f3f5e8f2"
     },
     "far-router": {
       "index": 1,
@@ -52,8 +50,8 @@
           "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=far-router net.ip=eth0:10.35.0.2/30 net.gw=10.35.0.1",
-      "env_sha256": null
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=far-router net.ip=eth0:10.35.0.2/30 net.gw=10.35.0.1",
+      "env_sha256": "b133dbb595129c7cefca65e3f1db4478180f68f4118501ce7bbdca20f3f5e8f2"
     },
     "host-1": {
       "index": 2,
@@ -62,11 +60,11 @@
         {
           "network": "internal-net",
           "mac": "52:54:00:00:02:00",
-          "tap": "t2527host1-2e0"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=host-1 net.ip=eth0:10.35.2.10/24 net.gw=10.35.2.1",
-      "env_sha256": null
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=host-1 net.ip=eth0:10.35.2.10/24 net.gw=10.35.2.1",
+      "env_sha256": "b133dbb595129c7cefca65e3f1db4478180f68f4118501ce7bbdca20f3f5e8f2"
     }
   }
 }

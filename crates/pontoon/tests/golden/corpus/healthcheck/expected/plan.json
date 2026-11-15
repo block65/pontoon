@@ -13,8 +13,22 @@
     ]
   ],
   "links": {},
-  "bridges": {
-    "lan": "pbc6e3-lan"
+  "bridges": {},
+  "switches": {
+    "lan": [
+      "__switch",
+      "healthcheck",
+      "lan",
+      "{run_root}/healthcheck/.net",
+      "--",
+      "{run_root}/healthcheck/string-test/net0.sock",
+      "{run_root}/healthcheck/cmd-list/net0.sock",
+      "{run_root}/healthcheck/plain-list/net0.sock",
+      "{run_root}/healthcheck/upper-units/net0.sock",
+      "{run_root}/healthcheck/quoted-argv/net0.sock",
+      "{run_root}/healthcheck/shell-list/net0.sock",
+      "{run_root}/healthcheck/disabled/net0.sock"
+    ]
   },
   "vms": {
     "string-test": {
@@ -24,11 +38,11 @@
         {
           "network": "lan",
           "mac": "52:54:00:00:00:00",
-          "tap": "tc6e3string-0e0"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=string-test net.ip=eth0:10.33.0.10/24",
-      "env_sha256": null
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=string-test net.ip=eth0:10.33.0.10/24",
+      "env_sha256": "8bcb9a1541acdd150e80e71c02569fc0dabd06cd538d8485390a3e1d540abc4a"
     },
     "cmd-list": {
       "index": 1,
@@ -37,11 +51,11 @@
         {
           "network": "lan",
           "mac": "52:54:00:00:01:00",
-          "tap": "tc6e3cmdlis-1e0"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=cmd-list net.ip=eth0:10.33.0.11/24",
-      "env_sha256": null
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=cmd-list net.ip=eth0:10.33.0.11/24",
+      "env_sha256": "8bcb9a1541acdd150e80e71c02569fc0dabd06cd538d8485390a3e1d540abc4a"
     },
     "plain-list": {
       "index": 2,
@@ -50,11 +64,11 @@
         {
           "network": "lan",
           "mac": "52:54:00:00:02:00",
-          "tap": "tc6e3plainl-2e0"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=plain-list net.ip=eth0:10.33.0.12/24",
-      "env_sha256": null
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=plain-list net.ip=eth0:10.33.0.12/24",
+      "env_sha256": "8bcb9a1541acdd150e80e71c02569fc0dabd06cd538d8485390a3e1d540abc4a"
     },
     "upper-units": {
       "index": 3,
@@ -63,11 +77,11 @@
         {
           "network": "lan",
           "mac": "52:54:00:00:03:00",
-          "tap": "tc6e3upperu-3e0"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=upper-units net.ip=eth0:10.33.0.13/24",
-      "env_sha256": null
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=upper-units net.ip=eth0:10.33.0.13/24",
+      "env_sha256": "8bcb9a1541acdd150e80e71c02569fc0dabd06cd538d8485390a3e1d540abc4a"
     },
     "quoted-argv": {
       "index": 4,
@@ -76,11 +90,11 @@
         {
           "network": "lan",
           "mac": "52:54:00:00:04:00",
-          "tap": "tc6e3quoted-4e0"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=quoted-argv net.ip=eth0:10.33.0.14/24",
-      "env_sha256": null
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=quoted-argv net.ip=eth0:10.33.0.14/24",
+      "env_sha256": "8bcb9a1541acdd150e80e71c02569fc0dabd06cd538d8485390a3e1d540abc4a"
     },
     "shell-list": {
       "index": 5,
@@ -89,11 +103,11 @@
         {
           "network": "lan",
           "mac": "52:54:00:00:05:00",
-          "tap": "tc6e3shelll-5e0"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=shell-list net.ip=eth0:10.33.0.15/24",
-      "env_sha256": null
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=shell-list net.ip=eth0:10.33.0.15/24",
+      "env_sha256": "8bcb9a1541acdd150e80e71c02569fc0dabd06cd538d8485390a3e1d540abc4a"
     },
     "disabled": {
       "index": 6,
@@ -102,11 +116,11 @@
         {
           "network": "lan",
           "mac": "52:54:00:00:06:00",
-          "tap": "tc6e3disabl-6e0"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=disabled net.ip=eth0:10.33.0.16/24",
-      "env_sha256": null
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=disabled net.ip=eth0:10.33.0.16/24",
+      "env_sha256": "8bcb9a1541acdd150e80e71c02569fc0dabd06cd538d8485390a3e1d540abc4a"
     }
   }
 }

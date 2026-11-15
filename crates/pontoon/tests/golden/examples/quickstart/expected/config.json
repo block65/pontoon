@@ -1,7 +1,9 @@
 {
   "name": "quickstart",
+  "profile": null,
+  "mapping": null,
   "defaults": {
-    "kernel": "{repo}/examples/single/vm/build/vmlinuz",
+    "kernel": "{repo}/target/examples/kernel/vmlinuz",
     "alpine": "3.21"
   },
   "networks": {
@@ -32,6 +34,7 @@
         "svc.pre": "router"
       },
       "environment": {
+        "PONTOON_PROJECT_DIR": "/quickstart",
         "WAN_IFACE": "eth1"
       }
     },
@@ -62,9 +65,15 @@
         "timeout": 3,
         "retries": 3,
         "start_period": 5
+      },
+      "environment": {
+        "PONTOON_PROJECT_DIR": "/quickstart"
       }
     }
   },
-  "build": {},
+  "secrets": {},
+  "build": {
+    "directory": "../../target/examples/quickstart"
+  },
   "vsock": {}
 }

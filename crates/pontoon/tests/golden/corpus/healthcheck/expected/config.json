@@ -1,5 +1,7 @@
 {
   "name": "healthcheck",
+  "profile": null,
+  "mapping": null,
   "defaults": {},
   "networks": {
     "lan": {
@@ -22,6 +24,9 @@
         "timeout": 5,
         "retries": 3,
         "start_period": 0
+      },
+      "environment": {
+        "PONTOON_PROJECT_DIR": "/healthcheck"
       }
     },
     "cmd-list": {
@@ -39,6 +44,9 @@
         "timeout": 120,
         "retries": 7,
         "start_period": 45
+      },
+      "environment": {
+        "PONTOON_PROJECT_DIR": "/healthcheck"
       }
     },
     "plain-list": {
@@ -56,6 +64,9 @@
         "timeout": 4,
         "retries": 2,
         "start_period": 0.25
+      },
+      "environment": {
+        "PONTOON_PROJECT_DIR": "/healthcheck"
       }
     },
     "upper-units": {
@@ -73,6 +84,9 @@
         "timeout": 10,
         "start_period": 0,
         "retries": 3
+      },
+      "environment": {
+        "PONTOON_PROJECT_DIR": "/healthcheck"
       }
     },
     "quoted-argv": {
@@ -90,6 +104,9 @@
         "timeout": 5,
         "retries": 3,
         "start_period": 0
+      },
+      "environment": {
+        "PONTOON_PROJECT_DIR": "/healthcheck"
       }
     },
     "shell-list": {
@@ -107,6 +124,9 @@
         "timeout": 5,
         "retries": 3,
         "start_period": 0
+      },
+      "environment": {
+        "PONTOON_PROJECT_DIR": "/healthcheck"
       }
     },
     "disabled": {
@@ -117,9 +137,13 @@
         "lan": {
           "ipv4_address": "10.33.0.16"
         }
+      },
+      "environment": {
+        "PONTOON_PROJECT_DIR": "/healthcheck"
       }
     }
   },
+  "secrets": {},
   "build": {},
   "vsock": {}
 }

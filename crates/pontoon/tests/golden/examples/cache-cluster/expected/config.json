@@ -1,7 +1,9 @@
 {
   "name": "cache-cluster",
+  "profile": null,
+  "mapping": null,
   "defaults": {
-    "kernel": "{repo}/examples/single/vm/build/vmlinuz",
+    "kernel": "{repo}/target/examples/kernel/vmlinuz",
     "alpine": "3.21"
   },
   "networks": {
@@ -33,6 +35,9 @@
         "timeout": 3,
         "retries": 5,
         "start_period": 1
+      },
+      "environment": {
+        "PONTOON_PROJECT_DIR": "/cache-cluster"
       }
     },
     "cache-2": {
@@ -62,6 +67,7 @@
         }
       },
       "environment": {
+        "PONTOON_PROJECT_DIR": "/cache-cluster",
         "REDIS_REPLICAOF": "10.20.9.11 6379"
       }
     },
@@ -92,6 +98,7 @@
         }
       },
       "environment": {
+        "PONTOON_PROJECT_DIR": "/cache-cluster",
         "REDIS_REPLICAOF": "10.20.9.11 6379"
       }
     },
@@ -116,9 +123,15 @@
         "cache": {
           "ipv4_address": "10.20.9.20"
         }
+      },
+      "environment": {
+        "PONTOON_PROJECT_DIR": "/cache-cluster"
       }
     }
   },
-  "build": {},
+  "secrets": {},
+  "build": {
+    "directory": "../../target/examples/cache-cluster"
+  },
   "vsock": {}
 }

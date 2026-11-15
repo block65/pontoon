@@ -51,7 +51,7 @@ fn one_vm_on(net: &str, cfg: &str) -> String {
 /// VMs `a` and `b`, each with one interface on `lan`.
 const TWO_ON_LAN: &str = "\
 networks:
-  lan: {subnet: 10.9.5.0/24}
+  lan: {host: true, subnet: 10.9.5.0/24}
 services:
   a:
     layers: [base]
@@ -129,7 +129,7 @@ fn internal_bridge_and_taps_lose_ipv6_before_coming_up() {
     let name = random_project();
     let topology = Topology::new(
         &name,
-        &one_vm_on("lan", "{subnet: 10.9.3.0/24, internal: true}"),
+        &one_vm_on("lan", "{host: true, subnet: 10.9.3.0/24, internal: true}"),
     );
     let steps = plan_up(&topology.project, FakeSys::new().path(), &[], 1000).unwrap();
     for dev in [bridge(&name, "lan"), tap(&name, 0, "vm", 0)] {
@@ -149,8 +149,8 @@ fn internal_bridge_and_taps_lose_ipv6_before_coming_up() {
 #[test]
 fn host_addressed_bridge_keeps_ipv6_and_takes_254() {
     for cfg in [
-        "{subnet: 10.9.4.0/24}",
-        "{subnet: 10.9.4.0/24, internal: false}",
+        "{host: true, subnet: 10.9.4.0/24}",
+        "{host: true, subnet: 10.9.4.0/24, internal: false}",
     ] {
         let name = random_project();
         let topology = Topology::new(&name, &one_vm_on("wan", cfg));
@@ -175,7 +175,7 @@ fn egress_bridge_and_taps_lose_ipv6_and_keep_254() {
     let name = random_project();
     let topology = Topology::new(
         &name,
-        &one_vm_on("out", "{subnet: 10.9.6.0/24, egress: true}"),
+        &one_vm_on("out", "{host: true, subnet: 10.9.6.0/24, egress: true}"),
     );
     let sys = FakeSys::new();
     let steps = plan_up(&topology.project, sys.path(), &[], 1000).unwrap();
@@ -218,6 +218,20 @@ fn a_new_tap_is_owned_marked_and_attached_before_it_comes_up() {
     ];
     let positions: Vec<usize> = order.iter().map(|step| position(&steps, step)).collect();
     assert!(positions.is_sorted(), "{steps:#?}");
+}
+
+#[test]
+fn a_network_without_host_gets_no_bridge_or_tap() {
+    let name = random_project();
+    let topology = Topology::new(
+        &name,
+        &one_vm_on("lan", "{subnet: 10.9.11.0/24, egress: true}"),
+    );
+    assert_eq!(
+        plan_up(&topology.project, FakeSys::new().path(), &[], 0).unwrap(),
+        []
+    );
+    check(&topology.project, &["vm".to_owned()], FakeSys::new().path()).unwrap();
 }
 
 #[test]
@@ -308,11 +322,17 @@ fn an_existing_bridge_is_not_checked_for_clashes_again() {
 fn network_up_refuses_a_subnet_without_a_254_host_address() {
     let name = random_project();
     for subnet in ["10.9.6.16/28", "10.9.6.0/25", "10.9.6.0/31", "not-a-subnet"] {
-        let topology = Topology::new(&name, &one_vm_on("wan", &format!("{{subnet: {subnet}}}")));
+        let topology = Topology::new(
+            &name,
+            &one_vm_on("wan", &format!("{{host: true, subnet: {subnet}}}")),
+        );
         let error = plan_up(&topology.project, FakeSys::new().path(), &[], 0).unwrap_err();
         assert!(error.to_string().contains(subnet), "{subnet}: {error}");
     }
-    let topology = Topology::new(&name, &one_vm_on("wan", "{subnet: 10.9.6.128/25}"));
+    let topology = Topology::new(
+        &name,
+        &one_vm_on("wan", "{host: true, subnet: 10.9.6.128/25}"),
+    );
     let steps = plan_up(&topology.project, FakeSys::new().path(), &[], 0).unwrap();
     assert!(steps.contains(&Step::AddAddress(
         bridge(&name, "wan"),
@@ -445,6 +465,8 @@ fn pontoon(compose: &Path, project: &str, args: &[&str]) -> Output {
         .args(["-p", project])
         .args(args)
         .env_remove("SUDO_UID")
+        // Never the developer's own config.yml: a directory that holds none.
+        .env("XDG_CONFIG_HOME", compose.with_file_name(".no-config"))
         .output()
         .unwrap()
 }
@@ -511,6 +533,11 @@ dump() {
         .args(["-rnm", "sh", "-c", &format!("{prelude}\n{script}")])
         .env("PONTOON", env!("CARGO_BIN_EXE_pontoon"))
         .env_remove("SUDO_UID")
+        // Never the developer's own config.yml: a directory that holds none.
+        .env(
+            "XDG_CONFIG_HOME",
+            std::env::temp_dir().join(format!("pontoon-netns-no-config-{}", std::process::id())),
+        )
         .output()
         .expect("unshare (util-linux) runs");
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -560,8 +587,8 @@ fn routed(order: &str) -> String {
     format!(
         "\
 networks:
-  lan: {{subnet: 10.9.7.0/24, internal: true}}
-  wan: {{subnet: 10.9.8.0/24}}
+  lan: {{host: true, subnet: 10.9.7.0/24, internal: true}}
+  wan: {{host: true, subnet: 10.9.8.0/24}}
   wire: {{link: true}}
 services:
   router:
@@ -689,8 +716,8 @@ dump clash
 /// An egress network beside an internal one, and an uplink with the default route.
 const EGRESS: &str = "\
 networks:
-  out: {subnet: 10.9.9.0/24, egress: true}
-  lan: {subnet: 10.9.10.0/24, internal: true}
+  out: {host: true, subnet: 10.9.9.0/24, egress: true}
+  lan: {host: true, subnet: 10.9.10.0/24, internal: true}
 services:
   gateway:
     layers: [base]

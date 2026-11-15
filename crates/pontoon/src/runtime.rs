@@ -34,7 +34,7 @@ impl Project {
         self.run_dir.as_deref().map_err(|error| anyhow!("{error}"))
     }
 
-    /// The project's state directory: logs and captures, kept after `down`.
+    /// The project's state directory: logs, captures and volumes, kept after `down`.
     ///
     /// # Errors
     /// The user has no home or state directory.

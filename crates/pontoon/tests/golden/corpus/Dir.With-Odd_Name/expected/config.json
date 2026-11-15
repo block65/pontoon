@@ -1,14 +1,20 @@
 {
   "name": "dirwith-odd_name",
+  "profile": null,
+  "mapping": null,
   "defaults": {},
   "networks": {},
   "services": {
     "vm": {
       "layers": [
         "base"
-      ]
+      ],
+      "environment": {
+        "PONTOON_PROJECT_DIR": "/dirwith-odd_name"
+      }
     }
   },
+  "secrets": {},
   "build": {},
   "vsock": {}
 }

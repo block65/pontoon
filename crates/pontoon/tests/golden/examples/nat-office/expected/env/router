@@ -1,1 +1,2 @@
+export PONTOON_PROJECT_DIR='/nat-office'
 export WAN_IFACE='eth1'

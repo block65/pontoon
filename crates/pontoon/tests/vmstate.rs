@@ -356,7 +356,14 @@ fn ps_reports_and_down_stops_a_qemu_whose_runtime_directory_is_gone() {
         "{out}"
     );
     let mut status = Vec::new();
-    lifecycle::down(&fx.project, &[], false, getuid(), &mut status).unwrap();
+    lifecycle::down(
+        &fx.project,
+        &[],
+        &lifecycle::DownOptions::default(),
+        getuid(),
+        &mut status,
+    )
+    .unwrap();
     let status = String::from_utf8(status).unwrap();
     assert!(status.contains("down: stopping 1 VMs..."), "{status}");
     // SIGTERM ends it; it is a zombie until reaped here.
@@ -369,7 +376,7 @@ fn stop_keeps_the_runtime_directory_so_ps_shows_exited() {
     let _a = fx.launch("a");
     let _b = fx.launch("b");
     let mut status = Vec::new();
-    lifecycle::stop(&fx.project, &names(&["a"]), &mut status).unwrap();
+    lifecycle::stop(&fx.project, &names(&["a"]), false, &mut status).unwrap();
     assert_eq!(
         String::from_utf8(status).unwrap(),
         "stop: stopping 1 VMs...\nstop: 1 VMs stopped\n"
@@ -378,7 +385,7 @@ fn stop_keeps_the_runtime_directory_so_ps_shows_exited() {
     assert_eq!(fx.running(), ["b"]);
 
     let mut status = Vec::new();
-    lifecycle::stop(&fx.project, &names(&["a"]), &mut status).unwrap();
+    lifecycle::stop(&fx.project, &names(&["a"]), false, &mut status).unwrap();
     assert_eq!(String::from_utf8(status).unwrap(), "stop: no VMs to stop\n");
 }
 
@@ -434,10 +441,15 @@ fn down_of_named_vms_leaves_the_rest_of_the_project() {
         fs::create_dir_all(fx.project.vm_state_dir(vm).unwrap()).unwrap();
     }
     fs::create_dir(fx.project.run_dir().unwrap().join("links")).unwrap();
+    // The project's volumes outlive a purge of named VMs.
+    fs::create_dir_all(fx.project.state_dir().unwrap().join("volumes/home")).unwrap();
     lifecycle::down(
         &fx.project,
         &names(&["web"]),
-        true,
+        &lifecycle::DownOptions {
+            purge: true,
+            force: false,
+        },
         getuid(),
         &mut Vec::new(),
     )
@@ -447,7 +459,10 @@ fn down_of_named_vms_leaves_the_rest_of_the_project() {
         entries(fx.project.run_dir().unwrap()),
         ["app", "db", "links"]
     );
-    assert_eq!(entries(fx.project.state_dir().unwrap()), ["app", "db"]);
+    assert_eq!(
+        entries(fx.project.state_dir().unwrap()),
+        ["app", "db", "volumes"]
+    );
 }
 
 #[test]
@@ -456,14 +471,34 @@ fn down_removes_the_runtime_directory_and_keeps_logs_unless_purged() {
     let _vm = fx.launch("vm");
     write_console_log(&fx, "vm", 1, 1, true);
     let mut status = Vec::new();
-    lifecycle::down(&fx.project, &[], false, getuid(), &mut status).unwrap();
+    lifecycle::down(
+        &fx.project,
+        &[],
+        &lifecycle::DownOptions::default(),
+        getuid(),
+        &mut status,
+    )
+    .unwrap();
     let status = String::from_utf8(status).unwrap();
     assert!(status.contains("down: all VMs stopped\n"), "{status}");
-    assert!(status.contains("logs and captures kept in"), "{status}");
+    assert!(
+        status.contains("logs, captures and volumes kept in"),
+        "{status}"
+    );
     assert!(!fx.project.run_dir().unwrap().exists());
     assert!(fx.project.vm_log("vm").unwrap().exists());
 
-    lifecycle::down(&fx.project, &[], true, getuid(), &mut Vec::new()).unwrap();
+    lifecycle::down(
+        &fx.project,
+        &[],
+        &lifecycle::DownOptions {
+            purge: true,
+            force: false,
+        },
+        getuid(),
+        &mut Vec::new(),
+    )
+    .unwrap();
     assert!(!fx.project.state_dir().unwrap().exists());
 }
 

@@ -37,11 +37,11 @@
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
     "-netdev",
-    "tap,id=net0,ifname=t8370web-0e0,script=no,downscript=no",
+    "dgram,id=net0,local.type=unix,local.path={run_root}/depends-on/web/net0.sock,remote.type=unix,remote.path={run_root}/depends-on/.net/lan.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:00:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=web net.ip=eth0:10.34.0.30/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=web net.ip=eth0:10.34.0.30/24"
   ],
   "db": [
     "qemu-system-x86_64",
@@ -81,11 +81,11 @@
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
     "-netdev",
-    "tap,id=net0,ifname=t8370db-1e0,script=no,downscript=no",
+    "dgram,id=net0,local.type=unix,local.path={run_root}/depends-on/db/net0.sock,remote.type=unix,remote.path={run_root}/depends-on/.net/lan.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:01:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=db net.ip=eth0:10.34.0.10/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=db net.ip=eth0:10.34.0.10/24"
   ],
   "cache": [
     "qemu-system-x86_64",
@@ -125,11 +125,11 @@
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
     "-netdev",
-    "tap,id=net0,ifname=t8370cache-2e0,script=no,downscript=no",
+    "dgram,id=net0,local.type=unix,local.path={run_root}/depends-on/cache/net0.sock,remote.type=unix,remote.path={run_root}/depends-on/.net/lan.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:02:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=cache net.ip=eth0:10.34.0.20/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=cache net.ip=eth0:10.34.0.20/24"
   ],
   "worker": [
     "qemu-system-x86_64",
@@ -169,11 +169,11 @@
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
     "-netdev",
-    "tap,id=net0,ifname=t8370worker-3e0,script=no,downscript=no",
+    "dgram,id=net0,local.type=unix,local.path={run_root}/depends-on/worker/net0.sock,remote.type=unix,remote.path={run_root}/depends-on/.net/lan.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:03:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=worker net.ip=eth0:10.34.0.40/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=worker net.ip=eth0:10.34.0.40/24"
   ],
   "standalone": [
     "qemu-system-x86_64",
@@ -213,10 +213,10 @@
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
     "-netdev",
-    "tap,id=net0,ifname=t8370standa-4e0,script=no,downscript=no",
+    "dgram,id=net0,local.type=unix,local.path={run_root}/depends-on/standalone/net0.sock,remote.type=unix,remote.path={run_root}/depends-on/.net/lan.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:04:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=standalone net.ip=eth0:10.34.0.50/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=standalone net.ip=eth0:10.34.0.50/24"
   ]
 }

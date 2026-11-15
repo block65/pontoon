@@ -8,13 +8,14 @@
   ],
   "links": {},
   "bridges": {},
+  "switches": {},
   "vms": {
     "vm": {
       "index": 0,
       "cid": 3,
       "interfaces": [],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=vm",
-      "env_sha256": null
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=vm",
+      "env_sha256": "0d541a2ddba9d67b6ccca08b6cdc183a454d78ea07e5c08613e805e7b80dd4b1"
     }
   }
 }

@@ -1,13 +1,17 @@
+# yaml-language-server: $schema=../../schemas/project.schema.json
+build:
+  directory: ../../target/examples/two-sites
+
 defaults:
-  kernel: ../single/vm/build/vmlinuz  # one kernel shared by the examples
+  kernel: ../../target/examples/kernel/vmlinuz
   alpine: "3.21"
 
 networks:
-  # The outside. The host holds 10.20.5.254 on this bridge.
+  # The outside: inet and router-a. The host has no address on it.
   up:
     subnet: 10.20.5.0/24
-  # The two sites' LANs. internal: the host bridges carry no address, so the
-  # host neither routes to a site nor answers on one.
+  # The two sites' LANs. internal matters only with host: true, where it keeps
+  # the host's address off their bridges.
   site-a:
     subnet: 10.20.6.0/24
     internal: true
@@ -15,7 +19,7 @@ networks:
     subnet: 10.20.7.0/24
     internal: true
   # The point-to-point link between the routers: a socketpair between their
-  # QEMUs, no bridge. Both routers launch in the same `up`.
+  # QEMUs. Both routers launch in the same `up`.
   p2p:
     subnet: 10.20.8.0/30
     link: true

@@ -8,11 +8,15 @@ use anyhow::Result;
 use crate::logfile::read_log_tail;
 use crate::project::Project;
 use crate::runtime::{CONSOLE_LOG, OtherProject, QEMU_LOG};
+use crate::socknet::Wiring;
 use crate::term::{Colour, printable};
 use crate::vmstate::VmState;
 
 /// What the guest init prints once it has booted; the console log holds it from then on.
 pub const BOOT_TOKEN: &[u8] = b"BOOT_COMPLETE_V2";
+/// What the stdlib init prints on the console when it cannot finish booting,
+/// before its reason; the launch fails on seeing it.
+pub const BOOT_FAILED_TOKEN: &[u8] = b"PONTOON_BOOT_FAILED_V1";
 
 /// Lines of an exited VM's last output that `ps` shows.
 const EXIT_REASON_LINES: usize = 3;
@@ -63,8 +67,12 @@ pub fn ps(project: &Project, vms: &[String], uid: u32, out: &mut impl Write) -> 
     let created = states.iter().any(|state| *state != VmState::NotCreated) || !orphans.is_empty();
     if !created
         && !compose
-            .bridged_networks()
+            .host_networks()
             .any(|net| iface_exists(&project.bridge(net)))
+        && !compose
+            .networks
+            .str_keys()
+            .any(|net| project.switch_pid(net).is_some())
     {
         writeln!(out, "status: project {} is down", project.name)?;
         return write_other_projects(&others, out);
@@ -76,24 +84,7 @@ pub fn ps(project: &Project, vms: &[String], uid: u32, out: &mut impl Write) -> 
         project.name,
         run_dir.display()
     )?;
-    writeln!(out, "  networks:")?;
-    for net in compose.networks.str_keys() {
-        let label = format!("[{net}]");
-        if compose.link(net).is_some() {
-            writeln!(out, "    {} link (socket)", Colour::Good.paint(&label))?;
-            continue;
-        }
-        let bridge = project.bridge(net);
-        if iface_exists(&bridge) {
-            writeln!(out, "    {} up bridge={bridge}", Colour::Good.paint(&label))?;
-        } else {
-            writeln!(
-                out,
-                "    {} missing bridge={bridge}",
-                Colour::Warn.paint(&label)
-            )?;
-        }
-    }
+    write_networks(project, out)?;
 
     writeln!(out, "\n  vms:")?;
     for (vm, state) in vms.iter().zip(&states) {
@@ -136,6 +127,62 @@ pub fn ps(project: &Project, vms: &[String], uid: u32, out: &mut impl Write) -> 
         }
     }
     write_other_projects(&others, out)
+}
+
+/// The project's networks, each with how it is carried and whether that runs.
+fn write_networks(project: &Project, out: &mut impl Write) -> Result<()> {
+    let compose = &project.compose;
+    writeln!(out, "  networks:")?;
+    for net in compose.networks.str_keys() {
+        let label = format!("[{net}]");
+        if compose.link(net).is_some() {
+            writeln!(out, "    {} link (socket)", Colour::Good.paint(&label))?;
+            continue;
+        }
+        if !compose.network_flag(net, "host") {
+            match (project.wiring(net), project.switch_pid(net)) {
+                (Wiring::Direct, _) => {
+                    writeln!(out, "    {} direct (sockets)", Colour::Good.paint(&label))?;
+                }
+                (Wiring::Switched, Some(pid)) if compose.network_flag(net, "egress") => {
+                    match project.gateway_pid(net) {
+                        Some(gateway) => writeln!(
+                            out,
+                            "    {} switch pid={pid} gateway pid={gateway}",
+                            Colour::Good.paint(&label)
+                        )?,
+                        None => writeln!(
+                            out,
+                            "    {} switch pid={pid} gateway not running (no egress; see {})",
+                            Colour::Warn.paint(&label),
+                            project
+                                .switch_log(net)
+                                .map(|log| log.display().to_string())
+                                .unwrap_or_default()
+                        )?,
+                    }
+                }
+                (Wiring::Switched, Some(pid)) => {
+                    writeln!(out, "    {} switch pid={pid}", Colour::Good.paint(&label))?;
+                }
+                (Wiring::Switched, None) => {
+                    writeln!(out, "    {} switch not running", Colour::Warn.paint(&label))?;
+                }
+            }
+            continue;
+        }
+        let bridge = project.bridge(net);
+        if iface_exists(&bridge) {
+            writeln!(out, "    {} up bridge={bridge}", Colour::Good.paint(&label))?;
+        } else {
+            writeln!(
+                out,
+                "    {} missing bridge={bridge}",
+                Colour::Warn.paint(&label)
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn write_other_projects(others: &[OtherProject], out: &mut impl Write) -> Result<()> {

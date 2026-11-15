@@ -4,6 +4,7 @@
 //! digest in the VM's runtime directory, so `up` can report a running VM whose
 //! initrd or kernel was rebuilt or whose environment changed since it booted.
 
+use std::fmt::Write as _;
 use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
@@ -87,13 +88,31 @@ fn mtime_ns(path: &Path) -> Option<String> {
     })
 }
 
-/// What launching `vm` now would boot.
+/// What launching `vm` now would boot. The environment's digest covers which
+/// variables take which attachment outputs, not the values, which each launch
+/// generates afresh.
 #[must_use]
 pub fn current(project: &Project, vm: &str) -> Booted {
+    let mut env = service(project, vm).map(guest_env).unwrap_or_default();
+    for output in project
+        .compose
+        .outputs
+        .iter()
+        .filter(|output| output.vm == vm)
+    {
+        let _ = writeln!(
+            env,
+            "# {}: attachment {} output {} {}",
+            output.variable,
+            output.attachment,
+            output.output,
+            output.binding.as_deref().unwrap_or("")
+        );
+    }
     Booted {
         initrd_mtime_ns: mtime_ns(&initrd_path(&project.compose, vm)),
         kernel_mtime_ns: mtime_ns(&kernel_path(&project.compose)),
-        env: service(project, vm).and_then(|svc| env_digest(&guest_env(svc))),
+        env: env_digest(&env),
     }
 }
 
@@ -174,7 +193,13 @@ pub fn write(project: &Project, vm: &str, owner: Option<(u32, u32)>) -> Result<(
 /// The file cannot be cleared or written.
 pub fn write_guest_env(project: &Project, vm: &str, owner: Option<(u32, u32)>) -> Result<()> {
     let path = project.vm_dir(vm)?.join("share").join(GUEST_ENV);
-    let env = service(project, vm).map(guest_env).unwrap_or_default();
+    let mut env = service(project, vm).map(guest_env).unwrap_or_default();
+    let outputs = crate::attach::output_values(project, vm)?;
+    env.push_str(&render_guest_env(
+        outputs
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str())),
+    ));
     if env.is_empty() {
         return remove_entry(&path).with_context(|| format!("cannot clear {}", path.display()));
     }

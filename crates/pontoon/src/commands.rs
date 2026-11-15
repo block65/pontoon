@@ -66,7 +66,7 @@ struct Options {
     lines: Option<usize>,
     signal: Option<String>,
     stop: bool,
-    purge: bool,
+    down: crate::lifecycle::DownOptions,
     no_cache: bool,
 }
 
@@ -84,7 +84,8 @@ fn parse(command: &str, args: Vec<OsString>) -> Result<Options, UsageError> {
                 options.signal = Some(parser.value()?.string()?);
             }
             ("rm", Short('s') | Long("stop")) => options.stop = true,
-            ("down", Long("purge")) => options.purge = true,
+            ("down", Long("purge")) => options.down.purge = true,
+            ("down" | "stop", Long("force")) => options.down.force = true,
             ("build-kernel", Long("no-cache")) => options.no_cache = true,
             ("doctor" | "build-kernel", Value(value)) => {
                 return Err(UsageError(format!(
@@ -128,7 +129,7 @@ pub fn run(project: &Project, command: &str, args: Vec<OsString>, env: &Environ)
             &mut stderr,
         ),
         "doctor" => crate::doctor::doctor(project, &mut stdout),
-        "stop" => crate::lifecycle::stop(project, &options.vms, &mut stderr),
+        "stop" => crate::lifecycle::stop(project, &options.vms, options.down.force, &mut stderr),
         "kill" => crate::lifecycle::kill(
             project,
             &options.vms,
@@ -136,7 +137,7 @@ pub fn run(project: &Project, command: &str, args: Vec<OsString>, env: &Environ)
             &mut stderr,
         ),
         "rm" => crate::lifecycle::rm(project, &options.vms, options.stop, &mut stderr),
-        "down" => crate::lifecycle::down(project, &options.vms, options.purge, uid, &mut stderr),
+        "down" => crate::lifecycle::down(project, &options.vms, &options.down, uid, &mut stderr),
         "build" => crate::initrd::build(&project.compose, &options.vms, env, &mut stderr),
         "build-kernel" => {
             crate::kernel::build_kernel(&project.compose, options.no_cache, &mut stderr)
@@ -162,7 +163,7 @@ mod tests {
     fn options_and_vms_may_come_in_any_order() {
         let options = parsed("down", &["a", "--purge", "b"]).unwrap();
         assert_eq!(options.vms, ["a", "b"]);
-        assert!(options.purge);
+        assert!(options.down.purge);
         assert_eq!(parsed("logs", &["--lines=5", "a"]).unwrap().lines, Some(5));
         assert_eq!(parsed("logs", &["--lines", "-3"]).unwrap().lines, Some(0));
         assert_eq!(

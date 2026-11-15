@@ -37,10 +37,10 @@
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
     "-netdev",
-    "tap,id=net0,ifname=tbd3evm-0e0,script=no,downscript=no",
+    "dgram,id=net0,local.type=unix,local.path={run_root}/interpolation/vm/net0.sock,remote.type=unix,remote.path={run_root}/interpolation/.net/lan.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:00:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=vm net.ip=eth0:10.30.0.10/24 bare=s braced=s glued=xsys.z escaped=$SET and ${SET} and cost $5 default-colon-unset=d default-colon-empty=d default-colon-set=s default-unset=d default-empty= required-set=s required-empty-no-colon= replace-colon-set=r replace-colon-empty= replace-empty=r replace-unset= nested=s-b nested-replace=<x> unused-default-unset=s blank=- shell=test \"$(cat /x)\" = 1"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=vm net.ip=eth0:10.30.0.10/24"
   ]
 }

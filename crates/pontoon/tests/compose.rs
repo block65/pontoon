@@ -87,7 +87,7 @@ fn link_network_resolves_listener_and_connector() {
         (link.listener.as_str(), link.connector.as_str()),
         ("entry", "exit")
     );
-    assert_eq!(compose.bridged_networks().count(), 0);
+    assert_eq!(compose.host_networks().count(), 0);
 }
 
 #[test]
@@ -217,6 +217,7 @@ fn undeclared_network_is_rejected() {
 #[test]
 fn service_named_like_a_runtime_dir_entry_is_rejected() {
     assert!(error("services:\n  compose: {}\n").contains("service name 'compose' is reserved"));
+    assert!(error("services:\n  volumes: {}\n").contains("service name 'volumes' is reserved"));
 }
 
 #[test]
@@ -246,8 +247,8 @@ fn unknown_keys_are_rejected_where_they_are() {
             "version is not supported",
         ),
         (
-            format!("volumes: {{}}\nservices:\n  {svc}"),
-            "unknown key 'volumes'; the top level takes",
+            format!("configs: {{}}\nservices:\n  {svc}"),
+            "unknown key 'configs'; the top level takes",
         ),
         (
             format!("defaults: {{kernal: ./k}}\nservices:\n  {svc}"),
@@ -308,7 +309,7 @@ fn extension_fields_and_user_keyed_mappings_are_accepted() {
 
 #[test]
 fn network_flags_must_be_booleans() {
-    for flag in ["internal", "link"] {
+    for flag in ["internal", "link", "egress", "host"] {
         for bad in ["'false'", "yes", "0", "{}"] {
             let got = error(&format!(
                 "networks:\n  lan: {{{flag}: {bad}}}\nservices:\n  vm: {{layers: [base]}}\n"
@@ -637,7 +638,7 @@ fn started_services_must_be_layers_of_the_vm() {
          /svc/router/start.sh, built from that layer's start:, so add router to layers"
     );
     assert!(
-        error("services:\n  vm: {layers: [base, web], kernel_args: {svc.start: 'web, db'}}\n")
+        error("services:\n  vm: {layers: [base, web], kernel_args: {svc.start: 'web,db'}}\n")
             .starts_with("vm: kernel_args.svc.start names 'db'")
     );
     load("services:\n  vm: {layers: [base, router, web], kernel_args: {svc.pre: router, svc.start: 'web,router'}}\n")
@@ -653,4 +654,138 @@ fn a_project_init_reads_started_services_its_own_way() {
         "services:\n  vm: {layers: [base], kernel_args: {svc.start: web}}\n",
     );
     Compose::load(&path, &Environ::default(), &mut Vec::new()).unwrap();
+}
+
+#[test]
+fn build_directory_controls_images_and_default_kernel() -> anyhow::Result<()> {
+    let compose = load("build:\n  directory: artifacts\nservices:\n  vm:\n    layers: [base]\n")?;
+    assert_eq!(
+        pontoon::initrd::build_dir(&compose),
+        compose.base.join("artifacts")
+    );
+    assert_eq!(
+        pontoon::initrd::initrd_path(&compose, "vm"),
+        compose.base.join("artifacts/initrd-vm.gz")
+    );
+    assert!(
+        error("build:\n  directory: 42\nservices:\n  vm:\n    layers: [base]\n")
+            .contains("build.directory")
+    );
+    Ok(())
+}
+
+#[test]
+fn shares_are_refused_for_mounts() {
+    let out = error("services:\n  vm:\n    layers: [base]\n    shares: {data: /tmp}\n");
+    assert!(
+        out.contains("shares is no longer supported") && out.contains("mounts"),
+        "{out}"
+    );
+}
+
+#[test]
+fn mounts_validate_read_only_and_reject_unknown_options() -> anyhow::Result<()> {
+    let source = tempfile::tempdir()?;
+    let config = |options: &str| {
+        format!(
+            "services:\n  vm:\n    layers: [base]\n    mounts:\n      - {{source: '{}', target: /data, {options}}}\n",
+            source.path().display()
+        )
+    };
+    load(&config("read_only: true"))?;
+    load(&config("read_only: false"))?;
+    assert!(error(&config("read_only: 'true'")).contains("read_only is required"));
+    assert!(error(&config("read_only: true, readonly: true")).contains("unknown key"));
+    Ok(())
+}
+
+#[test]
+fn read_only_mount_is_enforced_in_qemu_arguments() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let compose = load(&format!(
+        "services:\n  vm:\n    layers: [base]\n    mounts:\n      - {{source: '{0}', target: /data, read_only: true}}\n      - {{source: '{0}', target: /output, read_only: false}}\n",
+        directory.path().display()
+    ))?;
+    let mut environment = Environ::default();
+    environment.set("XDG_RUNTIME_DIR", directory.path().to_string_lossy());
+    environment.set("XDG_STATE_HOME", directory.path().to_string_lossy());
+    let project = pontoon::project::Project::new(compose, Some("readonly-test"), &environment)?;
+    let arguments = pontoon::qemu::argv(&project, "vm", &|_| None)?;
+    assert!(
+        arguments
+            .iter()
+            .any(|value| value.starts_with("local,id=mount0,") && value.ends_with("readonly=on"))
+    );
+    assert!(
+        arguments
+            .iter()
+            .any(|value| value.starts_with("local,id=mount1,") && value.ends_with("readonly=off"))
+    );
+    Ok(())
+}
+
+#[test]
+fn a_volume_mount_is_a_directory_in_the_state_directory_seeded_while_writable() -> anyhow::Result<()>
+{
+    let directory = tempfile::tempdir()?;
+    let data = tempfile::tempdir()?;
+    let compose = load(&format!(
+        "volumes:\n  home: {{}}\n  cache:\nservices:\n  vm:\n    layers: [base]\n    mounts:\n      \
+         - {{source: {{volume: home}}, target: /home/pontoon, read_only: false}}\n      \
+         - {{source: '{}', target: /data, read_only: false}}\n      \
+         - {{source: {{volume: cache}}, read_only: true}}\n",
+        data.path().display()
+    ))?;
+    assert_eq!(
+        compose.volumes.iter().collect::<Vec<_>>(),
+        ["cache", "home"]
+    );
+    let mut environment = Environ::default();
+    environment.set("XDG_RUNTIME_DIR", directory.path().to_string_lossy());
+    environment.set("XDG_STATE_HOME", directory.path().to_string_lossy());
+    let project = pontoon::project::Project::new(compose, Some("vols"), &environment)?;
+    let volumes = directory.path().join("pontoon/vols/volumes");
+    assert_eq!(
+        project.compose.volume_dirs("vm").collect::<Vec<_>>(),
+        [
+            volumes.join("home").to_str().unwrap(),
+            volumes.join("cache").to_str().unwrap()
+        ]
+    );
+    let mounts = &service(&project.compose, "vm")["mounts"];
+    assert_eq!(mounts[0]["volume"], "home");
+    assert_eq!(mounts[2]["target"], "/vols/cache");
+    let cmdline = pontoon::qemu::kernel_cmdline(&project, "vm").unwrap();
+    assert!(
+        cmdline.contains(" mount.9p=m0:/home/pontoon:rw,m1:/data:rw,m2:/vols/cache:ro "),
+        "{cmdline}"
+    );
+    // Only the writable volume: never a path, nor a read-only volume.
+    assert!(cmdline.ends_with(" mount.seed=m0"), "{cmdline}");
+    Ok(())
+}
+
+#[test]
+fn a_volume_must_be_declared_and_named_validly() {
+    let mount = "services:\n  vm:\n    layers: [base]\n    mounts:\n      - {source: {volume: home}, read_only: false}\n";
+    assert!(
+        error(mount)
+            .contains("volume 'home' is not declared; declare it under the top-level volumes")
+    );
+    assert!(
+        error(&format!("volumes: {{other: {{}}}}\n{mount}"))
+            .contains("volume 'home' is not declared; the project declares other")
+    );
+    assert!(
+        error("volumes: {Home: {}}\nservices:\n  vm: {layers: [base]}\n")
+            .contains("invalid volume name")
+    );
+    assert!(
+        error("volumes: {home: {driver: local}}\nservices:\n  vm: {layers: [base]}\n")
+            .contains("volumes.home must be {}")
+    );
+    assert!(
+        error("services:\n  vm:\n    layers: [base]\n    kernel_args: {mount.seed: m0}\n")
+            .contains("kernel_args.mount.seed is pontoon's own")
+    );
 }

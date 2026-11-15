@@ -1,9 +1,10 @@
-//! The host side of a project's networks: a bridge per bridged network and a
-//! TAP per VM interface on one, each carrying the project's alias.
+//! The host side of a project's `host: true` networks: a bridge per network
+//! and a TAP per VM interface on one, each carrying the project's alias.
 //!
 //! `network up` and `network down` change them, and the host rules
-//! [`crate::egress`] makes, and need root; [`check`] only reads sysfs, so `up`
-//! and `start` can run it before launching VMs.
+//! [`crate::egress`] makes, and need `CAP_NET_ADMIN`; so does a launch that
+//! makes them itself, which it does when it has that capability. [`check`]
+//! only reads sysfs, so `up` and `start` can run it before launching VMs.
 
 use std::fmt;
 use std::io::{self, Write};
@@ -116,6 +117,22 @@ impl Cidr {
         self.network_bits(shorter) == other.network_bits(shorter)
     }
 
+    /// The subnet's broadcast address: every host bit set.
+    #[must_use]
+    pub fn broadcast(self) -> Ipv4Addr {
+        Ipv4Addr::from(self.network_bits(self.prefix) | !Self::mask(self.prefix))
+    }
+
+    /// Whether `address` lies in this network.
+    #[must_use]
+    pub fn contains(self, address: Ipv4Addr) -> bool {
+        Self {
+            address,
+            prefix: 32,
+        }
+        .overlaps(self)
+    }
+
     /// The host's address on a bridge for this subnet: the written address with
     /// its last octet 254, when that is a host address of the subnet.
     #[must_use]
@@ -159,7 +176,7 @@ pub fn subnet_conflicts<'a>(
         .collect()
 }
 
-/// A bridged network's host bridge.
+/// A host network's bridge.
 #[derive(Debug, Clone, PartialEq)]
 struct Bridge {
     network: String,
@@ -189,7 +206,7 @@ struct Tap {
 fn bridges(project: &Project) -> Vec<Bridge> {
     project
         .compose
-        .bridged_networks()
+        .host_networks()
         .map(|network| {
             let cfg = project.compose.networks.get(network).and_then(Node::as_map);
             let field = |key: &str| {
@@ -261,7 +278,31 @@ fn foreign(project: &Project, sys: &Path) -> Option<anyhow::Error> {
 }
 
 fn network_up_hint(project: &Project) -> String {
-    format!("run: sudo pontoon -p {} network up", project.name)
+    format!(
+        "run: sudo pontoon -p {} network up, or drop `host: true` from networks the host need not join",
+        project.name
+    )
+}
+
+/// Whether this process may change the host's interfaces: it holds
+/// `CAP_NET_ADMIN`, as root or from pontoon's file capabilities.
+#[must_use]
+pub fn has_net_admin() -> bool {
+    #[repr(C)]
+    struct Header {
+        version: u32,
+        pid: i32,
+    }
+    const VERSION_3: u32 = 0x2008_0522;
+    const CAP_NET_ADMIN: u32 = 12;
+    let mut header = Header {
+        version: VERSION_3,
+        pid: 0,
+    };
+    let mut data = [0_u32; 6];
+    // SAFETY: header and data are the version-3 layouts capget fills in.
+    let rc = unsafe { libc::syscall(libc::SYS_capget, &raw mut header, data.as_mut_ptr()) };
+    rc == 0 && data[0] & (1 << CAP_NET_ADMIN) != 0
 }
 
 /// Before launching `vms`: each of their TAPs exists and is on its network's

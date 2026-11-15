@@ -1,0 +1,8 @@
+services:
+  vm:
+    layers: [base]
+    mounts:
+      - source: ./a/data
+        read_only: true
+      - source: ./b/data
+        read_only: true

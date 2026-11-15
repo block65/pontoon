@@ -2,19 +2,25 @@
 //! and the git commit the binary is built from.
 //!
 //! The stdlib profile (init and layers) and the kernel's Dockerfile live in
-//! `assets/`, the guest agent's source in its own crate; the binary carries
-//! them so it needs nothing on disk. Modes are recorded as 0644 or 0755 only,
+//! `assets/`, the guest agent's and the export proxy's sources in their own
+//! crates; the binary carries them so it needs nothing on disk. Modes are recorded as 0644 or 0755 only,
 //! so a checkout's umask cannot change Docker's cache keys.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 /// Embedded files: (directory relative to this crate, asset path prefix, trees under it, single files in it).
-const SOURCES: [(&str, &str, &[&str], &[&str]); 2] = [
+const SOURCES: [(&str, &str, &[&str], &[&str]); 3] = [
     ("assets", "", &["profiles/stdlib", "kernel"], &[]),
     (
         "../pontoon-agent",
         "agent/",
+        &["src"],
+        &["Cargo.toml", "Cargo.lock", "Dockerfile"],
+    ),
+    (
+        "../pontoon-proxy",
+        "proxy/",
         &["src"],
         &["Cargo.toml", "Cargo.lock", "Dockerfile"],
     ),

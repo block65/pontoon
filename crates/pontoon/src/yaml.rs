@@ -81,6 +81,15 @@ impl Node {
         })
     }
 
+    /// A boolean node.
+    #[must_use]
+    pub fn bool(value: bool) -> Self {
+        Node::Scalar(Scalar {
+            text: value.to_string(),
+            kind: Kind::Bool(value),
+        })
+    }
+
     /// An integer node.
     #[must_use]
     pub fn int(value: i64) -> Self {

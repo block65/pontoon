@@ -1,15 +1,19 @@
+# yaml-language-server: $schema=../../schemas/project.schema.json
+build:
+  directory: ../../target/examples/agent-sandbox
+
 defaults:
-  kernel: ../single/vm/build/vmlinuz  # one kernel shared by the examples
+  kernel: ../../target/examples/kernel/vmlinuz
   alpine: "3.21"
 
 networks:
-  # The agent's network. internal: the host bridge carries no address, so the
-  # host neither routes to it nor answers on it; agent's only peer is gateway.
+  # The agent's network; agent's only peer is gateway. internal matters only
+  # with host: true, where it keeps the host's address off the bridge.
   sandbox:
     subnet: 10.20.10.0/24
     internal: true
-  # The stand-in for the internet: inet and gateway's outside address. Also
-  # internal, so nothing in the example can reach the host.
+  # The stand-in for the internet: inet and gateway's outside address. No
+  # egress, so nothing in the example reaches the real internet.
   wan:
     subnet: 10.20.11.0/24
     internal: true

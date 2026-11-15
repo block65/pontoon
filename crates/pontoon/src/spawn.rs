@@ -18,6 +18,9 @@ use crate::vmstate::lock_holder;
 pub const START_TIMEOUT: Duration = Duration::from_secs(10);
 const START_POLL: Duration = Duration::from_millis(20);
 
+/// The program pontoon's own helpers (switches, captures) run as: this pontoon, whatever has since replaced its file.
+pub const SELF_EXE: &str = "/proc/self/exe";
+
 /// Who QEMU runs as: under sudo, the caller with all their groups; otherwise whoever runs pontoon.
 ///
 /// Worked out before any fork, since a forked child may only make
@@ -160,10 +163,12 @@ pub fn spawn(argv: &[String], log: &File, pass: Vec<RawFd>, run_as: &RunAs) -> R
 /// pontoon never locks the pidfile itself, only asks who holds it, so it
 /// cannot get in the way of QEMU taking it.
 ///
+/// `what` names the child in errors.
+///
 /// # Errors
 /// The child exits first (the error carries the end of `log`), or does not
 /// take the lock within [`START_TIMEOUT`], in which case it is killed.
-pub fn await_pidfile(child: &mut Child, pidfile: &Path, log: &Path) -> Result<i32> {
+pub fn await_pidfile(child: &mut Child, pidfile: &Path, log: &Path, what: &str) -> Result<i32> {
     let pid = i32::try_from(child.id()).context("a pid beyond i32")?;
     let deadline = Instant::now() + START_TIMEOUT;
     while Instant::now() < deadline {
@@ -174,14 +179,14 @@ pub fn await_pidfile(child: &mut Child, pidfile: &Path, log: &Path) -> Result<i3
             let tail = read_log_tail(log, 5).unwrap_or_default();
             let tail = tail.trim();
             let tail = if tail.is_empty() { "(no output)" } else { tail };
-            bail!("QEMU exited with {status} while starting: {tail}");
+            bail!("{what} exited with {status} while starting: {tail}");
         }
         std::thread::sleep(START_POLL);
     }
     let _ = child.kill();
     let _ = child.wait();
     bail!(
-        "QEMU did not lock {} within {}s",
+        "{what} did not lock {} within {}s",
         pidfile.display(),
         START_TIMEOUT.as_secs()
     )

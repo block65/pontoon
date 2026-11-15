@@ -1,7 +1,9 @@
 {
   "name": "app-db",
+  "profile": null,
+  "mapping": null,
   "defaults": {
-    "kernel": "{repo}/examples/single/vm/build/vmlinuz",
+    "kernel": "{repo}/target/examples/kernel/vmlinuz",
     "alpine": "3.21"
   },
   "networks": {
@@ -35,6 +37,7 @@
         "start_period": 2
       },
       "environment": {
+        "PONTOON_PROJECT_DIR": "/app-db",
         "POSTGRES_USER": "app",
         "POSTGRES_PASSWORD": "supersecret",
         "POSTGRES_DB": "production"
@@ -67,6 +70,7 @@
         "start_period": 1
       },
       "environment": {
+        "PONTOON_PROJECT_DIR": "/app-db",
         "PGHOST": "10.20.2.10",
         "PGUSER": "app",
         "PGPASSWORD": "supersecret",
@@ -74,6 +78,9 @@
       }
     }
   },
-  "build": {},
+  "secrets": {},
+  "build": {
+    "directory": "../../target/examples/app-db"
+  },
   "vsock": {}
 }

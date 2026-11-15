@@ -1,0 +1,1 @@
+error: vm: mounts[0] has no target, and its default '/mount-default-bad-name/two words' must be an absolute guest directory other than / of letters, digits and ._-+@, without . or .. parts; give it a target

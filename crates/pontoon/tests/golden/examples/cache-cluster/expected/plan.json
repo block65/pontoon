@@ -14,8 +14,19 @@
     ]
   ],
   "links": {},
-  "bridges": {
-    "cache": "pb51b3-cache"
+  "bridges": {},
+  "switches": {
+    "cache": [
+      "__switch",
+      "cache-cluster",
+      "cache",
+      "{run_root}/cache-cluster/.net",
+      "--",
+      "{run_root}/cache-cluster/cache-1/net0.sock",
+      "{run_root}/cache-cluster/cache-2/net0.sock",
+      "{run_root}/cache-cluster/cache-3/net0.sock",
+      "{run_root}/cache-cluster/client/net0.sock"
+    ]
   },
   "vms": {
     "cache-1": {
@@ -25,11 +36,11 @@
         {
           "network": "cache",
           "mac": "52:54:00:00:00:00",
-          "tap": "t51b3cache1-0e0"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=cache-1 net.ip=eth0:10.20.9.11/24 svc.start=cache",
-      "env_sha256": null
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=cache-1 net.ip=eth0:10.20.9.11/24 svc.start=cache",
+      "env_sha256": "e96632d389376307d92f1e920ec889d9f86fc19f14846ae0510517be052cfac3"
     },
     "cache-2": {
       "index": 1,
@@ -38,11 +49,11 @@
         {
           "network": "cache",
           "mac": "52:54:00:00:01:00",
-          "tap": "t51b3cache2-1e0"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=cache-2 net.ip=eth0:10.20.9.12/24 svc.start=cache",
-      "env_sha256": "c61720f87805f388c5ffc59254d65b104f8af33ecc79e31f0e1dfc610e1d7485"
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=cache-2 net.ip=eth0:10.20.9.12/24 svc.start=cache",
+      "env_sha256": "479aa7f3ae3954cf8783ad10f7453c3aa975a03146efcfe5b250e71b931f5f29"
     },
     "cache-3": {
       "index": 2,
@@ -51,11 +62,11 @@
         {
           "network": "cache",
           "mac": "52:54:00:00:02:00",
-          "tap": "t51b3cache3-2e0"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=cache-3 net.ip=eth0:10.20.9.13/24 svc.start=cache",
-      "env_sha256": "c61720f87805f388c5ffc59254d65b104f8af33ecc79e31f0e1dfc610e1d7485"
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=cache-3 net.ip=eth0:10.20.9.13/24 svc.start=cache",
+      "env_sha256": "479aa7f3ae3954cf8783ad10f7453c3aa975a03146efcfe5b250e71b931f5f29"
     },
     "client": {
       "index": 3,
@@ -64,11 +75,11 @@
         {
           "network": "cache",
           "mac": "52:54:00:00:03:00",
-          "tap": "t51b3client-3e0"
+          "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=client net.ip=eth0:10.20.9.20/24",
-      "env_sha256": null
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=client net.ip=eth0:10.20.9.20/24",
+      "env_sha256": "e96632d389376307d92f1e920ec889d9f86fc19f14846ae0510517be052cfac3"
     }
   }
 }

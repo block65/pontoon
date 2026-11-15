@@ -1,7 +1,9 @@
 {
   "name": "single",
+  "profile": null,
+  "mapping": null,
   "defaults": {
-    "kernel": "{base}/vm/build/vmlinuz",
+    "kernel": "{repo}/target/examples/kernel/vmlinuz",
     "alpine": "3.21"
   },
   "networks": {
@@ -22,6 +24,14 @@
           "ipv4_address": "10.20.1.10"
         }
       },
+      "mounts": [
+        {
+          "volume": "home",
+          "source": "{state_root}/single/volumes/home",
+          "target": "/home/pontoon",
+          "read_only": false
+        }
+      ],
       "kernel_args": {
         "svc.start": "web"
       },
@@ -31,9 +41,20 @@
         "timeout": 3,
         "retries": 5,
         "start_period": 1
+      },
+      "environment": {
+        "PONTOON_PROJECT_DIR": "/single"
       }
     }
   },
-  "build": {},
+  "volumes": {
+    "home": {
+      "path": "{state_root}/single/volumes/home"
+    }
+  },
+  "secrets": {},
+  "build": {
+    "directory": "../../target/examples/single"
+  },
   "vsock": {}
 }

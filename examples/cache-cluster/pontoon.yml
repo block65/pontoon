@@ -1,5 +1,9 @@
+# yaml-language-server: $schema=../../schemas/project.schema.json
+build:
+  directory: ../../target/examples/cache-cluster
+
 defaults:
-  kernel: ../single/vm/build/vmlinuz  # one kernel shared by the examples
+  kernel: ../../target/examples/kernel/vmlinuz
   alpine: "3.21"
 
 networks:
@@ -33,7 +37,7 @@ x-replica: &replica
     start_period: 1s
 
 services:
-  # The primary. Its healthcheck goes to its own bridge address, not loopback,
+  # The primary. Its healthcheck goes to its own network address, not loopback,
   # so it passes only once a replica could connect.
   cache-1:
     <<: *cache

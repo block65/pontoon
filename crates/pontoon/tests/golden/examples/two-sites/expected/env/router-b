@@ -1,2 +1,3 @@
+export PONTOON_PROJECT_DIR='/two-sites'
 export SITE_A_IFACE='eth0'
 export ALLOW_TCP='10.20.6.10>10.20.7.10:5432'

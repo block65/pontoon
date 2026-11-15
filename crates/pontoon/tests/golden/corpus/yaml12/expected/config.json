@@ -1,5 +1,7 @@
 {
   "name": "yaml12",
+  "profile": null,
+  "mapping": null,
   "defaults": {
     "alpine": "3.20"
   },
@@ -25,6 +27,7 @@
         "quoted": "yes"
       },
       "environment": {
+        "PONTOON_PROJECT_DIR": "/yaml12",
         "DEBUG": "yes",
         "OFF": "no",
         "ON": "on",
@@ -34,6 +37,7 @@
       }
     }
   },
+  "secrets": {},
   "build": {},
   "vsock": {}
 }

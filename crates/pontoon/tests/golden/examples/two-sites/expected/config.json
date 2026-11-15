@@ -1,7 +1,9 @@
 {
   "name": "two-sites",
+  "profile": null,
+  "mapping": null,
   "defaults": {
-    "kernel": "{repo}/examples/single/vm/build/vmlinuz",
+    "kernel": "{repo}/target/examples/kernel/vmlinuz",
     "alpine": "3.21"
   },
   "networks": {
@@ -45,6 +47,9 @@
         "timeout": 3,
         "retries": 5,
         "start_period": 1
+      },
+      "environment": {
+        "PONTOON_PROJECT_DIR": "/two-sites"
       }
     },
     "router-a": {
@@ -85,6 +90,7 @@
         "start_period": 1
       },
       "environment": {
+        "PONTOON_PROJECT_DIR": "/two-sites",
         "UP_IFACE": "eth2"
       }
     },
@@ -108,6 +114,7 @@
         "start_period": 1
       },
       "environment": {
+        "PONTOON_PROJECT_DIR": "/two-sites",
         "PGHOST": "10.20.7.10",
         "PGUSER": "app",
         "PGPASSWORD": "supersecret",
@@ -146,6 +153,7 @@
         "start_period": 1
       },
       "environment": {
+        "PONTOON_PROJECT_DIR": "/two-sites",
         "SITE_A_IFACE": "eth0",
         "ALLOW_TCP": "10.20.6.10>10.20.7.10:5432"
       }
@@ -176,6 +184,7 @@
         "start_period": 2
       },
       "environment": {
+        "PONTOON_PROJECT_DIR": "/two-sites",
         "POSTGRES_USER": "app",
         "POSTGRES_PASSWORD": "supersecret",
         "POSTGRES_DB": "production"
@@ -202,9 +211,15 @@
         "timeout": 3,
         "retries": 5,
         "start_period": 1
+      },
+      "environment": {
+        "PONTOON_PROJECT_DIR": "/two-sites"
       }
     }
   },
-  "build": {},
+  "secrets": {},
+  "build": {
+    "directory": "../../target/examples/two-sites"
+  },
   "vsock": {}
 }

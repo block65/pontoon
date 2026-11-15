@@ -10,6 +10,10 @@ use crate::dotenv::{Vars, parse_dotenv, set_var};
 use crate::environ::Environ;
 use crate::yaml::{Kind, Map, Node};
 
+/// The variable every service's environment gets: the guest directory
+/// named for the project, under which mounts without a target go.
+pub const ENV_PROJECT_DIR: &str = "PONTOON_PROJECT_DIR";
+
 /// Variables for interpolating pontoon.yml: the shell environment, then `.env` beside it.
 #[derive(Debug, Clone, Default)]
 pub struct ProjectVars {
@@ -38,6 +42,15 @@ impl ProjectVars {
             shell: shell.clone(),
             dotenv,
         })
+    }
+
+    /// The shell's variables alone, with no `.env`.
+    #[must_use]
+    pub fn shell(shell: &Environ) -> Self {
+        Self {
+            shell: shell.clone(),
+            dotenv: Vars::new(),
+        }
     }
 
     /// A variable's value: the shell's, else `.env`'s.
@@ -95,7 +108,8 @@ fn scalar_value(value: &Node, place: &str) -> Result<String> {
     }
 }
 
-fn is_exportable(name: &str) -> bool {
+/// Whether `name` can be a shell variable name.
+pub(crate) fn is_exportable(name: &str) -> bool {
     let mut chars = name.chars();
     chars
         .next()

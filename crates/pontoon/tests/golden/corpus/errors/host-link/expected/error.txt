@@ -1,0 +1,1 @@
+error: networks.wire: a link network cannot be a host network; it is a socket between two VMs, with no host bridge

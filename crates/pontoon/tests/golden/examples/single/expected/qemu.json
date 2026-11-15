@@ -15,9 +15,9 @@
     "-smp",
     "1",
     "-kernel",
-    "{base}/vm/build/vmlinuz",
+    "{repo}/target/examples/kernel/vmlinuz",
     "-initrd",
-    "{base}/vm/build/initrd-single-web.gz",
+    "{base}/../../target/examples/single/initrd-single-web.gz",
     "-nographic",
     "-no-reboot",
     "-monitor",
@@ -36,11 +36,15 @@
     "local,id=fs0,path={run_root}/single/single-web/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-fsdev",
+    "local,id=mount0,path={state_root}/single/volumes/home,security_model=none,readonly=off",
+    "-device",
+    "virtio-9p-device,fsdev=mount0,mount_tag=m0",
     "-netdev",
-    "tap,id=net0,ifname=tce0bsingle-0e0,script=no,downscript=no",
+    "dgram,id=net0,local.type=unix,local.path={run_root}/single/single-web/net0.sock,remote.type=unix,remote.path={run_root}/single/.net/single.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:00:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=single-web net.ip=eth0:10.20.1.10/24 svc.start=web"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=single-web net.ip=eth0:10.20.1.10/24 mount.9p=m0:/home/pontoon:rw mount.seed=m0 svc.start=web"
   ]
 }

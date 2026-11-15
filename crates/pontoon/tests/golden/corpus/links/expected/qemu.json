@@ -37,7 +37,7 @@
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
     "-netdev",
-    "tap,id=net0,ifname=t2527edgero-0e0,script=no,downscript=no",
+    "dgram,id=net0,local.type=unix,local.path={run_root}/linked-range/edge-router-with-long-name/net0.sock,remote.type=unix,remote.path={run_root}/linked-range/.net/lan-with-a-long-name.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:00:00",
     "-netdev",
@@ -45,13 +45,13 @@
     "-device",
     "virtio-net-device,netdev=net1,mac=52:54:00:00:00:01",
     "-object",
-    "filter-dump,id=capture1,netdev=net1,file={state_root}/linked-range/edge-router-with-long-name/p2p.pcap",
+    "filter-dump,id=capture1,netdev=net1,file={run_root}/linked-range/edge-router-with-long-name/cap1.pipe,maxlen=65536",
     "-netdev",
-    "tap,id=net2,ifname=t2527edgero-0e2,script=no,downscript=no",
+    "dgram,id=net2,local.type=unix,local.path={run_root}/linked-range/edge-router-with-long-name/net2.sock,remote.type=unix,remote.path={run_root}/linked-range/host-1/net0.sock",
     "-device",
     "virtio-net-device,netdev=net2,mac=52:54:00:00:00:02",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=edge-router-with-long-name net.ip=eth0:10.35.1.1/24,eth1:10.35.0.1/30,eth2:10.35.2.1/24 svc.pre=router net.route=10.35.9.0/24=10.35.0.2"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=edge-router-with-long-name net.ip=eth0:10.35.1.1/24,eth1:10.35.0.1/30,eth2:10.35.2.1/24 svc.pre=router net.route=10.35.9.0/24=10.35.0.2"
   ],
   "far-router": [
     "qemu-system-x86_64",
@@ -97,7 +97,7 @@
     "-device",
     "vhost-vsock-device,guest-cid=4",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=far-router net.ip=eth0:10.35.0.2/30 net.gw=10.35.0.1"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=far-router net.ip=eth0:10.35.0.2/30 net.gw=10.35.0.1"
   ],
   "host-1": [
     "qemu-system-x86_64",
@@ -137,10 +137,10 @@
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
     "-netdev",
-    "tap,id=net0,ifname=t2527host1-2e0,script=no,downscript=no",
+    "dgram,id=net0,local.type=unix,local.path={run_root}/linked-range/host-1/net0.sock,remote.type=unix,remote.path={run_root}/linked-range/edge-router-with-long-name/net2.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:02:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init net.hostname=host-1 net.ip=eth0:10.35.2.10/24 net.gw=10.35.2.1"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=host-1 net.ip=eth0:10.35.2.10/24 net.gw=10.35.2.1"
   ]
 }

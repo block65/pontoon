@@ -181,10 +181,61 @@ fn load(dir: &Path, env: &Environ) -> anyhow::Result<(Compose, Vec<String>)> {
     Ok((compose, warnings))
 }
 
+/// A service as `pontoon config` shows it, less the `PONTOON_PROJECT_DIR`
+/// every service gets, which is checked and dropped.
 fn service_json(dir: &Path, env: &Environ, vm: &str) -> Value {
     let (compose, _) = load(dir, env).unwrap();
     let project = Project::new(compose, Some("test"), env).unwrap();
-    config_json(&project)["services"][vm].clone()
+    let mut svc = config_json(&project).unwrap()["services"][vm].clone();
+    let environment = svc["environment"].as_object_mut().unwrap();
+    assert_eq!(
+        environment.remove("PONTOON_PROJECT_DIR"),
+        Some(json!("/test"))
+    );
+    if environment.is_empty() {
+        svc.as_object_mut().unwrap().remove("environment");
+    }
+    svc
+}
+
+#[test]
+fn every_service_is_told_its_project_directory_and_cannot_set_it() {
+    let dir = project_dir(
+        "services:\n  a:\n    layers: [base]\n    environment: {A: '1'}\n  b: {layers: [base]}\n",
+        &[],
+    );
+    let (compose, _) = load(dir.path(), &Environ::default()).unwrap();
+    let project = Project::new(compose, Some("proj"), &Environ::default()).unwrap();
+    let services = &config_json(&project).unwrap()["services"];
+    assert_eq!(
+        services["a"]["environment"],
+        json!({"PONTOON_PROJECT_DIR": "/proj", "A": "1"})
+    );
+    assert_eq!(
+        services["b"]["environment"],
+        json!({"PONTOON_PROJECT_DIR": "/proj"})
+    );
+    for (service, files) in [
+        ("environment: {PONTOON_PROJECT_DIR: /x}", &[][..]),
+        (
+            "env_file: a.env",
+            &[("a.env", "PONTOON_PROJECT_DIR=/x\n")][..],
+        ),
+    ] {
+        let dir = project_dir(
+            &format!("services:\n  vm:\n    layers: [base]\n    {service}\n"),
+            files,
+        );
+        let (compose, _) = load(dir.path(), &Environ::default()).unwrap();
+        let error = format!(
+            "{:#}",
+            Project::new(compose, Some("proj"), &Environ::default()).unwrap_err()
+        );
+        assert!(
+            error.contains("vm.environment: PONTOON_PROJECT_DIR is pontoon's own, set to /proj"),
+            "{service}: {error}"
+        );
+    }
 }
 
 #[test]

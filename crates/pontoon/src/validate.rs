@@ -1,21 +1,36 @@
 //! Checks on a pontoon.yml's networks and services, each normalising what it accepts.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Component, Path, PathBuf};
+
 use anyhow::{Result, bail};
 
 use crate::compose::{Link, attachments};
+use crate::hostnet::Cidr;
 use crate::layers::started_services;
-use crate::paths::{RESERVED_NAMES, valid_hostname, valid_name};
+use crate::paths::{
+    RESERVED_NAMES, VOLUMES_DIR, resolve, resolve_visiting, valid_hostname, valid_name,
+};
 use crate::yaml::{Kind, Map, Node, Scalar, repr_str};
 
 const BOOT_FROM_LAYERS: &str = "each VM boots the initrd `pontoon build` makes from its layers";
 
 /// The keys pontoon reads at each level of a pontoon.yml; any other is refused.
-const TOP_KEYS: [&str; 6] = ["name", "defaults", "networks", "services", "build", "vsock"];
+const TOP_KEYS: [&str; 8] = [
+    "name",
+    "defaults",
+    "networks",
+    "services",
+    "volumes",
+    "build",
+    "vsock",
+    "attachments",
+];
 const DEFAULTS_KEYS: [&str; 2] = ["kernel", "alpine"];
-const BUILD_KEYS: [&str; 1] = ["env"];
+const BUILD_KEYS: [&str; 2] = ["env", "directory"];
 const VSOCK_KEYS: [&str; 1] = ["cid_base"];
-const NETWORK_KEYS: [&str; 4] = ["subnet", "internal", "link", "egress"];
-const SERVICE_KEYS: [&str; 10] = [
+const NETWORK_KEYS: [&str; 5] = ["subnet", "internal", "link", "egress", "host"];
+const SERVICE_KEYS: [&str; 13] = [
     "layers",
     "memory",
     "cpus",
@@ -26,6 +41,27 @@ const SERVICE_KEYS: [&str; 10] = [
     "env_file",
     "healthcheck",
     "depends_on",
+    "mounts",
+    "secrets",
+    "attachments",
+];
+const MOUNT_KEYS: [&str; 3] = ["source", "target", "read_only"];
+/// Guest directories pontoon itself mounts, which a mount may not cover or replace.
+const GUEST_RESERVED: [&str; 3] = ["/mnt/share", "/run/secrets", "/svc"];
+/// virtio-mmio transports QEMU gives a microvm machine with ACPI off.
+const VIRTIO_TRANSPORTS: usize = 8;
+/// Transports every VM takes: the virtio-serial device and the 9p share.
+const FIXED_TRANSPORTS: usize = 2;
+/// Kernel command-line keys pontoon writes; the rest are the user's.
+const RESERVED_KERNEL_ARGS: [&str; 8] = [
+    "console",
+    "net.ifnames",
+    "rdinit",
+    "net.hostname",
+    "net.ip",
+    "net.gw",
+    "mount.9p",
+    "mount.seed",
 ];
 const ATTACHMENT_KEYS: [&str; 3] = ["ipv4_address", "gateway", "capture"];
 const HEALTHCHECK_KEYS: [&str; 5] = ["test", "interval", "timeout", "retries", "start_period"];
@@ -39,6 +75,25 @@ const DEPENDENCY_KEYS: [&str; 1] = ["condition"];
 pub fn top_level_keys(root: &Map) -> Result<()> {
     if root.contains("version") {
         bail!("version is not supported: a pontoon.yml has no format version, so remove it");
+    }
+    if root.contains("secrets") {
+        bail!(
+            "secrets is not read from pontoon.yml: a project cannot say where a secret comes from. \
+             Define it under secrets in $XDG_CONFIG_HOME/pontoon/config.yml, grant it in a profile \
+             there, and list its name under the service's secrets"
+        );
+    }
+    if root.contains("exports") {
+        bail!(
+            "exports is read only in a central project, under projects in \
+             $XDG_CONFIG_HOME/pontoon/config.yml, which runs as one shared instance"
+        );
+    }
+    if root.contains("inputs") {
+        bail!(
+            "inputs is read only in a central project, under projects in \
+             $XDG_CONFIG_HOME/pontoon/config.yml, where a directory mapping gives each its value"
+        );
     }
     if let Some(unknown) = root.keys().find(|key| {
         key.as_str()
@@ -84,6 +139,11 @@ pub fn section_keys(
     known_keys(defaults, &DEFAULTS_KEYS, "defaults", "defaults")?;
     if let Some(build) = build.as_map() {
         known_keys(build, &BUILD_KEYS, "build", "build")?;
+        if let Some(directory) = build.get("directory")
+            && directory.as_str().is_none_or(str::is_empty)
+        {
+            bail!("build.directory must be a nonempty path string");
+        }
     }
     if let Some(vsock) = vsock.as_map() {
         known_keys(vsock, &VSOCK_KEYS, "vsock", "vsock")?;
@@ -122,10 +182,577 @@ pub fn section_keys(
     Ok(())
 }
 
+/// The 9p mount tag of a service's `index`th mount.
+#[must_use]
+pub fn mount_tag(index: usize) -> String {
+    format!("m{index}")
+}
+
+/// One mount source, as written and as resolved.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Source {
+    place: String,
+    written: PathBuf,
+    resolved: PathBuf,
+    read_only: bool,
+}
+
+/// What a mount's `source` names.
+enum Named {
+    /// A host directory, absolute but not resolved.
+    Path(PathBuf),
+    /// One of the project's volumes, whose directory is known once the project is placed.
+    Volume(String),
+}
+
+/// The top-level `volumes`: names, each `{}` or null, as Docker's named
+/// volumes without driver options.
+///
+/// # Errors
+/// A section that is not a mapping, an invalid name, or a volume with keys.
+pub fn volumes(section: Option<Node>) -> Result<BTreeSet<String>> {
+    let entries = match section {
+        None => return Ok(BTreeSet::new()),
+        Some(node) if node.is_null() => return Ok(BTreeSet::new()),
+        Some(Node::Map(entries)) => entries,
+        Some(other) => bail!(
+            "volumes must be a mapping of names, each {{}}, got {}",
+            other.repr()
+        ),
+    };
+    let mut names = BTreeSet::new();
+    for (name, volume) in entries.iter() {
+        let Some(text) = name.as_str().filter(|name| valid_name(name)) else {
+            bail!(
+                "invalid volume name {}: must be lowercase letters, digits, '-' or '_', \
+                 starting with a letter or digit",
+                name.repr()
+            );
+        };
+        let empty = volume.is_null() || volume.as_map().is_some_and(Map::is_empty);
+        if !empty {
+            bail!(
+                "volumes.{text} must be {{}}: a volume takes no settings, got {}",
+                volume.repr()
+            );
+        }
+        names.insert(text.to_owned());
+    }
+    Ok(names)
+}
+
+/// Each service's `mounts`: host directories the stdlib init mounts at
+/// `target` before any service starts. A source is a path, relative to
+/// `base` or absolute, `{input: NAME}`, one of `inputs`, or `{volume: NAME}`,
+/// one of `volumes`. A path or input is normalised to `{source: RESOLVED,
+/// target, read_only}`, a volume to `{volume, target, read_only}` until
+/// [`place_volumes`] gives it its directory. Whether a source exists is
+/// checked at launch, so a project whose directories have gone can still be
+/// stopped. Returns the path and input sources, for [`place_volumes`] to
+/// check the volumes against.
+///
+/// A mount without a target is left one relative to the project directory,
+/// the input's or volume's name or the source's last component, until
+/// [`place_mounts`] knows the project's name.
+///
+/// No source may be reached through a writable source of the project: a
+/// guest could plant a link there that redirects it at the next launch.
+///
+/// # Errors
+/// A malformed entry, an undeclared input or volume, a target that is not a
+/// plain absolute guest path, a source with no name to default a target
+/// from, or a source inside or reached through another, writable, one.
+pub fn mounts(
+    services: &mut Map,
+    base: &Path,
+    inputs: &BTreeMap<String, PathBuf>,
+    volumes: &BTreeSet<String>,
+) -> Result<Vec<Source>> {
+    let mut sources: Vec<Source> = Vec::new();
+    for (vm, svc) in services.iter_mut() {
+        let vm = vm.to_text();
+        let Some(svc) = svc.as_map_mut() else {
+            continue;
+        };
+        let items = match svc.get("mounts") {
+            None => continue,
+            Some(node) if node.is_null() => {
+                svc.remove("mounts");
+                continue;
+            }
+            Some(Node::Seq(items)) => items.clone(),
+            Some(other) => bail!(
+                "{vm}: mounts must be a list of {{source, target, read_only}}, got {}",
+                other.repr()
+            ),
+        };
+        let mut normalized: Vec<Node> = Vec::new();
+        for (index, item) in items.iter().enumerate() {
+            let place = format!("{vm}: mounts[{index}]");
+            let Some(mount) = item.as_map() else {
+                bail!(
+                    "{place} must be a mapping of source, target and read_only, got {}",
+                    item.repr()
+                );
+            };
+            known_keys(mount, &MOUNT_KEYS, &place, "a mount")?;
+            let named = mount_source(mount.get("source"), base, inputs, volumes, &place)?;
+            let target = match mount.get("target").filter(|target| !target.is_null()) {
+                Some(target) => {
+                    let Some(text) = target.as_str() else {
+                        bail!(
+                            "{place}.target must be an absolute guest directory, got {}",
+                            target.repr()
+                        );
+                    };
+                    guest_dir(text, &format!("{place}.target"))?;
+                    text.to_owned()
+                }
+                None => default_target(mount.get("source"), &named, &place)?,
+            };
+            let Some(read_only) = mount.get("read_only").and_then(Node::as_bool) else {
+                bail!("{place}.read_only is required: true or false");
+            };
+            let mut entry = Map::new();
+            match named {
+                Named::Path(written) => {
+                    let resolved = qemu_path(resolve(&written), &place)?;
+                    entry.set("source", Node::string(resolved.to_string_lossy()));
+                    sources.push(Source {
+                        place,
+                        written,
+                        resolved,
+                        read_only,
+                    });
+                }
+                Named::Volume(name) => entry.set("volume", Node::string(name)),
+            }
+            entry.set("target", Node::string(target));
+            entry.set("read_only", Node::bool(read_only));
+            normalized.push(Node::Map(entry));
+        }
+        svc.set("mounts", Node::Seq(normalized));
+    }
+    unreachable_through_writable(&sources)?;
+    Ok(sources)
+}
+
+/// A resolved source QEMU's `-fsdev path=` can take: one without a comma.
+fn qemu_path(resolved: PathBuf, place: &str) -> Result<PathBuf> {
+    if resolved.to_string_lossy().contains(',') {
+        bail!(
+            "{place}.source {} has a comma, which QEMU cannot take",
+            resolved.display()
+        );
+    }
+    Ok(resolved)
+}
+
+/// Give each volume mount its directory, `<state_dir>/volumes/<name>`, made
+/// at launch, and check that no source of the project, `sources` or a
+/// volume, lies inside or is reached through another, writable, one.
+///
+/// # Errors
+/// A volume mount with no state directory to keep it in, a directory QEMU
+/// cannot take, or a source reached through a writable one.
+pub fn place_volumes(
+    services: &mut Map,
+    state_dir: Result<&Path, &str>,
+    sources: &[Source],
+) -> Result<()> {
+    let mut sources = sources.to_vec();
+    for (vm, svc) in services.iter_mut() {
+        let vm = vm.to_text();
+        let Some(Node::Seq(mounts)) = svc.as_map_mut().and_then(|svc| svc.get_mut("mounts")) else {
+            continue;
+        };
+        for (index, mount) in mounts.iter_mut().enumerate() {
+            let place = format!("{vm}: mounts[{index}]");
+            let Some(entry) = mount.as_map() else {
+                continue;
+            };
+            let Some(name) = entry.get("volume").and_then(Node::as_str) else {
+                continue;
+            };
+            let state_dir = state_dir.map_err(|error| {
+                anyhow::anyhow!("{place}: no directory to keep volume {name} in: {error}")
+            })?;
+            let written = state_dir.join(VOLUMES_DIR).join(name);
+            let resolved = qemu_path(resolve(&written), &place)?;
+            let read_only = entry.get("read_only").and_then(Node::as_bool) == Some(true);
+            let mut placed = Map::new();
+            placed.set("volume", Node::string(name));
+            placed.set("source", Node::string(resolved.to_string_lossy()));
+            for key in ["target", "read_only"] {
+                if let Some(value) = entry.get(key) {
+                    placed.set(key, value.clone());
+                }
+            }
+            *mount = Node::Map(placed);
+            sources.push(Source {
+                place,
+                written,
+                resolved,
+                read_only,
+            });
+        }
+    }
+    unreachable_through_writable(&sources)
+}
+
+/// No source lies inside a writable source, or is reached through one on the
+/// way to resolving it. A writable source may repeat another source exactly.
+fn unreachable_through_writable(sources: &[Source]) -> Result<()> {
+    for source in sources {
+        let (_, visited) = resolve_visiting(&source.written);
+        for writable in sources.iter().filter(|other| !other.read_only) {
+            if let Some(through) = visited
+                .iter()
+                .find(|path| path.starts_with(&writable.resolved) && **path != writable.resolved)
+            {
+                bail!(
+                    "{}.source {} is reached through {}, inside the writable source of {}; a \
+                     guest could redirect it, so mount a directory outside every writable one",
+                    source.place,
+                    source.written.display(),
+                    through.display(),
+                    writable.place
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What a mount's source names: a host directory, absolute but not resolved, or a volume.
+fn mount_source(
+    source: Option<&Node>,
+    base: &Path,
+    inputs: &BTreeMap<String, PathBuf>,
+    volumes: &BTreeSet<String>,
+    place: &str,
+) -> Result<Named> {
+    match source {
+        None => {
+            bail!("{place}.source is required: a directory, {{input: NAME}} or {{volume: NAME}}")
+        }
+        Some(Node::Map(reference)) => {
+            if reference.len() != 1 {
+                bail!(
+                    "{place}.source must be a directory, {{input: NAME}} or {{volume: NAME}}, \
+                     got {}",
+                    Node::Map(reference.clone()).repr()
+                );
+            }
+            known_keys(
+                reference,
+                &["input", "volume"],
+                &format!("{place}.source"),
+                "a source",
+            )?;
+            if let Some(volume) = reference.get("volume") {
+                let Some(name) = volume.as_str() else {
+                    bail!("{place}.source.volume must name a volume");
+                };
+                if volumes.contains(name) {
+                    return Ok(Named::Volume(name.to_owned()));
+                }
+                let declared: Vec<&str> = volumes.iter().map(String::as_str).collect();
+                bail!(
+                    "{place}.source: volume {} is not declared; {}",
+                    repr_str(name),
+                    if declared.is_empty() {
+                        "declare it under the top-level volumes".to_owned()
+                    } else {
+                        format!("the project declares {}", declared.join(", "))
+                    }
+                );
+            }
+            let Some(name) = reference.get("input").and_then(Node::as_str) else {
+                bail!("{place}.source.input must name an input");
+            };
+            match inputs.get(name) {
+                Some(path) => Ok(Named::Path(path.clone())),
+                None if inputs.is_empty() => bail!(
+                    "{place}.source: input {} is not declared; only a central project in \
+                     $XDG_CONFIG_HOME/pontoon/config.yml declares inputs",
+                    repr_str(name)
+                ),
+                None => {
+                    let declared: Vec<&str> = inputs.keys().map(String::as_str).collect();
+                    bail!(
+                        "{place}.source: input {} is not declared; the project declares {}",
+                        repr_str(name),
+                        declared.join(", ")
+                    );
+                }
+            }
+        }
+        Some(node) => match node.as_str().filter(|path| !path.is_empty()) {
+            Some(path) => Ok(Named::Path(base.join(path))),
+            None => bail!(
+                "{place}.source must be a directory, {{input: NAME}} or {{volume: NAME}}, got {}",
+                node.repr()
+            ),
+        },
+    }
+}
+
+/// The directory, under the project directory, a mount without a target
+/// takes: its input's or volume's name, else its source's last component.
+fn default_target(source: Option<&Node>, named: &Named, place: &str) -> Result<String> {
+    let written = match named {
+        Named::Volume(name) => return Ok(name.clone()),
+        Named::Path(written) => written,
+    };
+    if let Some(name) = source
+        .and_then(Node::as_map)
+        .and_then(|reference| reference.get("input"))
+        .and_then(Node::as_str)
+    {
+        return Ok(name.to_owned());
+    }
+    let mut parts: Vec<&std::ffi::OsStr> = Vec::new();
+    for part in written.components() {
+        match part {
+            Component::Normal(name) => parts.push(name),
+            Component::ParentDir => {
+                parts.pop();
+            }
+            _ => {}
+        }
+    }
+    match parts.last() {
+        Some(name) => Ok(name.to_string_lossy().into_owned()),
+        None => bail!(
+            "{place}.target is required: the source {} has no name to take a default from",
+            written.display()
+        ),
+    }
+}
+
+/// Give each mount without a target its default, `/<project>/<name>`, and
+/// check that no two of a service's targets overlap.
+///
+/// # Errors
+/// A default that is not a usable guest directory, or overlapping targets.
+pub fn place_mounts(services: &mut Map, project: &str) -> Result<()> {
+    for (vm, svc) in services.iter_mut() {
+        let vm = vm.to_text();
+        let Some(Node::Seq(mounts)) = svc.as_map_mut().and_then(|svc| svc.get_mut("mounts")) else {
+            continue;
+        };
+        let mut targets: Vec<String> = Vec::new();
+        for (index, mount) in mounts.iter_mut().enumerate() {
+            let place = format!("{vm}: mounts[{index}]");
+            let Some(mount) = mount.as_map_mut() else {
+                continue;
+            };
+            let Some(written) = mount.get("target").and_then(Node::as_str) else {
+                continue;
+            };
+            let target = if written.starts_with('/') {
+                written.to_owned()
+            } else {
+                let target = format!("/{project}/{written}");
+                guest_dir(&target, &format!("{place} has no target, and its default"))
+                    .map_err(|error| anyhow::anyhow!("{error}; give it a target"))?;
+                mount.set("target", Node::string(target.clone()));
+                target
+            };
+            if let Some(taken) = targets.iter().find(|taken| {
+                Path::new(&target).starts_with(taken.as_str())
+                    || Path::new(taken.as_str()).starts_with(&target)
+            }) {
+                bail!("{place}: target {target} overlaps the target {taken} of another mount");
+            }
+            targets.push(target);
+        }
+    }
+    Ok(())
+}
+
+/// A mount's guest directory: absolute, without `.` or `..`, of characters
+/// the guest's init splits and quotes safely, and clear of pontoon's own.
+/// `what` names it in an error.
+fn guest_dir(text: &str, what: &str) -> Result<()> {
+    let plain = text.len() > 1
+        && text.starts_with('/')
+        && !text.ends_with('/')
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/._-+@".contains(&b))
+        && Path::new(text)
+            .components()
+            .all(|part| matches!(part, Component::RootDir | Component::Normal(_)))
+        && !text.contains("//");
+    if !plain {
+        bail!(
+            "{what} {} must be an absolute guest directory other than / of letters, \
+             digits and ._-+@, without . or .. parts",
+            repr_str(text)
+        );
+    }
+    if let Some(reserved) = GUEST_RESERVED.iter().find(|reserved| {
+        Path::new(text).starts_with(reserved) || Path::new(reserved).starts_with(text)
+    }) {
+        bail!("{what} {text} overlaps {reserved}, which pontoon's init uses");
+    }
+    Ok(())
+}
+
+/// Refuse a host file pontoon reads for a guest (a `file` secret, the kernel)
+/// whose path is reached through a writable mount source of the project,
+/// where a guest could plant a link that retargets it.
+///
+/// # Errors
+/// `path` is, naming the mount.
+pub fn host_file_unreachable(what: &str, path: &Path, services: &Map) -> Result<()> {
+    let (_, visited) = resolve_visiting(path);
+    for (vm, svc) in services_of(services) {
+        let Some(Node::Seq(mounts)) = svc.get("mounts") else {
+            continue;
+        };
+        for (index, mount) in mounts.iter().filter_map(Node::as_map).enumerate() {
+            if mount.get("read_only").and_then(Node::as_bool) != Some(false) {
+                continue;
+            }
+            let Some(source) = mount.get("source").and_then(Node::as_str) else {
+                continue;
+            };
+            if let Some(through) = visited
+                .iter()
+                .find(|seen| seen.starts_with(source) && seen.as_path() != Path::new(source))
+            {
+                bail!(
+                    "{what} {} is reached through {}, inside {vm}'s writable mounts[{index}] \
+                     source {source}; a guest could redirect it, so keep it outside every \
+                     writable mount",
+                    path.display(),
+                    through.display()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// No mount of a central project exposes what the host keeps from guests:
+/// none may hold pontoon's configuration directory `config_dir` (its grants,
+/// layers and secret files) or be writable inside it, and none may hold a
+/// `protected` path (a `file` secret's source, the kernel).
+///
+/// # Errors
+/// The first mount that would.
+pub fn unexposed(services: &Map, config_dir: &Path, protected: &[PathBuf]) -> Result<()> {
+    for (vm, svc) in services_of(services) {
+        let Some(Node::Seq(mounts)) = svc.get("mounts") else {
+            continue;
+        };
+        for (index, mount) in mounts.iter().filter_map(Node::as_map).enumerate() {
+            let Some(source) = mount.get("source").and_then(Node::as_str) else {
+                continue;
+            };
+            let source = Path::new(source);
+            let read_only = mount.get("read_only").and_then(Node::as_bool) == Some(true);
+            let exposed = if config_dir.starts_with(source)
+                || (!read_only && source.starts_with(config_dir))
+            {
+                Some(config_dir)
+            } else {
+                protected
+                    .iter()
+                    .map(PathBuf::as_path)
+                    .find(|path| path.starts_with(source))
+            };
+            if let Some(exposed) = exposed {
+                bail!(
+                    "{vm}: mounts[{index}].source {} would expose {} to the guest; mount a \
+                     directory that does not hold it, or one inside {} read-only",
+                    source.display(),
+                    exposed.display(),
+                    config_dir.display()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Every network attachment, mount, the console and exec agent's port, the
+/// 9p share and a vsock device each take one of the microvm machine's
+/// virtio-mmio transports, of which QEMU gives it 8.
+///
+/// # Errors
+/// A service that needs more.
+pub fn transports(services: &Map) -> Result<()> {
+    for (vm, svc) in services_of(services) {
+        let networks = attachments(svc).count();
+        let mounts = match svc.get("mounts") {
+            Some(Node::Seq(mounts)) => mounts.len(),
+            _ => 0,
+        };
+        let networks = networks
+            + match svc.get("attachments") {
+                Some(Node::Seq(attached)) => attached.len(),
+                _ => 0,
+            };
+        let vsock = usize::from(svc.get("vsock").and_then(Node::as_bool) == Some(true));
+        let needed = FIXED_TRANSPORTS + networks + mounts + vsock;
+        if needed > VIRTIO_TRANSPORTS {
+            bail!(
+                "{vm}: needs {needed} virtio devices ({networks} networks and attachments, {mounts} mounts, \
+                 {vsock} vsock and {FIXED_TRANSPORTS} of pontoon's own), but QEMU's microvm \
+                 machine has {VIRTIO_TRANSPORTS}; drop some networks or mounts"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Refuse `kernel_args` keys pontoon writes itself, and keys or values that
+/// would write more than one argument: whitespace or a `"` anywhere, `=` in a key.
+///
+/// # Errors
+/// The first such key or value.
+pub fn kernel_args(services: &Map) -> Result<()> {
+    let splits = |text: &str| text.chars().any(|c| c.is_whitespace() || c == '"');
+    for (vm, svc) in services_of(services) {
+        let Some(args) = svc.get("kernel_args").and_then(Node::as_map) else {
+            continue;
+        };
+        for (key, value) in args.iter() {
+            let key = key.to_text();
+            if key.is_empty() || splits(&key) || key.contains('=') {
+                bail!(
+                    "{vm}: kernel_args key {} must be one word without '=' or '\"'",
+                    repr_str(&key)
+                );
+            }
+            if value.scalar_text().is_some_and(splits) {
+                bail!(
+                    "{vm}: kernel_args.{key} must be one word, without whitespace or '\"'; got {}",
+                    value.repr()
+                );
+            }
+        }
+        if let Some(key) = args
+            .str_keys()
+            .find(|key| RESERVED_KERNEL_ARGS.contains(key))
+        {
+            bail!(
+                "{vm}: kernel_args.{key} is pontoon's own; it sets {}",
+                RESERVED_KERNEL_ARGS.join(", ")
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Refuse keys pontoon no longer reads, rather than ignore them.
 ///
 /// # Errors
-/// `defaults.initrd`, `defaults.mcp`, or a service's `kernel` or `initrd`.
+/// `defaults.initrd`, `defaults.mcp`, or a service's `kernel`, `initrd` or `shares`.
 pub fn reject_removed(defaults: &Map, services: &Map) -> Result<()> {
     if defaults.contains("initrd") {
         bail!("defaults.initrd is no longer supported: {BOOT_FROM_LAYERS}");
@@ -140,6 +767,13 @@ pub fn reject_removed(defaults: &Map, services: &Map) -> Result<()> {
         if svc.contains("kernel") {
             bail!(
                 "{}: kernel is no longer supported: every VM boots defaults.kernel",
+                vm.to_text()
+            );
+        }
+        if svc.contains("shares") {
+            bail!(
+                "{}: shares is no longer supported: list the directories under mounts, \
+                 {{source, target, read_only}}, which pontoon mounts in the guest itself",
                 vm.to_text()
             );
         }
@@ -254,7 +888,7 @@ pub fn names(networks: &Map, services: &Map) -> Result<()> {
     for (vm, _) in services.iter() {
         if vm.as_str().is_some_and(|vm| RESERVED_NAMES.contains(&vm)) {
             problems.push(format!(
-                "service name {} is reserved for pontoon's runtime files — rename the service",
+                "service name {} is reserved for pontoon's own files — rename the service",
                 vm.repr()
             ));
         }
@@ -458,16 +1092,18 @@ pub fn vsock(services: &Map) -> Result<()> {
     Ok(())
 }
 
-/// A network's `internal`, `link` and `egress`, when given, are booleans.
+/// A network's `internal`, `link`, `egress` and `host`, when given, are
+/// booleans, and a link network is not a host network.
 ///
 /// # Errors
-/// A network whose `internal`, `link` or `egress` is anything else.
+/// A network whose `internal`, `link`, `egress` or `host` is anything else,
+/// or one that is both a link and a host network.
 pub fn network_flags(networks: &Map) -> Result<()> {
     for (net, net_cfg) in networks.iter() {
         let Some(net_cfg) = net_cfg.as_map() else {
             continue;
         };
-        for flag in ["internal", "link", "egress"] {
+        for flag in ["internal", "link", "egress", "host"] {
             if let Some(value) = net_cfg.get(flag).filter(|value| value.as_bool().is_none()) {
                 bail!(
                     "networks.{}.{flag} must be true or false, got {}",
@@ -476,14 +1112,23 @@ pub fn network_flags(networks: &Map) -> Result<()> {
                 );
             }
         }
+        let flag = |key: &str| net_cfg.get(key).and_then(Node::as_bool) == Some(true);
+        if flag("link") && flag("host") {
+            bail!(
+                "networks.{}: a link network cannot be a host network; it is a socket between two VMs, \
+                 with no host bridge",
+                net.to_text()
+            );
+        }
     }
     Ok(())
 }
 
-/// An egress network is a host-addressed bridge: it has a subnet and is neither internal nor a link.
+/// An egress network has a subnet whose `.254` its VMs route through, and is
+/// neither internal nor a link.
 ///
 /// # Errors
-/// An egress network that is internal, a link, or has no subnet.
+/// An egress network that is internal, a link, or has no subnet with a `.254` host address.
 pub fn egress(networks: &Map) -> Result<()> {
     for (net, net_cfg) in networks.iter() {
         let Some(net_cfg) = net_cfg.as_map() else {
@@ -506,10 +1151,19 @@ pub fn egress(networks: &Map) -> Result<()> {
                  with no host bridge to route through"
             );
         }
-        if !net_cfg.get("subnet").is_some_and(Node::truthy) {
+        let Some(subnet) = net_cfg.get("subnet").filter(|subnet| subnet.truthy()) else {
             bail!(
-                "networks.{net}: egress needs a subnet; its VMs reach the internet through the host's \
-                 .254 address on it, as their gateway"
+                "networks.{net}: egress needs a subnet; its VMs reach the internet through the \
+                 subnet's .254 address, as their gateway"
+            );
+        };
+        let subnet = subnet.to_text();
+        let Some(cidr) = Cidr::parse(&subnet) else {
+            bail!("networks.{net}: subnet {subnet} is not an IPv4 ADDRESS/PREFIX");
+        };
+        if cidr.host_address().is_none() {
+            bail!(
+                "networks.{net}: subnet {subnet} has no .254 address for the egress gateway — change the subnet"
             );
         }
     }
@@ -604,4 +1258,197 @@ pub fn started_layers_listed(services: &Map) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Each service's `secrets:`: the names of secrets it asks for, each once.
+/// Which host secret fills a name is for the host's profile to grant.
+///
+/// # Errors
+/// A list that is not of distinct valid names.
+pub fn secrets(services: &Map) -> Result<()> {
+    for (vm, svc) in services_of(services) {
+        let Some(listed) = svc.get("secrets") else {
+            continue;
+        };
+        let Node::Seq(listed) = listed else {
+            bail!(
+                "{vm}: secrets must be a list of secret names, got {}",
+                listed.repr()
+            );
+        };
+        for (index, name) in listed.iter().enumerate() {
+            let Some(name) = name.as_str().filter(|name| valid_name(name)) else {
+                bail!(
+                    "{vm}: secrets entries must be secret names (lowercase letters, digits, '-' or '_'), got {}",
+                    name.repr()
+                );
+            };
+            if listed[..index]
+                .iter()
+                .any(|earlier| earlier.as_str() == Some(name))
+            {
+                bail!("{vm}: secret {} is listed twice", repr_str(name));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_default_target_is_named_for_the_source_as_written() {
+        let name =
+            |written: &str| default_target(None, &Named::Path(PathBuf::from(written)), "m").ok();
+        assert_eq!(name("/p/data").as_deref(), Some("data"));
+        assert_eq!(name("/p/data/").as_deref(), Some("data"));
+        assert_eq!(name("/p/./data/.").as_deref(), Some("data"));
+        assert_eq!(name("/p/data/..").as_deref(), Some("p"));
+        assert_eq!(name("/p/.."), None);
+        assert_eq!(name("/"), None);
+        let mut input = Map::new();
+        input.set("input", Node::string("reports"));
+        assert_eq!(
+            default_target(
+                Some(&Node::Map(input)),
+                &Named::Path(PathBuf::from("/elsewhere")),
+                "m"
+            )
+            .unwrap(),
+            "reports"
+        );
+        assert_eq!(
+            default_target(None, &Named::Volume("home".to_owned()), "m").unwrap(),
+            "home"
+        );
+    }
+
+    fn parsed(text: &str) -> Map {
+        match crate::yaml::parse(text).unwrap() {
+            Some(Node::Map(map)) => map,
+            other => panic!("not a mapping: {other:?}"),
+        }
+    }
+
+    fn declared(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn volumes_are_names_without_settings() {
+        let root = parsed("volumes: {home: {}, cache: null}");
+        assert_eq!(
+            volumes(root.get("volumes").cloned()).unwrap(),
+            declared(&["cache", "home"])
+        );
+        assert!(volumes(None).unwrap().is_empty());
+        for bad in [
+            "volumes: {Home: {}}",
+            "volumes: {home: {driver: local}}",
+            "volumes: [home]",
+        ] {
+            let root = parsed(bad);
+            assert!(volumes(root.get("volumes").cloned()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_volume_mount_takes_its_directory_once_placed() {
+        let mut services = parsed(
+            "app:\n  mounts:\n    - {source: {volume: home}, target: /home/pontoon, read_only: false}\n    - {source: {volume: home}, read_only: true}\n",
+        );
+        let sources = mounts(
+            &mut services,
+            Path::new("/p"),
+            &BTreeMap::new(),
+            &declared(&["home"]),
+        )
+        .unwrap();
+        assert!(sources.is_empty());
+        place_volumes(&mut services, Ok(Path::new("/state/shop")), &sources).unwrap();
+        let mounts = services.get("app").and_then(Node::as_map).unwrap();
+        let Some(Node::Seq(mounts)) = mounts.get("mounts") else {
+            panic!("no mounts");
+        };
+        let first = mounts[0].as_map().unwrap();
+        assert_eq!(
+            first.get("source").and_then(Node::as_str),
+            Some("/state/shop/volumes/home")
+        );
+        assert_eq!(first.get("volume").and_then(Node::as_str), Some("home"));
+        assert_eq!(
+            mounts[1]
+                .as_map()
+                .unwrap()
+                .get("target")
+                .and_then(Node::as_str),
+            Some("home")
+        );
+    }
+
+    #[test]
+    fn a_volume_mount_needs_a_declared_volume_and_a_state_directory() {
+        let text = "app:\n  mounts:\n    - {source: {volume: home}, read_only: false}\n";
+        let error = mounts(
+            &mut parsed(text),
+            Path::new("/p"),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap_err();
+        assert!(
+            format!("{error}").contains("volume 'home' is not declared"),
+            "{error}"
+        );
+        let both = "app:\n  mounts:\n    - {source: {volume: home, input: x}, read_only: false}\n";
+        assert!(
+            mounts(
+                &mut parsed(both),
+                Path::new("/p"),
+                &BTreeMap::new(),
+                &declared(&["home"])
+            )
+            .is_err()
+        );
+        let mut services = parsed(text);
+        let sources = mounts(
+            &mut services,
+            Path::new("/p"),
+            &BTreeMap::new(),
+            &declared(&["home"]),
+        )
+        .unwrap();
+        assert!(place_volumes(&mut services, Err("no home"), &sources).is_err());
+    }
+
+    #[test]
+    fn no_volume_is_reached_through_a_writable_mount() {
+        let text = "app:\n  mounts:\n    - {source: /state, target: /s, read_only: false}\n    - {source: {volume: home}, target: /h, read_only: true}\n";
+        let mut services = parsed(text);
+        let sources = mounts(
+            &mut services,
+            Path::new("/p"),
+            &BTreeMap::new(),
+            &declared(&["home"]),
+        )
+        .unwrap();
+        let error =
+            place_volumes(&mut services, Ok(Path::new("/state/shop")), &sources).unwrap_err();
+        assert!(
+            format!("{error}").contains("inside the writable source"),
+            "{error}"
+        );
+        let text = "app:\n  mounts:\n    - {source: /state/shop/volumes/home/sub, target: /s, read_only: true}\n    - {source: {volume: home}, target: /h, read_only: false}\n";
+        let mut services = parsed(text);
+        let sources = mounts(
+            &mut services,
+            Path::new("/p"),
+            &BTreeMap::new(),
+            &declared(&["home"]),
+        )
+        .unwrap();
+        assert!(place_volumes(&mut services, Ok(Path::new("/state/shop")), &sources).is_err());
+    }
 }

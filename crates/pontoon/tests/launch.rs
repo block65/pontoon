@@ -103,6 +103,8 @@ fn fake_qemu(argv: &[String]) -> ExitCode {
     });
     fs::write(record_dir.join(format!("{vm}.json")), record.to_string()).unwrap();
 
+    take_up_secrets(argv, &vm, &record_dir);
+
     // Greet the far end of each link and note what it says back.
     for (id, fd) in links {
         // SAFETY: pontoon handed this descriptor to this process alone.
@@ -151,6 +153,26 @@ fn fake_qemu(argv: &[String]) -> ExitCode {
     }
 }
 
+/// Take up staged secrets as the stdlib init does, before the boot token,
+/// copying them to `<vm>.secrets/` in the record directory.
+fn take_up_secrets(argv: &[String], vm: &str, record_dir: &Path) {
+    let share = arg_after_prefix(argv, "local,id=fs0,").and_then(|spec| option(spec, "path"));
+    let staged = share.map(|share| Path::new(share).join(".pontoon-secrets"));
+    if let Some(staged) = staged.filter(|dir| dir.is_dir())
+        && !named_in("FAKE_QEMU_KEEP_SECRETS", vm)
+    {
+        let taken = record_dir.join(format!("{vm}.secrets"));
+        fs::create_dir_all(&taken).unwrap();
+        // QEMU runs with umask 177, which leaves a new directory unsearchable.
+        fs::set_permissions(&taken, fs::Permissions::from_mode(0o700)).unwrap();
+        for entry in fs::read_dir(&staged).unwrap() {
+            let path = entry.unwrap().path();
+            fs::copy(&path, taken.join(path.file_name().unwrap())).unwrap();
+            fs::remove_file(&path).unwrap();
+        }
+    }
+}
+
 fn arg_after_prefix<'a>(argv: &'a [String], prefix: &str) -> Option<&'a str> {
     argv.iter()
         .map(String::as_str)
@@ -166,6 +188,20 @@ struct Range {
     dir: tempfile::TempDir,
     name: String,
     env: Vec<(String, String)>,
+    /// The runtime directory `run` links to when one can be made on tmpfs, as secrets need.
+    tmpfs_run: Option<tempfile::TempDir>,
+}
+
+/// Whether `path` is on tmpfs.
+fn on_tmpfs(path: &Path) -> bool {
+    let Ok(text) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else {
+        return false;
+    };
+    // SAFETY: statfs is plain data, filled in by the call.
+    let mut filesystem: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: a NUL-terminated path and a valid output pointer.
+    let found = unsafe { libc::statfs(text.as_ptr(), &raw mut filesystem) } == 0;
+    found && filesystem.f_type == libc::TMPFS_MAGIC
 }
 
 /// a ← b (`depends_on`), joined by link network `wire`; c stands alone with an environment.
@@ -224,13 +260,36 @@ impl Range {
                 dir.path().join("state").display().to_string(),
             ),
             (
+                "XDG_CONFIG_HOME".to_owned(),
+                dir.path().join("config").display().to_string(),
+            ),
+            (
                 "FAKE_QEMU_RECORD".to_owned(),
                 dir.path().join("record").display().to_string(),
             ),
         ];
-        fs::create_dir_all(dir.path().join("run")).unwrap();
-        fs::set_permissions(dir.path().join("run"), fs::Permissions::from_mode(0o700)).unwrap();
-        Self { dir, name, env }
+        // /tmp is not tmpfs everywhere (Debian, Ubuntu, CI runners); /dev/shm nearly always is.
+        let tmpfs_run = [Path::new("/tmp"), Path::new("/dev/shm")]
+            .into_iter()
+            .find(|base| on_tmpfs(base))
+            .map(|base| {
+                tempfile::Builder::new()
+                    .prefix("lt-run-")
+                    .tempdir_in(base)
+                    .unwrap()
+            });
+        let run = dir.path().join("run");
+        match &tmpfs_run {
+            Some(target) => std::os::unix::fs::symlink(target.path(), &run).unwrap(),
+            None => fs::create_dir_all(&run).unwrap(),
+        }
+        fs::set_permissions(&run, fs::Permissions::from_mode(0o700)).unwrap();
+        Self {
+            dir,
+            name,
+            env,
+            tmpfs_run,
+        }
     }
 
     fn pontoon(&self, args: &[&str], extra: &[(&str, &str)]) -> Output {
@@ -240,6 +299,7 @@ impl Range {
             .current_dir(self.dir.path())
             .env_remove("PONTOON_PROJECT_NAME")
             .env_remove("PONTOON_CID_BASE")
+            .env_remove("PONTOON_PROFILE")
             .envs(self.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .envs(extra.iter().copied())
             .output()
@@ -405,9 +465,14 @@ fn launch_leaves_private_records_and_the_environment_in_the_share() {
         fs::canonicalize(range.dir.path().join("pontoon.yml")).unwrap()
     );
     let env = run_dir.join("c/share/.pontoon-env");
-    assert_eq!(fs::read_to_string(&env).unwrap(), "export SECRET='one'\n");
+    assert_eq!(
+        fs::read_to_string(&env).unwrap(),
+        format!(
+            "export PONTOON_PROJECT_DIR='/{}'\nexport SECRET='one'\n",
+            range.name
+        )
+    );
     assert_eq!(fs::metadata(&env).unwrap().mode() & 0o777, 0o600);
-    assert!(!run_dir.join("a/share/.pontoon-env").exists());
     let booted = fs::read_to_string(run_dir.join("c/booted")).unwrap();
     let mtime_ns = |name: &str| {
         let meta = fs::metadata(range.dir.path().join("vm/build").join(name)).unwrap();
@@ -420,11 +485,6 @@ fn launch_leaves_private_records_and_the_environment_in_the_share() {
             mtime_ns("vmlinuz")
         )),
         "{booted}"
-    );
-    assert!(
-        fs::read_to_string(run_dir.join("a/booted"))
-            .unwrap()
-            .ends_with("env -\n")
     );
 }
 
@@ -686,7 +746,165 @@ fn missing_kernel_or_initrd_is_reported_before_anything_runs() {
     assert!(range.pid("a").is_none());
 }
 
+/// a asks for two secrets; b for none.
+const SECRETS: &str = "\
+services:
+  a:
+    layers: [base]
+    secrets: [key, token]
+  b:
+    layers: [base]
+";
+
+/// The `test` profile grants a's key from a file and its token from `FAKE_TOKEN`.
+const PROFILE: (&str, &str) = ("PONTOON_PROFILE", "test");
+
+impl Range {
+    /// A project asking for secrets, and the host configuration granting them;
+    /// none where no runtime directory can be made on tmpfs.
+    fn with_secrets() -> Option<Self> {
+        let range = Self::new(SECRETS);
+        if range.tmpfs_run.is_none() {
+            eprintln!("skipped: neither /tmp nor /dev/shm is tmpfs, which secrets need");
+            return None;
+        }
+        let config = range.dir.path().join("config/pontoon");
+        fs::create_dir_all(&config).unwrap();
+        let key = range.dir.path().join("key.txt");
+        fs::write(
+            config.join("config.yml"),
+            format!(
+                "version: 1\nsecrets:\n  disk: {{file: {}}}\n  shell: {{environment: FAKE_TOKEN}}\n\
+                 profiles:\n  test:\n    grants:\n      key: {{secret: disk}}\n      token: {{secret: shell}}\n",
+                key.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(config.join("config.yml"), fs::Permissions::from_mode(0o600)).unwrap();
+        Some(range)
+    }
+}
+
+fn secrets_reach_only_the_vms_asking_for_them_on_every_launch() {
+    let Some(range) = Range::with_secrets() else {
+        return;
+    };
+    fs::write(range.dir.path().join("key.txt"), "key-one\n").unwrap();
+    range.ok(&["up"], &[("FAKE_TOKEN", "token-one"), PROFILE]);
+    let taken = range.dir.path().join("record/a.secrets");
+    assert_eq!(fs::read_to_string(taken.join("key")).unwrap(), "key-one\n");
+    assert_eq!(
+        fs::read_to_string(taken.join("token")).unwrap(),
+        "token-one"
+    );
+    assert!(!range.dir.path().join("record/b.secrets").exists());
+    // Nothing is left on the host once the VM has booted.
+    assert!(!range.run_dir().join("a/share/.pontoon-secrets").exists());
+
+    fs::write(range.dir.path().join("key.txt"), "key-two").unwrap();
+    range.ok(&["restart", "a"], &[("FAKE_TOKEN", "token-two"), PROFILE]);
+    assert_eq!(fs::read_to_string(taken.join("key")).unwrap(), "key-two");
+    assert_eq!(
+        fs::read_to_string(taken.join("token")).unwrap(),
+        "token-two"
+    );
+}
+
+fn a_secret_not_granted_stops_its_vm_launching_and_nothing_is_stopped() {
+    let Some(range) = Range::with_secrets() else {
+        return;
+    };
+    fs::write(range.dir.path().join("key.txt"), "key").unwrap();
+    let out = range.fails(&["up"], &[("FAKE_TOKEN", "token")]);
+    assert!(
+        out.contains("a: secret key is not granted: no profile is selected"),
+        "{out}"
+    );
+    assert!(range.pid("a").is_none() && range.pid("b").is_none());
+
+    range.ok(&["up"], &[("FAKE_TOKEN", "token"), PROFILE]);
+    let pid = range.pid("a");
+    let out = range.fails(&["restart", "a"], &[("FAKE_TOKEN", "token")]);
+    assert!(out.contains("not granted"), "{out}");
+    assert_eq!(range.pid("a"), pid);
+}
+
+fn a_secret_that_cannot_be_read_stops_its_vm_launching() {
+    let Some(range) = Range::with_secrets() else {
+        return;
+    };
+    fs::write(range.dir.path().join("key.txt"), "key").unwrap();
+    let out = range.fails(&["up"], &[PROFILE]);
+    assert!(
+        out.contains("secret token for a, from environment source shell")
+            && out.contains("its environment variable is not set"),
+        "{out}"
+    );
+    // Errors reach MCP clients: they name the host secret, never where it is kept.
+    assert!(!out.contains("FAKE_TOKEN"), "{out}");
+    assert!(range.pid("a").is_none());
+    assert!(!range.run_dir().join("a/share/.pontoon-secrets").exists());
+}
+
+fn restart_reads_every_secret_before_stopping_anything() {
+    let Some(range) = Range::with_secrets() else {
+        return;
+    };
+    let key = range.dir.path().join("key.txt");
+    fs::write(&key, "key").unwrap();
+    range.ok(&["up"], &[("FAKE_TOKEN", "token"), PROFILE]);
+    let pid = range.pid("a");
+    assert!(pid.is_some());
+    fs::remove_file(&key).unwrap();
+    let out = range.fails(&["restart", "a"], &[("FAKE_TOKEN", "token"), PROFILE]);
+    assert!(
+        out.contains("secret key for a, from file source disk")
+            && out.contains("cannot open its file"),
+        "{out}"
+    );
+    assert!(!out.contains("key.txt"), "{out}");
+    assert_eq!(range.pid("a"), pid);
+    assert!(!range.run_dir().join("a/.secrets").exists());
+}
+
+fn a_guest_that_leaves_its_secrets_fails_the_launch_and_they_are_wiped() {
+    let Some(range) = Range::with_secrets() else {
+        return;
+    };
+    fs::write(range.dir.path().join("key.txt"), "key").unwrap();
+    let out = range.fails(
+        &["up"],
+        &[
+            ("FAKE_TOKEN", "token"),
+            ("FAKE_QEMU_KEEP_SECRETS", "a"),
+            PROFILE,
+        ],
+    );
+    assert!(out.contains("did not take up its secrets"), "{out}");
+    assert!(!range.run_dir().join("a/share/.pontoon-secrets").exists());
+}
+
 const TESTS: &[(&str, fn())] = &[
+    (
+        "secrets_reach_only_the_vms_asking_for_them_on_every_launch",
+        secrets_reach_only_the_vms_asking_for_them_on_every_launch,
+    ),
+    (
+        "a_secret_not_granted_stops_its_vm_launching_and_nothing_is_stopped",
+        a_secret_not_granted_stops_its_vm_launching_and_nothing_is_stopped,
+    ),
+    (
+        "a_secret_that_cannot_be_read_stops_its_vm_launching",
+        a_secret_that_cannot_be_read_stops_its_vm_launching,
+    ),
+    (
+        "restart_reads_every_secret_before_stopping_anything",
+        restart_reads_every_secret_before_stopping_anything,
+    ),
+    (
+        "a_guest_that_leaves_its_secrets_fails_the_launch_and_they_are_wiped",
+        a_guest_that_leaves_its_secrets_fails_the_launch_and_they_are_wiped,
+    ),
     (
         "up_launches_in_tiers_each_booted_and_healthy_before_the_next",
         up_launches_in_tiers_each_booted_and_healthy_before_the_next,

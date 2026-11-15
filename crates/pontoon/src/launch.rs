@@ -13,6 +13,7 @@ use std::path::Path;
 use anyhow::{Context as _, Result, bail};
 
 use crate::booted;
+use crate::egress;
 use crate::hostnet;
 use crate::initrd::initrd_path;
 use crate::kernel::kernel_path;
@@ -24,8 +25,9 @@ use crate::ps::BOOT_TOKEN;
 use crate::qemu;
 use crate::readiness::{BOOT_TIMEOUT, HEALTH_TIMEOUT, wait_healthy, wait_ready};
 use crate::runtime::{CONSOLE_LOG, QEMU_LOG};
+use crate::secret::{Delivery, SHARE_DIR, check_granted};
 use crate::spawn::{RunAs, await_pidfile, spawn};
-use crate::vmstate::{VmState, qemu_processes};
+use crate::vmstate::{VmState, proc_cmdline, qemu_processes};
 use crate::yaml::{Node, repr_str};
 
 /// Earlier logs a launch keeps, as `<log>.1`, for a post-mortem of the run before.
@@ -63,6 +65,9 @@ pub fn up(
         .cloned()
         .collect();
     check_links(project, &to_start, "up")?;
+    check_wiring(project, &to_start)?;
+    prepare_mount_sources(project, &to_start, caller.owner)?;
+    check_launchable(project, &to_start)?;
 
     // A running VM is never stopped here, whatever changed: it may hold state
     // nobody asked to lose.
@@ -112,6 +117,25 @@ pub fn up(
             "up: {names} running but never finished booting; `pontoon restart {names}` retries"
         )?;
     }
+    if !running.is_empty() {
+        // A switch that stopped under running VMs is started again; VMs wired
+        // otherwise, by an earlier pontoon, would not use it.
+        let mut names: Vec<String> = Vec::new();
+        for (vm, pid) in &running {
+            if wired_as_configured(project, vm, *pid)? {
+                names.push(vm.clone());
+            }
+        }
+        project.ensure_switches(
+            &names,
+            &RunAs::new(caller.owner),
+            caller.owner,
+            "up",
+            status,
+        )?;
+        let running: Vec<String> = running.iter().map(|(vm, _)| vm.clone()).collect();
+        crate::attach::ensure_registered(project, &running, caller, status)?;
+    }
     if to_start.is_empty() {
         writeln!(status, "up: all VMs up to date")?;
         return Ok(());
@@ -124,12 +148,98 @@ pub fn up(
             to_start.len()
         )?;
     } else if targets.len() == project.compose.services.len() {
-        // Nothing runs, so whatever the runtime directory holds is left over.
-        remove_tree(project.run_dir()?)?;
+        // Nothing runs, so whatever the runtime directory holds is left over,
+        // but for the registry of consumers attached to its exports, which
+        // the launch gives back to their proxy.
+        project.stop_all_switches("up", status)?;
+        clear_run_dir(project)?;
     }
-    launch(project, &to_start, "up", caller, status)?;
+    let prepared = prepare_secrets(project, &to_start, caller.owner)?;
+    launch(project, &to_start, "up", caller, prepared, status)?;
     writeln!(status, "up: all VMs ready")?;
     Ok(())
+}
+
+/// Make the directories pontoon keeps for `vms` to mount: each export's CA
+/// directory, and each volume's, private to `owner`, on first use.
+///
+/// # Errors
+/// A directory cannot be made, or a volume's is not a directory.
+fn prepare_mount_sources(
+    project: &Project,
+    vms: &[String],
+    owner: Option<(u32, u32)>,
+) -> Result<()> {
+    crate::attach::prepare_provider(project, vms, owner)?;
+    for vm in vms {
+        for dir in project.compose.volume_dirs(vm) {
+            let dir = Path::new(dir);
+            // Never made through, or its mode set through, a link.
+            if std::fs::symlink_metadata(dir).is_ok_and(|meta| !meta.is_dir()) {
+                bail!(
+                    "{vm}: volume directory {} is not a directory",
+                    dir.display()
+                );
+            }
+            ensure_dir(dir, owner)?;
+        }
+    }
+    Ok(())
+}
+
+/// Before anything is stopped or launched: the host's profile selection
+/// holds, every secret a launching VM asks for is granted, neither the kernel
+/// nor a granted secret file is reached through a writable mount, and every
+/// mount source is a directory.
+fn check_launchable(project: &Project, launching: &[String]) -> Result<()> {
+    let grants = project.grants()?;
+    let services = &project.compose.services;
+    let kernel = kernel_path(&project.compose);
+    let kernel = project.compose.kernel_written.as_deref().unwrap_or(&kernel);
+    crate::validate::host_file_unreachable("the kernel", kernel, services)?;
+    for vm in launching {
+        let names: Vec<&str> = project.compose.service_secrets(vm).collect();
+        if !names.is_empty() {
+            check_granted(grants, vm, &names)?;
+        }
+        for name in &names {
+            if let Some(crate::central::Grant {
+                source: crate::central::Source::File(path),
+                secret,
+            }) = grants.get(name)
+            {
+                crate::validate::host_file_unreachable(
+                    &format!("secret {secret}'s file"),
+                    path,
+                    services,
+                )?;
+            }
+        }
+        for source in project.compose.mount_sources(vm) {
+            if !Path::new(source).is_dir() {
+                bail!("{vm}: mount source {source} is not an existing directory");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Each launching VM's secrets, read from their sources.
+type Prepared = BTreeMap<String, Delivery>;
+
+/// Read the secrets each of `vms` asks for, ready to move into its share.
+fn prepare_secrets(
+    project: &Project,
+    vms: &[String],
+    owner: Option<(u32, u32)>,
+) -> Result<Prepared> {
+    let mut prepared = Prepared::new();
+    for vm in vms {
+        if let Some(delivery) = Delivery::prepare(project, vm, &project.vm_dir(vm)?, owner)? {
+            prepared.insert(vm.clone(), delivery);
+        }
+    }
+    Ok(prepared)
 }
 
 /// `pontoon start`: launch the named VMs (default: all) that are not running.
@@ -155,6 +265,9 @@ pub fn start(
     }
     preflight(project, &to_start)?;
     check_links(project, &to_start, "start")?;
+    check_wiring(project, &to_start)?;
+    prepare_mount_sources(project, &to_start, caller.owner)?;
+    check_launchable(project, &to_start)?;
     if !running.is_empty() {
         writeln!(
             status,
@@ -163,7 +276,8 @@ pub fn start(
             to_start.len()
         )?;
     }
-    launch(project, &to_start, "start", caller, status)?;
+    let prepared = prepare_secrets(project, &to_start, caller.owner)?;
+    launch(project, &to_start, "start", caller, prepared, status)?;
     writeln!(status, "start: {} VMs ready", to_start.len())?;
     Ok(())
 }
@@ -181,9 +295,38 @@ pub fn restart(
     let targets = project.resolve_vm_names(vms)?;
     preflight(project, &targets)?;
     check_links(project, &targets, "restart")?;
+    check_wiring(project, &targets)?;
+    prepare_mount_sources(project, &targets, caller.owner)?;
+    check_launchable(project, &targets)?;
+    // Read before stopping, so a source that cannot be read leaves the VMs running.
+    let prepared = prepare_secrets(project, &targets, caller.owner)?;
     stop_running(&project.running_vms(&targets)?, "restart", status)?;
-    launch(project, &targets, "restart", caller, status)?;
+    launch(project, &targets, "restart", caller, prepared, status)?;
     writeln!(status, "restart: {} VMs ready", targets.len())?;
+    Ok(())
+}
+
+/// Empty the project's runtime directory, keeping the registry of its exports' consumers.
+fn clear_run_dir(project: &Project) -> Result<()> {
+    let run_dir = project.run_dir()?;
+    if project.compose.exports.is_empty() {
+        return remove_tree(run_dir);
+    }
+    let Ok(entries) = std::fs::read_dir(run_dir) else {
+        return Ok(());
+    };
+    for entry in entries.filter_map(Result::ok) {
+        if entry.file_name() == crate::attach::REGISTRY_DIR {
+            continue;
+        }
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            remove_tree(&path)?;
+        } else {
+            crate::share::remove_entry(&path)
+                .with_context(|| format!("cannot remove {}", path.display()))?;
+        }
+    }
     Ok(())
 }
 
@@ -216,7 +359,8 @@ pub fn with_dependencies(project: &Project, vms: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// What launching `vms` needs on the host: the kernel, their initrds, and their TAPs.
+/// What launching `vms` needs on the host: the kernel, their initrds, and
+/// their TAPs, unless the launch may make those itself.
 fn preflight(project: &Project, vms: &[String]) -> Result<()> {
     let kernel = kernel_path(&project.compose);
     if !kernel.is_file() {
@@ -236,7 +380,80 @@ fn preflight(project: &Project, vms: &[String]) -> Result<()> {
             missing.join(", ")
         );
     }
+    if hostnet::has_net_admin() {
+        return Ok(());
+    }
     hostnet::check(project, vms, Path::new(hostnet::SYS_CLASS_NET))
+}
+
+/// Whether the QEMU `pid` of `vm` has every interface but its links as this configuration gives them.
+fn wired_as_configured(project: &Project, vm: &str, pid: i32) -> Result<bool> {
+    let argv = proc_cmdline(pid);
+    let Some(svc) = project.compose.services.get(vm).and_then(Node::as_map) else {
+        return Ok(false);
+    };
+    for (iface, (net, _)) in crate::compose::attachments(svc).enumerate() {
+        if let Some(want) = qemu::netdev(project, vm, iface, net)?
+            && Some(want.as_str()) != crate::socknet::netdev(&argv, iface)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Every VM already running on a network one of `launching` joins is wired
+/// as this configuration would wire it, so the two can reach each other.
+///
+/// A VM launched before its network's wiring changed (a VM added to a direct
+/// network, `host` set or cleared, or an earlier pontoon's bridges) still
+/// sends where it did; it must be restarted with the others.
+///
+/// # Errors
+/// A running VM on a shared network wired otherwise.
+pub fn check_wiring(project: &Project, launching: &[String]) -> Result<()> {
+    let mut stale: Vec<String> = Vec::new();
+    let mut networks: Vec<String> = Vec::new();
+    for (net, _) in project
+        .compose
+        .services()
+        .filter(|(vm, _)| launching.iter().any(|name| name == vm))
+        .flat_map(|(_, svc)| crate::compose::attachments(svc))
+    {
+        if project.compose.link(net).is_some() || networks.iter().any(|known| known == net) {
+            continue;
+        }
+        networks.push(net.to_owned());
+        for (vm, iface) in project.compose.members(net) {
+            if launching.iter().any(|name| name == vm) || stale.iter().any(|name| name == vm) {
+                continue;
+            }
+            let VmState::Running(pid) = project.vm_state(vm)? else {
+                continue;
+            };
+            let want = qemu::netdev(project, vm, iface, net)?;
+            if want.as_deref() != crate::socknet::netdev(&proc_cmdline(pid), iface) {
+                stale.push(vm.to_owned());
+            }
+        }
+    }
+    if stale.is_empty() {
+        return Ok(());
+    }
+    let mut all: Vec<String> = stale.clone();
+    all.extend(launching.iter().cloned());
+    let all: Vec<&str> = project
+        .compose
+        .service_names()
+        .filter(|vm| all.iter().any(|name| name == vm))
+        .collect();
+    bail!(
+        "{} running with network wiring from an earlier configuration or pontoon, which {} cannot reach — \
+         run `pontoon restart {}`",
+        stale.join(", "),
+        launching.join(", "),
+        all.join(" ")
+    );
 }
 
 /// Both ends of a link network launch together: each QEMU takes its end of
@@ -417,6 +634,7 @@ fn launch(
     vms: &[String],
     verb: &str,
     caller: &Caller,
+    prepared: Prepared,
     status: &mut impl Write,
 ) -> Result<()> {
     if vms.is_empty() {
@@ -454,6 +672,36 @@ fn launch(
 
     project.claim(caller.owner)?;
     let run_as = RunAs::new(caller.owner);
+    if project.compose.host_networks().next().is_some() && hostnet::has_net_admin() {
+        let iptables =
+            egress::enabled(crate::environ::Environ::from_process().get(egress::ENV_IPTABLES))?;
+        hostnet::up(project, caller.uid, iptables, status)?;
+    }
+    project.ensure_switches(vms, &run_as, caller.owner, verb, status)?;
+    let launched = launch_tiers(project, vms, verb, caller, &run_as, prepared, status);
+    if launched.is_err() {
+        // What did not come up gives its attachments back.
+        let down: Vec<String> = vms
+            .iter()
+            .filter(|vm| !matches!(project.vm_state(vm), Ok(VmState::Running(_))))
+            .cloned()
+            .collect();
+        let _ = crate::attach::revoke(project, &down, &mut std::io::sink());
+    }
+    launched?;
+    crate::attach::replay(project, vms, caller.owner, status)
+}
+
+/// Launch `vms` tier by tier, each attached, booted and healthy before the next.
+fn launch_tiers(
+    project: &Project,
+    vms: &[String],
+    verb: &str,
+    caller: &Caller,
+    run_as: &RunAs,
+    mut prepared: Prepared,
+    status: &mut impl Write,
+) -> Result<()> {
     let mut links = LinkEnds::open(project, vms)?;
     for tier in &project.compose.launch_order {
         let tier: Vec<String> = tier.iter().filter(|vm| vms.contains(vm)).cloned().collect();
@@ -461,21 +709,35 @@ fn launch(
             continue;
         }
         writeln!(status, "{verb}: launching tier ({})...", tier.join(", "))?;
+        let mut deliveries = BTreeMap::new();
         for vm in &tier {
             // pontoon's copy of each end closes once its QEMU holds its own.
             let ends = links.take(project, vm);
-            let pid = launch_vm(project, vm, &ends, caller.owner, &run_as)
+            let mut delivery = prepared.remove(vm);
+            crate::attach::attach(project, vm, caller, status)?;
+            let pid = launch_vm(project, vm, &ends, caller.owner, run_as, delivery.as_mut())
                 .with_context(|| format!("launching {vm}"))?;
+            if let Some(delivery) = delivery {
+                deliveries.insert(vm.as_str(), delivery);
+            }
             writeln!(status, "  [{vm}] launched (pid={pid})")?;
         }
         writeln!(status, "{verb}: waiting for {} VMs to boot...", tier.len())?;
-        wait_ready(project, &tier, BOOT_TIMEOUT, status)?;
+        // Each VM's staged secrets are wiped as soon as it has booted, not
+        // held, locked, until the whole tier has.
+        wait_ready(project, &tier, BOOT_TIMEOUT, status, &mut |vm| {
+            deliveries.remove(vm).map_or(Ok(()), Delivery::finish)
+        })?;
         wait_healthy(project, &tier, HEALTH_TIMEOUT, status)?;
     }
     Ok(())
 }
 
-fn rotate(path: &Path) -> Result<()> {
+/// Move `path` aside to `<path>.1`, replacing the one there; a missing `path` is fine.
+///
+/// # Errors
+/// `path` exists and cannot be renamed.
+pub fn rotate(path: &Path) -> Result<()> {
     let mut rotated = path.as_os_str().to_owned();
     rotated.push(ROTATED_SUFFIX);
     match std::fs::rename(path, &rotated) {
@@ -486,7 +748,8 @@ fn rotate(path: &Path) -> Result<()> {
     }
 }
 
-/// Start one VM's QEMU and return its pid once it holds its pidfile lock.
+/// Start one VM's QEMU and return its pid once it holds its pidfile lock,
+/// having moved `delivery`, its secrets, into its share.
 ///
 /// The previous run's console and QEMU logs are kept beside the new ones as
 /// `*.log.1`; a pcap starts afresh.
@@ -496,6 +759,7 @@ fn launch_vm(
     links: &[(String, OwnedFd)],
     owner: Option<(u32, u32)>,
     run_as: &RunAs,
+    delivery: Option<&mut Delivery>,
 ) -> Result<i32> {
     if let VmState::Running(pid) = project.vm_state(vm)? {
         bail!("VM {} is already running (pid={pid})", repr_str(vm));
@@ -506,6 +770,10 @@ fn launch_vm(
         ensure_dir(directory, owner)?;
     }
     booted::write_guest_env(project, vm, owner)?;
+    match delivery {
+        Some(delivery) => delivery.deliver(&dir.join("share"))?,
+        None => remove_tree(&dir.join("share").join(SHARE_DIR))?,
+    }
     booted::write(project, vm, owner)?;
     let argv = qemu::argv(project, vm, &|net| {
         links
@@ -527,8 +795,17 @@ fn launch_vm(
         .with_context(|| format!("cannot create {}", log_path.display()))?;
     give_to_owner(&log_path, owner)?;
     let pass = links.iter().map(|(_, fd)| fd.as_raw_fd()).collect();
+    // QEMU connects to its capture sockets as it starts, so their process is already listening.
+    let mut capture = crate::capture::start(project, vm, &log, run_as, owner)?;
     let mut child = spawn(&argv, &log, pass, run_as)?;
-    await_pidfile(&mut child, &project.pid_file(vm)?, &log_path)
+    let started = await_pidfile(&mut child, &project.pid_file(vm)?, &log_path, "QEMU");
+    if started.is_err()
+        && let Some(capture) = &mut capture
+    {
+        let _ = capture.kill();
+        let _ = capture.wait();
+    }
+    started
 }
 
 #[cfg(test)]

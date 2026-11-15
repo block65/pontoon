@@ -13,7 +13,10 @@ use pontoon::project::Project;
 use pontoon::qemu::{argv, kernel_cmdline};
 use serde_json::{Value, json};
 
-const STATE_HOME: &str = "/golden-state";
+/// The state home, under the runtime home, where volumes are made as a launch makes them.
+fn state_home(runtime_home: &Path) -> PathBuf {
+    runtime_home.join("state")
+}
 
 fn golden_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden")
@@ -72,14 +75,11 @@ fn run(case: &Path, spec: &Value, runtime_home: &Path) -> (Outcome, PathBuf) {
         Some(rel) => repo_root().join(rel),
         None => case.join("pontoon.yml"),
     };
-    let mut env: Environ = [
-        ("PATH", "/usr/bin:/bin"),
-        ("HOME", "/golden-home"),
-        ("XDG_STATE_HOME", STATE_HOME),
-    ]
-    .into_iter()
-    .collect();
+    let mut env: Environ = [("PATH", "/usr/bin:/bin"), ("HOME", "/golden-home")]
+        .into_iter()
+        .collect();
     env.set("XDG_RUNTIME_DIR", runtime_home.to_string_lossy());
+    env.set("XDG_STATE_HOME", state_home(runtime_home).to_string_lossy());
     for (name, value) in spec
         .get("env")
         .and_then(Value::as_object)
@@ -120,7 +120,10 @@ fn placeholders(text: &str, base: &Path, runtime_home: &Path) -> String {
     let mut text = text.to_owned();
     for (path, name) in [
         (format!("{}/pontoon", runtime_home.display()), "{run_root}"),
-        (format!("{STATE_HOME}/pontoon"), "{state_root}"),
+        (
+            format!("{}/pontoon", state_home(runtime_home).display()),
+            "{state_root}",
+        ),
         (base.display().to_string(), "{base}"),
         (repo_root().display().to_string(), "{repo}"),
     ] {
@@ -136,9 +139,11 @@ fn plan(project: &Project) -> Value {
         let interfaces: Vec<Value> = attachments(svc)
             .enumerate()
             .map(|(iface, (net, _))| {
-                let tap = compose
-                    .link(net)
-                    .map_or_else(|| json!(project.tap(vm, iface)), |_| Value::Null);
+                let tap = if compose.network_flag(net, "host") {
+                    json!(project.tap(vm, iface))
+                } else {
+                    Value::Null
+                };
                 json!({"network": net, "mac": project.mac(vm, iface), "tap": tap})
             })
             .collect();
@@ -164,8 +169,18 @@ fn plan(project: &Project) -> Value {
         })
         .collect();
     let bridges: serde_json::Map<String, Value> = compose
-        .bridged_networks()
+        .host_networks()
         .map(|net| (net.to_owned(), json!(project.bridge(net))))
+        .collect();
+    let switches: serde_json::Map<String, Value> = project
+        .switched_networks()
+        .map(|net| {
+            let args = project.switch_options(net).map_or_else(
+                |error| json!(format!("error: {error:#}")),
+                |options| json!(options.args()),
+            );
+            (net.to_owned(), args)
+        })
         .collect();
     json!({
         "project": project.name,
@@ -173,6 +188,7 @@ fn plan(project: &Project) -> Value {
         "launch_order": compose.launch_order,
         "links": links,
         "bridges": bridges,
+        "switches": switches,
         "vms": vms,
     })
 }
@@ -203,12 +219,18 @@ fn outputs(case: &Path, runtime_home: &Path) -> BTreeMap<PathBuf, String> {
         let text = serde_json::to_string_pretty(&value).expect("JSON") + "\n";
         placeholders(&text, &base, runtime_home)
     };
-    out.insert("config.json".into(), json(config_json(&project)));
+    out.insert(
+        "config.json".into(),
+        json(config_json(&project).expect("config")),
+    );
     out.insert("plan.json".into(), json(plan(&project)));
     let argvs: serde_json::Map<String, Value> = project
         .compose
         .services()
         .map(|(vm, _)| {
+            for dir in project.compose.volume_dirs(vm) {
+                fs::create_dir_all(dir).expect("volume directory");
+            }
             let got = argv(&project, vm, &|_| Some("{fd}".to_owned())).map_or_else(
                 |error| json!(format!("error: {error:#}")),
                 |argv| json!(argv),
