@@ -29,6 +29,8 @@ services:
         read_only: false
     kernel_args:
       svc.start: web
+    # `pontoon console` lands as the pontoon user in its home.
+    console: {user: pontoon, workdir: /home/pontoon}
     # Its web server on the host: http://127.0.0.1:47180/.
     ports: ["47180:80"]
     healthcheck:

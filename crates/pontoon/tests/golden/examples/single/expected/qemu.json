@@ -47,6 +47,6 @@
     "-device",
     "vhost-vsock-device,guest-cid=3",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=single-web net.ip=eth0:10.20.1.10/24 mount.9p=m0:/home/pontoon:rw mount.seed=m0 pontoon.ports=80 svc.start=web"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=single-web net.ip=eth0:10.20.1.10/24 mount.9p=m0:/home/pontoon:rw mount.seed=m0 pontoon.ports=80 console.user=pontoon console.dir=/home/pontoon svc.start=web"
   ]
 }

@@ -32,6 +32,10 @@ fn range() {
     range.check("ps shows each network's wiring", Range::assert_wiring);
     range.check("exec round-trips", exec_round_trips);
     range.check(
+        "the console shell runs as pontoon in its home",
+        console_shell_is_pontoons,
+    );
+    range.check(
         "the published port reaches the guest's web server",
         published_port_serves,
     );
@@ -298,4 +302,13 @@ fn published_port_serves(r: &mut Range) {
     assert!(reply.contains(" 200 "), "{reply}");
     let ps = r.report(&["ps"]);
     assert!(ps.contains("ports 127.0.0.1:47180→80 (relay pid="), "{ps}");
+}
+
+/// `console: {user: pontoon, workdir: /home/pontoon}`: the shell on the
+/// serial console is the pontoon user's, started in its home.
+fn console_shell_is_pontoons(r: &mut Range) {
+    let script = "for p in /proc/[0-9]*; do \
+        [ \"$(readlink $p/fd/0)\" = /dev/ttyS0 ] && [ \"$(tr '\\0' ' ' < $p/cmdline)\" = 'sh -l ' ] \
+        && echo \"$(stat -c %U $p) $(readlink $p/cwd)\"; done; true";
+    assert_eq!(r.exec(VM, script), "pontoon /home/pontoon");
 }

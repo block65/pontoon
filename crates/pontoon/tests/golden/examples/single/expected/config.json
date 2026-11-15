@@ -35,6 +35,10 @@
       "kernel_args": {
         "svc.start": "web"
       },
+      "console": {
+        "user": "pontoon",
+        "workdir": "/home/pontoon"
+      },
       "ports": [
         {
           "target": 80,
