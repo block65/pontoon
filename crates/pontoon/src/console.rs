@@ -170,57 +170,6 @@ fn connect(guest: &Guest) -> Result<UnixStream> {
     }
 }
 
-/// The tmux session `pontoon console` runs in on the host, with its status bar
-/// hidden and its prefix off while attached, so a tmux in the guest has the
-/// whole screen and every key. Dropping it puts both back as they were.
-struct HostTmux {
-    session: String,
-    /// Each option's session-level value before, `None` when it was inherited.
-    saved: Vec<(&'static str, Option<String>)>,
-}
-
-impl HostTmux {
-    const OPTIONS: [(&'static str, &'static str); 2] = [("status", "off"), ("prefix", "None")];
-
-    /// Hand the host tmux over; `None` outside tmux or when tmux will not answer.
-    fn hand_over() -> Option<Self> {
-        std::env::var_os("TMUX")?;
-        let session = tmux(&["display-message", "-p", "#{session_id}"])?;
-        let mut saved = Vec::new();
-        for (name, value) in Self::OPTIONS {
-            let before = tmux(&["show-options", "-qv", "-t", &session, name])?;
-            saved.push((name, Some(before).filter(|value| !value.is_empty())));
-            tmux(&["set-option", "-t", &session, name, value])?;
-        }
-        Some(Self { session, saved })
-    }
-}
-
-impl Drop for HostTmux {
-    fn drop(&mut self) {
-        for (name, before) in &self.saved {
-            let _ = match before {
-                Some(value) => tmux(&["set-option", "-t", &self.session, name, value]),
-                None => tmux(&["set-option", "-u", "-t", &self.session, name]),
-            };
-        }
-    }
-}
-
-/// Run the host's tmux with `args`; its trimmed output, or `None` if it failed.
-fn tmux(args: &[&str]) -> Option<String> {
-    let output = std::process::Command::new("tmux")
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-}
-
 fn attach(guest: &Guest) -> Result<Ended> {
     let console = connect(guest)?;
     let signals = SignalPipe::install().context("cannot handle signals")?;
@@ -230,7 +179,6 @@ fn attach(guest: &Guest) -> Result<Ended> {
     let mut restored = false;
     let ended = if interactive {
         eprintln!("Connected to {}. Ctrl-] to detach.", repr_str(&guest.name));
-        let host_tmux = HostTmux::hand_over();
         let raw =
             RawMode::enter(libc::STDIN_FILENO).context("cannot put the terminal in raw mode")?;
         let screen = AltScreen::enter();
@@ -241,7 +189,6 @@ fn attach(guest: &Guest) -> Result<Ended> {
         restored = screen.is_some();
         drop(screen);
         drop(raw);
-        drop(host_tmux);
         ended
     } else {
         relay(&console, &signals, None)
