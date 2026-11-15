@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow, bail};
 
-use crate::paths::{OWNER_LINK, ensure_dir, give_to_owner};
+use crate::paths::{OWNER_LINK, ensure_dir, give_to_owner, resolve};
 use crate::project::Project;
 use crate::vmstate::{VmState, named_holder, named_qemus};
 use crate::yaml::repr_str;
@@ -91,7 +91,7 @@ impl Project {
     pub fn claim(&self, owner: Option<(u32, u32)>) -> Result<()> {
         let run_dir = self.run_dir()?;
         ensure_dir(run_dir, owner)?;
-        if project_owner(run_dir).is_some_and(|path| Path::new(&path) == self.compose.path) {
+        if project_owner(run_dir).is_some_and(|path| self.owns(Path::new(&path))) {
             return Ok(());
         }
         let link = run_dir.join(OWNER_LINK);
@@ -203,7 +203,7 @@ impl Project {
         let Some(owner) = project_owner(run_dir) else {
             return Ok(());
         };
-        if owner.is_empty() || Path::new(&owner) == self.compose.path {
+        if owner.is_empty() || self.owns(Path::new(&owner)) {
             return Ok(());
         }
         let live = project_running(&self.name, run_dir).len();
@@ -214,6 +214,13 @@ impl Project {
             );
         }
         Ok(())
+    }
+
+    /// Whether `owner`, a runtime directory's recorded compose file, is this
+    /// project's: the same path, or one resolving to the same file, as when
+    /// `config.yml` became a symlink into a dotfiles checkout while VMs ran.
+    fn owns(&self, owner: &Path) -> bool {
+        owner == self.compose.path || resolve(owner) == resolve(&self.compose.path)
     }
 
     /// The VMs a command names, or every VM when it names none.

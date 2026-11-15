@@ -519,6 +519,26 @@ fn another_compose_file_owning_the_running_project_is_refused() {
 }
 
 #[test]
+fn the_compose_file_reached_through_a_symlink_still_owns_the_project() {
+    let fx = Fixture::new("st-alias", &["vm"]);
+    let _vm = fx.launch("vm");
+    // As when config.yml is replaced by a link into a dotfiles checkout while
+    // its VMs run: the owner recorded at launch is the link's path.
+    let alias = fx.project.compose.path.with_file_name("alias.yml");
+    std::os::unix::fs::symlink(&fx.project.compose.path, &alias).unwrap();
+    let owner = fx.project.run_dir().unwrap().join("compose");
+    let _ = fs::remove_file(&owner);
+    std::os::unix::fs::symlink(&alias, &owner).unwrap();
+    fx.project.check_claim().unwrap();
+    fx.project.claim(None).unwrap();
+    assert_eq!(
+        fs::read_link(&owner).unwrap(),
+        alias,
+        "claim keeps the owner"
+    );
+}
+
+#[test]
 fn ps_lists_other_projects_with_running_vms() {
     let fx = Fixture::new("st-mine", &["vm"]);
     let _vm = fx.launch("vm");
