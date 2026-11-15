@@ -181,15 +181,29 @@ if [ -d /mnt/share/.pontoon-secrets ]; then
     fi
 fi
 
-# The default prompt for every login shell, the console's and sshd's alike.
-# Alpine's /etc/profile sets PS1 and then sources /etc/profile.d/*.sh, so this
-# swaps in user@host only over Alpine's or ash's stock prompt, keeping any PS1
-# a project's layers set. Written before services start, so sshd's first
-# login finds it.
+# The default prompt for every login shell, the console's and sshd's alike:
+# "(pontoon) PROJECT/VM DIR $", the tag saying at a glance that this is a
+# pontoon VM rather than the host, as a virtualenv's does. Alpine's
+# /etc/profile sets PS1 and then sources /etc/profile.d/*.sh, so this
+# replaces only Alpine's or ash's stock prompt, keeping any PS1 a project's
+# layers set. Colour only on a terminal that has it. Written before services
+# start, so sshd's first login finds it.
 mkdir -p /etc/profile.d
 cat > /etc/profile.d/pontoon-prompt.sh <<'EOF'
 case "$PS1" in
-    '\h:\w\$ ' | '\w \$ ') PS1='\u@\h:\w\$ ' ;;
+    '\h:\w\$ ' | '\w \$ ')
+        pontoon_where="${PONTOON_PROJECT_DIR#/}"
+        pontoon_where="${pontoon_where:+$pontoon_where/}\h"
+        case "$TERM" in
+            dumb | '') PS1="(pontoon) $pontoon_where \w \\\$ " ;;
+            *)
+                e=$(printf '\033')
+                PS1="\[$e[1;36m\](pontoon)\[$e[0m\] \[$e[32m\]$pontoon_where\[$e[0m\] \[$e[1;34m\]\w\[$e[0m\] \\\$ "
+                unset e
+                ;;
+        esac
+        unset pontoon_where
+        ;;
 esac
 EOF
 
