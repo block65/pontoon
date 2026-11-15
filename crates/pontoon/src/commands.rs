@@ -167,14 +167,14 @@ fn mapping_line(project: &Project, env: &Environ) -> Option<String> {
     let home = crate::paths::owner_home(env);
     let show = |path: &std::path::Path| crate::paths::tilde(path, home.as_deref());
     let config = show(&project.compose.path);
-    Some(if central.directory.as_os_str().is_empty() {
-        format!("config: {config} → {}", central.project)
-    } else {
+    Some(if central.mapped {
         format!(
             "config: {config} → {} (mapped from {})",
             central.project,
             show(&central.directory)
         )
+    } else {
+        format!("config: {config} → {}", central.project)
     })
 }
 

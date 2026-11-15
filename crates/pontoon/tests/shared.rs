@@ -298,6 +298,23 @@ fn a_shared_project_is_selected_by_name_from_anywhere_and_given_its_segment() {
 }
 
 #[test]
+fn cli_ps_of_a_shared_project_selected_by_name_claims_no_mapping() {
+    let fixture = Fixture::new(&["elsewhere"]);
+    fixture.write(SHARED);
+    let out = fixture.pontoon(&fixture.path("elsewhere"), &["-p", "egress", "ps"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        stdout.lines().next().unwrap_or_default(),
+        format!(
+            "config: {} → egress",
+            fixture.path("config/pontoon/config.yml").display()
+        ),
+        "{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
 fn a_consumer_shows_its_grant_and_where_each_output_comes_from_never_a_value() {
     let fixture = Fixture::new(&["work"]);
     fixture.write(SHARED);

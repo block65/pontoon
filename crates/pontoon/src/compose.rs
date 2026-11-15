@@ -36,6 +36,8 @@ pub struct Central {
     pub project: String,
     /// The mapped directory: the instance's workspace, wherever under it pontoon runs.
     pub directory: PathBuf,
+    /// Whether a `directories:` entry selected it, not a shared project's name.
+    pub mapped: bool,
 }
 
 /// A validated, normalised project: a pontoon.yml, or a central project a directory mapping instantiates.
@@ -189,6 +191,7 @@ impl Compose {
         compose.central = Some(Central {
             project: mapping.project.clone(),
             directory: mapping.directory.clone(),
+            mapped: mapping.mapped,
         });
         compose.exports = exports;
         let state_dir = state_root(env)

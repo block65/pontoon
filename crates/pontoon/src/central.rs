@@ -197,6 +197,9 @@ pub struct Mapping {
     pub profile: Option<String>,
     /// The value of each input the definition declares: an absolute directory.
     pub inputs: BTreeMap<String, PathBuf>,
+    /// Whether a `directories:` entry selected it; a shared project selected
+    /// by name is for no directory.
+    pub mapped: bool,
 }
 
 /// A `directories` key with one `*` in its last component: each directory it
@@ -298,6 +301,7 @@ impl Pattern {
             instance,
             profile: self.profile.clone(),
             inputs,
+            mapped: true,
         })
     }
 
@@ -527,6 +531,7 @@ impl Host {
             instance: name.to_owned(),
             profile: None,
             inputs: BTreeMap::new(),
+            mapped: false,
         })
     }
 
@@ -986,6 +991,7 @@ fn entry(
             .into_iter()
             .map(|(name, path)| (name, PathBuf::from(path)))
             .collect(),
+        mapped: true,
     }))
 }
 
