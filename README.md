@@ -156,7 +156,7 @@ Each service is a QEMU microVM. Network names, like project names, are lowercase
 | Field | Description |
 |---|---|
 | `memory` | RAM allocation (`64m`, `128m`, `256m`, `1g`) |
-| `cpus` | vCPU count |
+| `cpus` | vCPU count, 1 to 64 (the guest kernel's limit); default 1 |
 | `layers` | List of layer names composing the VM rootfs; required, at least one |
 | `networks` | Network attachments with IP, gateway, capture |
 | `kernel_args` | Extra kernel command line parameters; pontoon's own (`console`, `net.ifnames`, `rdinit`, `net.hostname`, `net.ip`, `net.gw`, `mount.9p`, `mount.seed`, `pontoon.ports`) are refused, as are keys or values holding whitespace or `"`, and keys holding `=`, each of which would write further arguments |

@@ -24,6 +24,10 @@ RUN ./scripts/config \
     `# --- Ramdisk Support ---` \
     -e BLK_DEV_INITRD \
     -e RD_GZIP \
+    `# --- CPUs (tinyconfig builds a uniprocessor kernel, which boots on the ---` \
+    `#     first of a VM's cpus and ignores the rest; MAX_CPUS in validate.rs) ---` \
+    -e SMP \
+    --set-val NR_CPUS 64 \
     `# --- KVM Paravirtualization Core ---` \
     -e HYPERVISOR_GUEST \
     -e PARAVIRT \

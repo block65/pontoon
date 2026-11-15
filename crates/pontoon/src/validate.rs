@@ -1081,6 +1081,34 @@ pub fn addresses(services: &Map) -> Result<()> {
     Ok(())
 }
 
+/// The most CPUs a VM may have: the guest kernel's `NR_CPUS` (see its
+/// Dockerfile), past which it ignores the rest.
+pub const MAX_CPUS: i64 = 64;
+
+/// `cpus`, when given, is a whole number from 1 to [`MAX_CPUS`].
+///
+/// # Errors
+/// A service whose `cpus` is anything else.
+pub fn cpus(services: &Map) -> Result<()> {
+    for (vm, svc) in services_of(services) {
+        let Some(cpus) = svc.get("cpus") else {
+            continue;
+        };
+        let valid = cpus
+            .scalar_text()
+            .filter(|_| !cpus.is_null())
+            .and_then(|text| text.parse::<i64>().ok())
+            .is_some_and(|count| (1..=MAX_CPUS).contains(&count));
+        if !valid {
+            bail!(
+                "{vm}: cpus must be a whole number from 1 to {MAX_CPUS}, got {}",
+                cpus.repr()
+            );
+        }
+    }
+    Ok(())
+}
+
 /// `vsock`, when given, is a boolean.
 ///
 /// # Errors
