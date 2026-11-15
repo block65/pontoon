@@ -23,3 +23,19 @@ VM count. Options worth investigating:
 
 - Documenting a QEMU build without `CONFIG_LINUX_IO_URING` as the escape hatch
   for locked-down router deployments, including how to detect such a build.
+
+### A VM renamed in the topology leaves an orphan QEMU that `down` ignores and `up` trips over
+
+Observed 2026-11-04 on the wallhack range: wallhack-ng commit 3affea9 renamed
+`uat-player` to `uat-agent-vm` while the old VM was running. After that,
+`pontoon ps` no longer listed the old QEMU (name `pontoon.wallhack-range.uat-player`,
+pidfile under the project rundir), `pontoon down` left it running (it had been
+up 7 days), and the rundir removal on `down` discarded its pidfile. The next
+`pontoon up` then refused with "vsock CIDs already in use by another QEMU on
+this host: uat-agent-vm: cid 34 held by pid 1720572", because the renamed VM
+inherits the same positional CID. Recovery was `kill -TERM <pid>` by hand.
+
+`ps` and `down` should sweep QEMU processes whose `-name guest=pontoon.<project>.`
+prefix matches the project but whose VM name is not in the topology, list them
+as orphans, and stop them on `down`. Failing that, the CID error should say the
+holder is this project's own VM under a former name.
