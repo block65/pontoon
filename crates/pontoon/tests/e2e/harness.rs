@@ -533,12 +533,19 @@ impl Range {
                 continue;
             }
             if cfg["egress"].as_bool() == Some(true) || members.len() > 2 {
+                // `switch pid=N`, and on an egress network ` gateway pid=M` after it.
                 let pid: i32 = line
                     .strip_prefix("switch pid=")
-                    .and_then(|pid| pid.parse().ok())
+                    .and_then(|rest| rest.split_whitespace().next()?.parse().ok())
                     .unwrap_or_else(|| {
                         panic!("{net}: expected a running switch, ps says {line:?}")
                     });
+                if cfg["egress"].as_bool() == Some(true) {
+                    assert!(
+                        line.contains(" gateway pid="),
+                        "{net}: expected a running gateway, ps says {line:?}"
+                    );
+                }
                 let argv = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
                 assert!(
                     argv.split(|byte| *byte == 0).any(|arg| arg == b"__switch"),

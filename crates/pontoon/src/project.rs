@@ -362,14 +362,12 @@ impl Project {
         }
         if run_dir.is_some() {
             for net in self.switched_networks() {
-                let files = self.switch_files(net)?;
-                for path in [files.socket, files.gateway] {
-                    if path.as_os_str().len() > UNIX_PATH_MAX {
-                        problems.push(format!(
-                            "socket path {} exceeds {UNIX_PATH_MAX} bytes — use a shorter project or network name",
-                            path.display()
-                        ));
-                    }
+                let path = self.switch_files(net)?.socket;
+                if path.as_os_str().len() > UNIX_PATH_MAX {
+                    problems.push(format!(
+                        "socket path {} exceeds {UNIX_PATH_MAX} bytes — use a shorter project or network name",
+                        path.display()
+                    ));
                 }
             }
         }

@@ -86,6 +86,177 @@ fn frames_flood_until_learned_then_go_to_one_port_and_strangers_are_ignored() {
     child.wait().unwrap();
 }
 
+const GATEWAY_MAC: [u8; 6] = [0x9a, 0x55, 0x9a, 0x55, 0x9a, 0x55];
+const GATEWAY_IP: [u8; 4] = [10, 30, 0, 254];
+
+fn arp_request(sender: ([u8; 6], [u8; 4]), target: [u8; 4]) -> Vec<u8> {
+    let mut payload = vec![0, 1, 8, 0, 6, 4, 0, 1];
+    payload.extend(sender.0);
+    payload.extend(sender.1);
+    payload.extend([0; 6]);
+    payload.extend(target);
+    frame([0xff; 6], sender.0, &payload)
+}
+
+/// A UDP DNS query for `localhost.` from `source` to the gateway's port 53.
+fn dns_query(mac: [u8; 6], source: [u8; 4], id: u16) -> Vec<u8> {
+    let mut dns = id.to_be_bytes().to_vec();
+    dns.extend([1, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+    dns.extend(b"\x09localhost\x00");
+    dns.extend([0, 1, 0, 1]);
+    let udp_length = u16::try_from(8 + dns.len()).unwrap();
+    let mut ip = vec![0x45, 0];
+    ip.extend((20 + udp_length).to_be_bytes());
+    ip.extend([0, 1, 0x40, 0, 64, 17, 0, 0]);
+    ip.extend(source);
+    ip.extend(GATEWAY_IP);
+    let sum = ip
+        .chunks(2)
+        .map(|pair| u32::from(u16::from_be_bytes([pair[0], pair[1]])))
+        .sum::<u32>();
+    let folded = (sum & 0xffff) + (sum >> 16);
+    let checksum = !u16::try_from((folded & 0xffff) + (folded >> 16)).unwrap();
+    ip[10..12].copy_from_slice(&checksum.to_be_bytes());
+    ip.extend(40053_u16.to_be_bytes());
+    ip.extend(53_u16.to_be_bytes());
+    ip.extend(udp_length.to_be_bytes());
+    ip.extend([0, 0]);
+    ip.extend(dns);
+    let mut out = Vec::new();
+    out.extend(GATEWAY_MAC);
+    out.extend(mac);
+    out.extend([0x08, 0x00]);
+    out.extend(ip);
+    out
+}
+
+/// The frames `socket` receives within `within`.
+fn all_received(socket: &UnixDatagram, within: Duration) -> Vec<Vec<u8>> {
+    let deadline = Instant::now() + within;
+    let mut frames = Vec::new();
+    while Instant::now() < deadline {
+        if let Some(frame) = received(socket) {
+            frames.push(frame);
+        }
+    }
+    frames
+}
+
+/// The pids of the processes whose parent is `parent`.
+fn children(parent: u32) -> Vec<u32> {
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| {
+            std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+                stat.rsplit_once(") ")
+                    .and_then(|(_, rest)| rest.split_whitespace().nth(1)?.parse::<u32>().ok())
+                    == Some(parent)
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn an_egress_switch_puts_passt_behind_it_as_254_and_keeps_its_quirks_from_the_vms() {
+    let passt_present = Command::new("passt")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if !passt_present {
+        println!("skipped: needs passt");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (port(dir.path(), "a.sock"), port(dir.path(), "b.sock"));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pontoon"))
+        .args(["__switch", "test", "wan"])
+        .arg(dir.path())
+        .args(["--egress", "10.30.0.0/24", "--"])
+        .args([dir.path().join("a.sock"), dir.path().join("b.sock")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The pidfile is written once the gateway has started.
+    let pidfile = dir.path().join("wan.pid");
+    let deadline = Instant::now() + WAIT;
+    while std::fs::read_to_string(&pidfile).map_or(true, |text| text.trim().is_empty()) {
+        if let Some(status) = child.try_wait().unwrap() {
+            let mut error = String::new();
+            std::io::Read::read_to_string(child.stderr.as_mut().unwrap(), &mut error).unwrap();
+            if error.contains("user namespaces") {
+                println!("skipped: passt cannot start here: {error}");
+                return;
+            }
+            panic!("the switch exited with {status}: {error}");
+        }
+        assert!(Instant::now() < deadline, "the switch never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let switch = dir.path().join("wan.sock");
+    let gateways = children(child.id());
+    assert_eq!(gateways.len(), 1, "one passt under the switch");
+    let (mac_a, ip_a) = ([2, 0, 0, 0, 0, 0xa], [10, 30, 0, 2]);
+    let ip_b = [10, 30, 0, 3];
+
+    assert!(
+        all_received(&a, Duration::from_millis(500))
+            .iter()
+            .all(|frame| frame[6..12] != GATEWAY_MAC),
+        "passt's own ARP requests, the host's LAN neighbours among them, reach no VM"
+    );
+
+    a.send_to(&arp_request((mac_a, ip_a), GATEWAY_IP), &switch)
+        .unwrap();
+    let reply = all_received(&a, Duration::from_millis(500));
+    assert!(
+        reply.iter().any(|frame| frame[0..6] == mac_a
+            && frame[6..12] == GATEWAY_MAC
+            && frame[20..22] == [0, 2]
+            && frame[28..32] == GATEWAY_IP),
+        "the gateway answers ARP for .254: {reply:02x?}"
+    );
+    assert!(
+        received(&b).is_some(),
+        "the broadcast request also floods to the other VM"
+    );
+
+    a.send_to(&arp_request((mac_a, ip_a), ip_b), &switch)
+        .unwrap();
+    assert!(
+        all_received(&a, Duration::from_millis(500))
+            .iter()
+            .all(|frame| frame[6..12] != GATEWAY_MAC),
+        "passt never answers for another VM's address"
+    );
+    while received(&b).is_some() {}
+
+    a.send_to(&dns_query(mac_a, ip_a, 0x5a5a), &switch).unwrap();
+    let answers = all_received(&a, Duration::from_secs(3));
+    assert!(
+        answers.iter().any(|frame| frame.len() > 44
+            && frame[0..6] == mac_a
+            && frame[23] == 17
+            && frame[26..30] == GATEWAY_IP
+            && frame[34..36] == 53_u16.to_be_bytes()
+            && frame[42..44] == 0x5a5a_u16.to_be_bytes()),
+        "DNS to .254 is answered through the host's resolver"
+    );
+    assert_eq!(received(&b), None, "the answer goes to the asker alone");
+
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let deadline = Instant::now() + WAIT;
+    while std::path::Path::new(&format!("/proc/{}", gateways[0])).exists() {
+        assert!(Instant::now() < deadline, "passt outlived its switch");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn a_switch_exits_once_its_socket_is_removed_and_a_second_one_fails() {
     let dir = tempfile::tempdir().unwrap();

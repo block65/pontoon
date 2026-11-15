@@ -373,11 +373,20 @@ impl<W: Write> Report<'_, W> {
                 .socket_networks()
                 .any(|net| compose.network_flag(net, "egress"))
             {
+                let installed = on_path(crate::switch::PASST);
                 self.check(
-                    "qemu has the user network backend (libslirp, for egress)",
-                    backends.iter().any(|name| name == "user"),
-                    "install a QEMU built with libslirp, or give egress networks `host: true`",
+                    "passt in PATH (the egress gateway)",
+                    installed,
+                    "install passt, or give egress networks `host: true`",
                 )?;
+                if installed {
+                    self.check(
+                        "passt starts (it sandboxes itself in unprivileged user namespaces)",
+                        crate::switch::passt_starts().is_ok(),
+                        "allow unprivileged user namespaces (on Ubuntu, AppArmor restricts them), \
+                         or give egress networks `host: true`",
+                    )?;
+                }
             }
             let queue = std::fs::read_to_string(MAX_DGRAM_QLEN)
                 .ok()

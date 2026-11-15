@@ -49,7 +49,8 @@ request's headers or URL, would carry the token where it is not bound: that
 request is refused and logged. Bodies are not scanned. What the proxy can
 reach is the `wan` network's concern; that includes the proxy VM itself, by
 its own address or `127.0.0.1`. The proxy resolves names through
-`PROXY_NAMESERVER` in the proxy service's environment, default `1.1.1.1`.
+`PROXY_NAMESERVER` in the proxy service's environment, else through `wan`'s
+gateway, which forwards them to the host's own resolver.
 
 The proxy binary is not configured anywhere: the stdlib `http-proxy` layer
 names it, and `pontoon build` builds it from the source pontoon carries. The

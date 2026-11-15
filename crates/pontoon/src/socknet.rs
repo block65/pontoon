@@ -22,7 +22,7 @@ use crate::paths::{ensure_dir, give_to_owner};
 use crate::project::Project;
 use crate::spawn::{RunAs, SELF_EXE, await_pidfile, spawn};
 use crate::switch::{Files, Options, Segment, parse_mac};
-use crate::vmstate::{VmState, lock_holder, proc_cmdline, qemu_name_of, qemu_processes};
+use crate::vmstate::{VmState, lock_holder, proc_cmdline};
 use crate::yaml::Node;
 
 /// The runtime subdirectory holding the project's switch files. No service
@@ -106,17 +106,19 @@ impl Project {
             .join(format!("{network}.log")))
     }
 
-    /// The pid of the gateway QEMU of `network`'s switch, a child of the switch.
+    /// The pid of the gateway of `network`'s switch: its child passt (which
+    /// may run as `passt.avx2` and the like, the binary passt picks for the CPU).
     #[must_use]
     pub fn gateway_pid(&self, network: &str) -> Option<i32> {
         let switch = self.switch_pid(network)?;
-        let name = format!("pontoon-gateway.{}.{network}", self.name);
-        qemu_processes()
-            .into_iter()
-            .find(|(pid, argv)| {
-                qemu_name_of(argv) == Some(name.as_str()) && parent_pid(*pid) == Some(switch)
+        std::fs::read_dir("/proc")
+            .ok()?
+            .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<i32>().ok())
+            .find(|&pid| {
+                parent_pid(pid) == Some(switch)
+                    && std::fs::read_to_string(format!("/proc/{pid}/comm"))
+                        .is_ok_and(|comm| comm.starts_with(crate::switch::PASST))
             })
-            .map(|(pid, _)| pid)
     }
 
     /// What `network`'s switch runs with, as the configuration stands.
