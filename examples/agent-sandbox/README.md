@@ -3,12 +3,12 @@
 A VM to run a coding agent in, whose only way out is a gateway that answers
 DNS for an allowlist of names, drops everything else at its firewall, and
 decrypts the agent's TLS to log each request before passing it on. A third VM
-stands in for the internet. Also a test fixture: `test_agent_sandbox.py`
+stands in for the internet. Also a test fixture: [agent_sandbox.rs](../../crates/pontoon/tests/e2e/agent_sandbox.rs)
 checks it end to end.
 
 ```
-       sandbox 10.20.10.0/24 (internal)               wan 10.20.11.0/24 (internal)
-agent .10 ── bridge ── .1 eth0  gateway  eth1 .1 ── bridge ── .10 inet
+       sandbox 10.20.10.0/24                          wan 10.20.11.0/24
+agent .10 ── sockets ── .1 eth0  gateway  eth1 .1 ── sockets ── .10 inet
  default via .1           dnsmasq :53 (allowlist)            allowed.test, denied.test
  nameserver .1            nginx :443 (decrypts, re-encrypts)  (HTTPS :443, HTTP :80)
  trusts the sandbox CA    tcp/443 from eth0: DNAT to itself
@@ -49,14 +49,15 @@ agent's link. The policy is the images' own, from the example's layers:
 - `inet` serves `allowed.test` and `denied.test` over HTTPS with certificates
   from the public CA, and both over plain HTTP on port 80.
 
-Both networks are `internal`: the host holds no address on either, so nothing
-in the example reaches the host or the real internet.
+The host has no address on either network, and neither has `egress`, so
+nothing in the example reaches the host or the real internet. Both are
+`internal: true`, which matters only with `host: true`.
 To put gateway on the real internet, replace `wan` with a network that has
 `egress: true` (see the README's Internet egress), give gateway's attachment
-the host's `.254` as its `gateway`, and point dnsmasq at a public resolver
+that subnet's `.254` as its `gateway`, and point dnsmasq at a public resolver
 instead of inet.
 
-The examples share the kernel built in `../single/vm/build/`.
+The examples share the kernel built in `../../target/examples/kernel/`.
 
 ## Why nginx
 
@@ -100,9 +101,8 @@ then copy each `.crt` and `.key` to the path above it replaces.
 
 ```sh
 cd examples/agent-sandbox
-pontoon build-kernel                    # one-time, into ../single/vm/build/, shared
+pontoon build-kernel                    # one-time, into ../../target/examples/kernel/, shared
 pontoon build
-sudo pontoon network up    # both bridges and the four TAPs; no host address on either
 pontoon up
 pontoon exec agent "curl -sS https://allowed.test/"           # served by inet, through gateway
 pontoon exec agent "curl -sS https://denied.test/"            # Could not resolve host
@@ -144,34 +144,10 @@ pontoon exec gateway "iptables -L -v -n; iptables -t nat -L PREROUTING -v -n"
 Both logs and the capture stay after `pontoon down`; a later `pontoon up`
 starts them afresh.
 
-## Check
+## Integration tests
 
-From the repository root, with the network up as in Run:
-
-```sh
-just examples agent-sandbox
-```
-
-The check runs the example as project `agent-sandbox`. It asserts:
-
-- each VM is healthy;
-- agent resolves through gateway, routes by default through it, has the
-  sandbox CA in its bundle and the CA variables in its environment;
-- agent fetches a token written into inet that boot from
-  `https://allowed.test/`, verifying the certificate against the sandbox CA
-  alone; gateway's DNAT counter rises and its log holds the decrypted request
-  with inet as upstream; agent's pcap holds the connection to inet's address
-  with `allowed.test` in its ClientHello and the token nowhere in the clear;
-- a `Host: denied.test` request over an `allowed.test` connection gets 421;
-- `denied.test` fails to resolve, and gateway logs the NXDOMAIN;
-- HTTPS to inet's bare address, or to it as `denied.test`, fails the
-  handshake at gateway;
-- plain HTTP to inet's address, which gateway itself reaches, times out from
-  agent while the FORWARD DROP counter rises, and a DNS query to any other
-  server goes unanswered;
-- agent's capture exists and holds its traffic;
-- doctor passes at each VM's memory, and each keeps at least 15 MB available
-  after the checks' traffic.
+This topology is used by [the integration suite](../../crates/pontoon/tests/e2e/README.md).
+Run `just integration agent-sandbox` from the repository root.
 
 ## What agent can reach
 
@@ -181,7 +157,7 @@ The check runs the example as project `agent-sandbox`. It asserts:
 | any address, tcp 443 | gateway's nginx | DNAT; served only for a name gateway holds a certificate for |
 | inet, or any other address, on any other port | no | dropped in FORWARD |
 | gateway on any other port | no | dropped in INPUT |
-| the host | no | both networks are internal |
+| the host | no | the host has no address on either network |
 | anything over IPv6 beyond the sandbox link | no | gateway does not forward IPv6 |
 
 Root on agent can change its own resolver and trust store, but not what
@@ -191,5 +167,4 @@ gateway lets through. Root on gateway is outside the sandbox.
 
 ```sh
 pontoon down
-sudo pontoon network down
 ```

@@ -6,13 +6,13 @@ and masquerades onto. site B's router filters statefully: it lets one
 connection in from site A, app-a to db-b's postgres, passes its replies, and
 drops and counts everything else, including any connection site B starts
 towards site A. Also a test fixture:
-`test_two_sites.py` checks it end to end.
+[two_sites.rs](../../crates/pontoon/tests/e2e/two_sites.rs) checks it end to end.
 
 ```
-          up 10.20.5.0/24 (host .254)
- inet .10 ──── bridge ──── .1 eth2
+          up 10.20.5.0/24
+ inet .10 ──── sockets ─── .1 eth2
                                 router-a eth1 .1 ── p2p 10.20.8.0/30 ── .2 eth0 router-b
- app-a .10 ─── bridge ──── .1 eth0      (link: socketpair, no bridge)             eth1 .1 ── bridge ─┬─ db-b .10 (postgres :5432)
+ app-a .10 ─── sockets ─── .1 eth0      (link: socketpair)                        eth1 .1 ── switch ─┬─ db-b .10 (postgres :5432)
           site-a 10.20.6.0/24                                               site-b 10.20.7.0/24     └─ svc-b .20 (httpd :80)
 
  router-a: MASQUERADE out eth2 only        router-b: ACCEPT established; NEW 10.20.6.10 → 10.20.7.10:5432; DROP the rest, both ways
@@ -42,23 +42,23 @@ before their healthchecks can pass:
   not a reply and meets the DROP out of eth0. Both counters show in
   `iptables -L FORWARD -v`.
 
-The sites are `internal: true`: the host holds no address on either bridge. The
-host holds 10.20.5.254 on `up`. p2p is a link network, a socketpair
+The host has no address on any of the networks. The sites are
+`internal: true`, which matters only with `host: true`, where it keeps the
+host's address off their bridges. p2p is a link network, a socketpair
 pontoon makes when it launches the two routers, one end handed to each QEMU,
-with no bridge and no socket file. inet has no route to
+with no socket file. inet has no route to
 either site, so its replies reach app-a only because router-a rewrote the
 source. Postgres takes `POSTGRES_*` from db-b's environment and app-a's libpq
 takes `PG*` from its own, both from `.env` beside `pontoon.yml`.
 
-The examples share the kernel built in `../single/vm/build/`.
+The examples share the kernel built in `../../target/examples/kernel/`.
 
 ## Run
 
 ```sh
 cd examples/two-sites
-pontoon build-kernel                    # one-time, into ../single/vm/build/, shared
+pontoon build-kernel                    # one-time, into ../../target/examples/kernel/, shared
 pontoon build
-sudo pontoon -p two-sites network up    # three bridges and their TAPs; no host address on the sites
 pontoon up
 pontoon exec app-a "psql -tAc 'select inet_client_addr()'"     # 10.20.6.10: no NAT between the sites
 pontoon exec app-a "wget -T 2 -qO- http://10.20.7.20/"          # dropped at router-b
@@ -69,49 +69,13 @@ tcpdump -r ~/.local/state/pontoon/two-sites/inet/up.pcap -n tcp port 80         
 tcpdump -r ~/.local/state/pontoon/two-sites/router-b/p2p.pcap -n tcp port 5432   # sources are 10.20.6.10
 ```
 
-## Check
+## Integration tests
 
-From the repository root, with the network up as in Run:
-
-```sh
-just examples two-sites
-```
-
-The check runs the example as project `two-sites`. It
-asserts:
-
-- each VM was launched by this `up`, is healthy and holds exactly its addresses;
-- every VM's IPv4 routes are exactly the connected, default and `net.route`
-  routes `pontoon.yml` declares, and inet has no route to either site;
-- both routers forward IPv4 and not IPv6; router-a's only NAT rule is the
-  MASQUERADE out eth2, router-b has no NAT and exactly its established, allow
-  and two drop rules;
-- app-a reads a row written into db-b that boot, postgres's
-  `inet_client_addr()` names app-a's own address, router-b's allow counter
-  rises and router-a's MASQUERADE counter does not, and the p2p and db-b
-  captures hold the connection from app-a's address;
-- no frame on the link carries router-a's site-a or up address;
-- app-a's request to svc-b:80 fails while db-b, on svc-b's own LAN, fetches
-  it; router-b's DROP counter rises, its p2p capture holds the request and its
-  site-b capture does not; a ping from app-a to db-b is dropped and counted too;
-- the replies to app-a's query pass router-b by its RELATED,ESTABLISHED rule
-  without meeting the DROP towards site A, while a connection db-b starts to
-  app-a is dropped and counted by it and never leaves on p2p;
-- app-a fetches a token from inet, router-a's MASQUERADE counter rises, the up
-  captures hold the request from router-a's up address and MAC, and app-a's
-  address appears in no IPv4 frame on up;
-- the link is one connected pair of unnamed Unix sockets, each end held by
-  one router's QEMU at the descriptor its command line names, with no socket
-  file for anything else to reach; neither router's QEMU listens on anything
-  but its own VM's channels, nor on TCP, and no QEMU of the project listens on
-  a non-loopback address;
-- the site bridges and their TAPs hold no host address and have IPv6 off;
-- `pontoon doctor` passes at the configured memory and each VM keeps at least
-  15 MB available after the checks' traffic.
+This topology is used by [the integration suite](../../crates/pontoon/tests/e2e/README.md).
+Run `just integration two-sites` from the repository root.
 
 ## Tear down
 
 ```sh
 pontoon down
-sudo pontoon -p two-sites network down
 ```

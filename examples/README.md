@@ -1,0 +1,40 @@
+# Runnable VM examples
+
+These directories contain `pontoon.yml` topologies and their guest layers.
+Each maintained `pontoon.yml` declares the shared project JSON Schema through
+a YAML language-server comment. The schema also includes proposed fields;
+editor validation does not imply runtime support for those fields.
+Configuration design proposals live in
+[docs/design/configuration](../docs/design/configuration/README.md); their
+[JSON Schemas](../schemas/README.md) describe proposed behavior.
+
+| Example | Purpose |
+|---|---|
+| `single` | One VM and basic lifecycle checks |
+| `quickstart` | Two-VM topology |
+| `app-db` | Application and database |
+| `cache-cluster` | Cache cluster |
+| `nat-office` | Router and internet egress |
+| `two-sites` | Networks joined through routers |
+| `shared-egress` | Central `config.yml`: Claude Code consumers sharing one intercepting proxy, each with its own isolated attachment, sentinel and credential |
+| `agent-sandbox` | Existing nginx/firewall isolation fixture with a simulated internet VM |
+
+`agent-sandbox` does not use the proposed central configuration or the new
+Rust HTTP proxy. Its README documents its topology and checks.
+
+## Integration tests
+
+The [integration suite](../crates/pontoon/tests/e2e/README.md) tests Pontoon using these
+topologies. It is the `e2e` cargo test target in `crates/pontoon/tests/e2e/`.
+Run `just integration` for all topologies or `just integration two-sites` for one.
+
+## Superseded prototype
+
+The previous Claude prototype and its generated artifacts are archived under
+the repository’s ignored `.local/superseded-composition/` directory. Its saved
+configurations retain historical paths and require adjustment before reuse.
+
+## Build output
+
+Each topology sets `build.directory` to `target/examples/<name>/` at the
+repository root. The shared kernel lives in `target/examples/kernel/`.

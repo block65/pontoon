@@ -1,11 +1,19 @@
 # Single
 
-One 64 MB web VM on one bridge, reached from the host. Also a test fixture:
-`test_single.py` checks it end to end.
+One 64 MB web VM on one network. Also a test fixture:
+[single.rs](../../crates/pontoon/tests/e2e/single.rs) checks it end to end.
 
 ```
-host 10.20.1.254 ── bridge (single) ── single-web 10.20.1.10 (httpd :80)
+single 10.20.1.0/24 ── single-web 10.20.1.10 (httpd :80)
 ```
+
+The host has no address on the network and cannot reach single-web over IP;
+`pontoon exec` and `pontoon console` reach it over their own channels.
+
+`/home/pontoon` is the `home` volume, kept in
+`~/.local/state/pontoon/single/volumes/home` across `restart` and `down`, and
+seeded on first use with the image's `/home/pontoon/.ashrc`. `pontoon down
+--purge` removes it.
 
 ## Run
 
@@ -13,30 +21,17 @@ host 10.20.1.254 ── bridge (single) ── single-web 10.20.1.10 (httpd :80)
 cd examples/single
 pontoon build-kernel       # one-time
 pontoon build
-sudo pontoon network up    # create the bridge and the VM's TAP
 pontoon up                 # blocks until the healthcheck passes
-curl http://10.20.1.10/
+pontoon exec single-web "wget -qO- http://10.20.1.10/"
 ```
 
-## Check
+## Integration tests
 
-From the repository root, with the network up as in Run:
-
-```sh
-just examples single
-```
-
-The check runs the example as project `single`, as a manual run from its
-directory does, so it touches no other pontoon project. It builds the example,
-brings it up, asserts the VM is healthy, that `eth0` holds exactly
-`10.20.1.10/24`, that HTTP from the host reaches it, that `pontoon exec`
-round-trips and reports the command's exit status, and that `pontoon restart`
-returns it healthy, then runs `pontoon down`. VM console logs from the run are
-kept in `vm/build/check-logs/`.
+This topology is used by [the integration suite](../../crates/pontoon/tests/e2e/README.md).
+Run `just integration single` from the repository root.
 
 ## Tear down
 
 ```sh
 pontoon down
-sudo pontoon network down
 ```
