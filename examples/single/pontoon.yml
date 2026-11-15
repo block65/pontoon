@@ -29,6 +29,8 @@ services:
         read_only: false
     kernel_args:
       svc.start: web
+    # Its web server on the host: http://127.0.0.1:47180/.
+    ports: ["47180:80"]
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1/"]
       interval: 2s

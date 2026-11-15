@@ -32,6 +32,10 @@ fn range() {
     range.check("ps shows each network's wiring", Range::assert_wiring);
     range.check("exec round-trips", exec_round_trips);
     range.check(
+        "the published port reaches the guest's web server",
+        published_port_serves,
+    );
+    range.check(
         "exec streams 20 MB through the agent without OOM",
         exec_streams,
     );
@@ -274,4 +278,24 @@ fn home_volume(r: &mut Range) {
     r.wait_healthy(VM);
     assert_eq!(r.exec(VM, "cat /home/pontoon/.ashrc"), SEEDED);
     r.exec(VM, "test ! -e /home/pontoon/token");
+}
+
+/// `ports: ["47180:80"]`: the host's 127.0.0.1:47180 reaches the guest's
+/// port 80, and `ps` names the relay.
+fn published_port_serves(r: &mut Range) {
+    use std::io::{Read as _, Write as _};
+    let mut stream =
+        std::net::TcpStream::connect(("127.0.0.1", 47180)).expect("the published port");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    stream
+        .write_all(b"GET / HTTP/1.0\r\nHost: x\r\n\r\n")
+        .unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).unwrap();
+    assert!(reply.starts_with("HTTP/1."), "{reply}");
+    assert!(reply.contains(" 200 "), "{reply}");
+    let ps = r.report(&["ps"]);
+    assert!(ps.contains("ports 127.0.0.1:47180→80 (relay pid="), "{ps}");
 }

@@ -35,6 +35,13 @@
       "kernel_args": {
         "svc.start": "web"
       },
+      "ports": [
+        {
+          "target": 80,
+          "published": 47180,
+          "host_ip": "127.0.0.1"
+        }
+      ],
       "healthcheck": {
         "test": "wget -qO- http://127.0.0.1/",
         "interval": 2,
@@ -42,6 +49,7 @@
         "retries": 5,
         "start_period": 1
       },
+      "vsock": true,
       "environment": {
         "PONTOON_PROJECT_DIR": "/single"
       }

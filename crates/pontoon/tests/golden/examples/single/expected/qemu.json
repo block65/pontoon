@@ -44,7 +44,9 @@
     "dgram,id=net0,local.type=unix,local.path={run_root}/single/single-web/net0.sock,remote.type=unix,remote.path={run_root}/single/.net/single.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:00:00",
+    "-device",
+    "vhost-vsock-device,guest-cid=3",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=single-web net.ip=eth0:10.20.1.10/24 mount.9p=m0:/home/pontoon:rw mount.seed=m0 svc.start=web"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=single-web net.ip=eth0:10.20.1.10/24 mount.9p=m0:/home/pontoon:rw mount.seed=m0 pontoon.ports=80 svc.start=web"
   ]
 }
