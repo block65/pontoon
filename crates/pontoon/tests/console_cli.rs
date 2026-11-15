@@ -49,6 +49,7 @@ impl Fixture {
             .env_remove("PONTOON_PROJECT_NAME")
             .env("XDG_RUNTIME_DIR", self.dir.path().join("run"))
             .env("XDG_STATE_HOME", self.dir.path().join("state"))
+            .env("XDG_CONFIG_HOME", self.dir.path().join("config"))
             .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -259,6 +260,7 @@ fn an_unknown_vm_is_refused() {
         .args(["-p", "demo", "console", "nope"])
         .current_dir(fixture.dir.path())
         .env("XDG_RUNTIME_DIR", fixture.dir.path().join("run"))
+        .env("XDG_CONFIG_HOME", fixture.dir.path().join("config"))
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
@@ -324,10 +326,13 @@ fn attach_on_a_terminal(fixture: &Fixture, pty: &Pty) -> (Child, UnixStream) {
     let cooked = pty.lflag();
     assert_eq!(cooked & COOKED, COOKED, "the pty starts cooked");
     let child = fixture.pontoon(Stdio::from(pty.slave.try_clone().unwrap()));
-    let mut guest = accept(&listener);
-    // On a terminal pontoon sends one newline to wake the guest's prompt, once raw.
-    expect_from_pontoon(&mut guest, b"\n");
-    assert_eq!(pty.lflag() & COOKED, 0, "raw while attached");
+    let guest = accept(&listener);
+    // Nothing is sent on attaching, so the terminal turning raw is the sign pontoon is ready.
+    let start = Instant::now();
+    while pty.lflag() & COOKED != 0 {
+        assert!(start.elapsed() < DEADLINE, "the terminal never went raw");
+        thread::sleep(Duration::from_millis(10));
+    }
     (child, guest)
 }
 
@@ -337,7 +342,7 @@ fn ctrl_bracket_on_a_terminal_detaches_and_restores_it() {
     let pty = Pty::open();
     let before = pty.lflag();
     let (mut child, mut guest) = attach_on_a_terminal(&fixture, &pty);
-    // Raw: Ctrl-C and Ctrl-D are bytes for the guest, not signals or EOF.
+    // Raw, and nothing typed for the guest before this: Ctrl-C and Ctrl-D are bytes for the guest, not signals or EOF.
     pty.type_in(b"\x03\x04x");
     expect_from_pontoon(&mut guest, b"\x03\x04x");
     pty.type_in(b"\x1d");

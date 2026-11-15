@@ -8,6 +8,11 @@
 //! pontoon relays the guest's output until the guest has been quiet for
 //! [`LINGER`], as `socat -t` does.
 //!
+//! When stdout is a terminal too, the session runs on its alternate screen
+//! ([`AltScreen`]), as tmux and full-screen editors do: on detach the modes
+//! the guest set are reset and the screen from before comes back. Each
+//! attach makes the guest redraw ([`Resizer`]).
+//!
 //! One `poll` loop serves the socket, stdin and signals, with one buffer. The
 //! only other thread tells the guest the terminal's size ([`Resizer`]).
 
@@ -16,7 +21,7 @@ use std::io::{self, Read as _, Write as _};
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Once, OnceLock, mpsc};
 use std::time::Duration;
 
@@ -29,15 +34,19 @@ use crate::term::ConsoleFilter;
 use crate::yaml::repr_str;
 
 const USAGE: &str = "\
-usage: pontoon console VM
+usage: pontoon console [VM]
 
-Attach to a VM's serial console. Everything typed goes to the guest; Ctrl-]
-detaches. Input from a pipe is sent as it is, and pontoon exits once the
+Attach to a VM's serial console: with no VM, the one named `default`, or the
+project's only VM.
+Everything typed goes to the guest; Ctrl-] detaches. Input from a pipe is sent as it is, and pontoon exits once the
 guest has been quiet for a second after the input ends.
 
 options:
   -h, --help  show this help
 ";
+
+/// The VM `pontoon console` attaches to when none is named.
+pub const DEFAULT_VM: &str = "default";
 
 /// Ctrl-], the byte that ends the session instead of reaching the guest.
 pub const DETACH: u8 = 0x1d;
@@ -54,8 +63,8 @@ const RESIZE_TIMEOUT: Duration = Duration::from_secs(5);
 /// What the `console` command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Parsed {
-    /// Attach to this VM.
-    Attach(String),
+    /// Attach to this VM, or to the default one when none is named.
+    Attach(Option<String>),
     /// Show the usage.
     Help,
 }
@@ -76,8 +85,23 @@ pub fn parse(rest: &[OsString]) -> Result<Parsed, String> {
             _ => return Err(arg.unexpected().to_string()),
         }
     }
-    vm.map(Parsed::Attach)
-        .ok_or_else(|| "a VM is required".to_owned())
+    Ok(Parsed::Attach(vm))
+}
+
+/// The VM to attach to when none is named: the one called `default`, else the
+/// project's only VM.
+///
+/// # Errors
+/// More than one VM and none called `default`.
+fn default_vm(names: &[&str]) -> Result<String> {
+    match names {
+        _ if names.contains(&DEFAULT_VM) => Ok(DEFAULT_VM.to_owned()),
+        [only] => Ok((*only).to_owned()),
+        _ => anyhow::bail!(
+            "cannot pick a VM: none is called {DEFAULT_VM} and the project has {}; name one: pontoon console VM",
+            names.join(", ")
+        ),
+    }
 }
 
 /// How a session ended.
@@ -112,6 +136,10 @@ pub fn main(rest: &[OsString], load: impl FnOnce() -> Result<Project>) -> ExitCo
     };
     let result = load().and_then(|project| {
         project.check_claim()?;
+        let vm = match vm {
+            Some(vm) => vm,
+            None => default_vm(&project.compose.service_names().collect::<Vec<_>>())?,
+        };
         attach(&Guest::of(&project, &vm)?)
     });
     match result {
@@ -143,27 +171,83 @@ fn connect(guest: &Guest) -> Result<UnixStream> {
     }
 }
 
+/// The tmux session `pontoon console` runs in on the host, with its status bar
+/// hidden and its prefix off while attached, so a tmux in the guest has the
+/// whole screen and every key. Dropping it puts both back as they were.
+struct HostTmux {
+    session: String,
+    /// Each option's session-level value before, `None` when it was inherited.
+    saved: Vec<(&'static str, Option<String>)>,
+}
+
+impl HostTmux {
+    const OPTIONS: [(&'static str, &'static str); 2] = [("status", "off"), ("prefix", "None")];
+
+    /// Hand the host tmux over; `None` outside tmux or when tmux will not answer.
+    fn hand_over() -> Option<Self> {
+        std::env::var_os("TMUX")?;
+        let session = tmux(&["display-message", "-p", "#{session_id}"])?;
+        let mut saved = Vec::new();
+        for (name, value) in Self::OPTIONS {
+            let before = tmux(&["show-options", "-qv", "-t", &session, name])?;
+            saved.push((name, Some(before).filter(|value| !value.is_empty())));
+            tmux(&["set-option", "-t", &session, name, value])?;
+        }
+        Some(Self { session, saved })
+    }
+}
+
+impl Drop for HostTmux {
+    fn drop(&mut self) {
+        for (name, before) in &self.saved {
+            let _ = match before {
+                Some(value) => tmux(&["set-option", "-t", &self.session, name, value]),
+                None => tmux(&["set-option", "-u", "-t", &self.session, name]),
+            };
+        }
+    }
+}
+
+/// Run the host's tmux with `args`; its trimmed output, or `None` if it failed.
+fn tmux(args: &[&str]) -> Option<String> {
+    let output = std::process::Command::new("tmux")
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
 fn attach(guest: &Guest) -> Result<Ended> {
     let console = connect(guest)?;
     let signals = SignalPipe::install().context("cannot handle signals")?;
     // SAFETY: isatty only inspects the descriptor.
     let interactive = unsafe { libc::isatty(libc::STDIN_FILENO) } == 1;
+    // Set when the session ran on the alternate screen, which puts the cursor back where it was.
+    let mut restored = false;
     let ended = if interactive {
         eprintln!("Connected to {}. Ctrl-] to detach.", repr_str(&guest.name));
+        let host_tmux = HostTmux::hand_over();
         let raw =
             RawMode::enter(libc::STDIN_FILENO).context("cannot put the terminal in raw mode")?;
+        let screen = AltScreen::enter();
         let resizer = Resizer::start(guest);
-        // A newline prompts the guest's shell or getty to show itself.
-        let ended = (&console)
-            .write_all(b"\n")
-            .context("cannot write to the console")
-            .and_then(|()| relay(&console, &signals, resizer.as_ref()));
+        // Nothing is typed for the guest: a tmux there would put it in its
+        // focused pane. The resize redraws a tmux; a shell shows itself on the first key.
+        let ended = relay(&console, &signals, resizer.as_ref());
+        restored = screen.is_some();
+        drop(screen);
         drop(raw);
+        drop(host_tmux);
         ended
     } else {
         relay(&console, &signals, None)
     };
-    let prefix = if interactive { "\n" } else { "" };
+    let prefix = if interactive && !restored { "\n" } else { "" };
     match ended {
         Ok(Ended::Closed) => eprintln!("{prefix}console: the VM closed its console"),
         Ok(Ended::Signal(_)) | Err(_) => {}
@@ -255,6 +339,10 @@ fn relay(console: &UnixStream, signals: &SignalPipe, resizer: Option<&Resizer>) 
 /// Gives the guest's ttyS0 the host terminal's size, on attach and on each
 /// [`Resizer::resize`], so its shell and editors wrap and redraw to fit.
 ///
+/// On attach it first sets a size one row taller: the kernel signals SIGWINCH
+/// only when the size changes, and a tmux client on ttyS0, which never saw the
+/// last session end, redraws its whole screen only on SIGWINCH.
+///
 /// It goes through the exec agent, never the console, whose input belongs to
 /// whatever runs there. The exec runs on its own thread, so a busy or absent
 /// agent cannot stall the session, and a failure leaves the size as it was.
@@ -270,10 +358,14 @@ impl Resizer {
         std::thread::Builder::new()
             .name("resize".to_owned())
             .spawn(move || {
+                let mut attach = true;
                 while woken.recv().is_ok() {
                     // Only the latest size matters.
                     while woken.try_recv().is_ok() {}
-                    let Some(line) = window_size(libc::STDIN_FILENO).and_then(stty_line) else {
+                    let Some(size) = window_size(libc::STDIN_FILENO) else {
+                        continue;
+                    };
+                    let Some(line) = stty_line(size, std::mem::take(&mut attach)) else {
                         continue;
                     };
                     let command = Command {
@@ -302,13 +394,18 @@ fn window_size(fd: RawFd) -> Option<libc::winsize> {
     (unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &raw mut size) } == 0).then_some(size)
 }
 
-/// The guest command that gives ttyS0 `size`, or `None` for a terminal that reports no size.
-fn stty_line(size: libc::winsize) -> Option<String> {
-    (size.ws_row > 0 && size.ws_col > 0).then(|| {
-        format!(
-            "stty -F /dev/ttyS0 rows {} cols {}",
-            size.ws_row, size.ws_col
-        )
+/// The guest command that gives ttyS0 `size`, or `None` for a terminal that
+/// reports no size. With `nudge`, it sets one row more first, so the size
+/// changes, and the guest redraws, even when it already was `size`.
+fn stty_line(size: libc::winsize, nudge: bool) -> Option<String> {
+    let (rows, cols) = (size.ws_row, size.ws_col);
+    if rows == 0 || cols == 0 {
+        return None;
+    }
+    let set = format!("stty -F /dev/ttyS0 rows {rows} cols {cols}");
+    Some(match rows.checked_add(1) {
+        Some(taller) if nudge => format!("stty -F /dev/ttyS0 rows {taller} cols {cols}; {set}"),
+        _ => set,
     })
 }
 
@@ -378,9 +475,72 @@ static HOOK: Once = Once::new();
 static SAVED_TTY: OnceLock<(RawFd, libc::termios)> = OnceLock::new();
 
 fn restore_saved_tty() {
+    leave_alt_screen();
     if let Some((fd, saved)) = SAVED_TTY.get() {
         // SAFETY: saved is a termios tcgetattr filled.
         unsafe { libc::tcsetattr(*fd, libc::TCSADRAIN, saved) };
+    }
+}
+
+/// Whether stdout is on the alternate screen, for the panic hook as well as [`AltScreen`].
+static ALT_SCREEN: AtomicBool = AtomicBool::new(false);
+
+/// Switches to the alternate screen, saving the cursor.
+const ENTER_ALT_SCREEN: &[u8] = b"\x1b[?1049h";
+
+/// Undoes what a guest may have set and leaves the alternate screen, restoring
+/// the cursor: mouse tracking in every encoding, focus events, bracketed paste,
+/// application cursor keys and keypad, modifyOtherKeys, a hidden or restyled
+/// cursor, insert mode and lost autowrap, the scroll region, the G0 character
+/// set and the colours.
+const LEAVE_ALT_SCREEN: &[u8] =
+    b"\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1015l\
+\x1b[?1004l\x1b[?2004l\x1b[?1l\x1b>\x1b[>4m\x1b[?25h\x1b[0 q\x1b[4l\x1b[?7h\x1b[r\x1b(B\x1b[0m\
+\x1b[?1049l";
+
+fn leave_alt_screen() {
+    if ALT_SCREEN.swap(false, Ordering::Relaxed) {
+        write_stdout(LEAVE_ALT_SCREEN);
+    }
+}
+
+/// Write straight to stdout's descriptor, past [`io::stdout`]'s buffer and
+/// lock, which a panicking thread may hold.
+fn write_stdout(mut bytes: &[u8]) {
+    while !bytes.is_empty() {
+        // SAFETY: bytes is valid for reads of bytes.len() bytes.
+        let wrote = unsafe { libc::write(libc::STDOUT_FILENO, bytes.as_ptr().cast(), bytes.len()) };
+        match usize::try_from(wrote) {
+            Ok(wrote) if wrote > 0 => bytes = &bytes[wrote..],
+            _ if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => {}
+            _ => return,
+        }
+    }
+}
+
+/// The host terminal on its alternate screen, given back as it was when this
+/// is dropped, or by the panic hook [`RawMode`] installs.
+#[must_use]
+struct AltScreen(());
+
+impl AltScreen {
+    /// Switch to the alternate screen; `None` when stdout is not a terminal.
+    fn enter() -> Option<Self> {
+        // SAFETY: isatty only inspects the descriptor.
+        if unsafe { libc::isatty(libc::STDOUT_FILENO) } != 1 {
+            return None;
+        }
+        let _ = io::stdout().flush();
+        ALT_SCREEN.store(true, Ordering::Relaxed);
+        write_stdout(ENTER_ALT_SCREEN);
+        Some(Self(()))
+    }
+}
+
+impl Drop for AltScreen {
+    fn drop(&mut self) {
+        let _ = io::stdout().flush();
+        leave_alt_screen();
     }
 }
 
@@ -438,12 +598,21 @@ mod tests {
     fn console_takes_one_vm() {
         assert_eq!(
             parse(&words(&["web"])),
-            Ok(Parsed::Attach("web".to_owned()))
+            Ok(Parsed::Attach(Some("web".to_owned())))
         );
         assert_eq!(parse(&words(&["-h"])), Ok(Parsed::Help));
-        assert!(parse(&words(&[])).is_err());
+        assert_eq!(parse(&words(&[])), Ok(Parsed::Attach(None)));
         assert!(parse(&words(&["web", "db"])).is_err());
         assert!(parse(&words(&["--bogus", "web"])).is_err());
+    }
+
+    #[test]
+    fn no_vm_named_means_default_then_the_only_one() {
+        assert_eq!(default_vm(&["db", "default"]).unwrap(), "default");
+        assert_eq!(default_vm(&["web"]).unwrap(), "web");
+        let error = default_vm(&["web", "db"]).unwrap_err().to_string();
+        assert!(error.starts_with("cannot pick a VM"), "{error}");
+        assert!(error.contains("web, db"), "{error}");
     }
 
     fn size(rows: u16, cols: u16) -> libc::winsize {
@@ -458,10 +627,22 @@ mod tests {
     #[test]
     fn resize_sets_ttys0_to_the_host_size() {
         assert_eq!(
-            stty_line(size(25, 123)).as_deref(),
+            stty_line(size(25, 123), false).as_deref(),
             Some("stty -F /dev/ttyS0 rows 25 cols 123")
         );
-        assert_eq!(stty_line(size(0, 80)), None);
-        assert_eq!(stty_line(size(24, 0)), None);
+        assert_eq!(stty_line(size(0, 80), false), None);
+        assert_eq!(stty_line(size(24, 0), true), None);
+    }
+
+    #[test]
+    fn attach_changes_the_size_before_setting_it() {
+        assert_eq!(
+            stty_line(size(25, 123), true).as_deref(),
+            Some("stty -F /dev/ttyS0 rows 26 cols 123; stty -F /dev/ttyS0 rows 25 cols 123")
+        );
+        assert_eq!(
+            stty_line(size(u16::MAX, 80), true).as_deref(),
+            Some("stty -F /dev/ttyS0 rows 65535 cols 80")
+        );
     }
 }
