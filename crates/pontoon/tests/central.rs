@@ -748,6 +748,25 @@ fn a_pontoon_yml_takes_mounts_but_no_inputs() {
 }
 
 #[test]
+fn cli_ps_says_which_configuration_and_mapping_a_directory_runs_under() {
+    let fixture = Fixture::new();
+    fixture.config(CONFIG);
+    let out = fixture.pontoon(&["ps"], "work/widget/sub/deep", &[]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let first = stdout.lines().next().unwrap_or_default();
+    assert_eq!(
+        first,
+        format!(
+            "config: {} → plain (mapped from {})",
+            fixture.path("config/pontoon/config.yml").display(),
+            fixture.path("work/widget/sub").display()
+        ),
+        "{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
 fn cli_a_mapped_directory_needs_no_pontoon_yml_and_overrides_one() {
     let fixture = Fixture::new();
     fixture.config(CONFIG);

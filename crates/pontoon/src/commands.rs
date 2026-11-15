@@ -6,6 +6,7 @@
 
 use std::ffi::OsString;
 use std::fmt;
+use std::io::Write as _;
 
 use anyhow::Result;
 
@@ -116,6 +117,13 @@ pub fn run(project: &Project, command: &str, args: Vec<OsString>, env: &Environ)
     };
     let mut stdout = std::io::stdout().lock();
     let mut stderr = std::io::stderr().lock();
+    if let Some(line) = mapping_line(project, env) {
+        match command {
+            "up" | "start" | "restart" => writeln!(stderr, "{line}")?,
+            "ps" => writeln!(stdout, "{line}")?,
+            _ => {}
+        }
+    }
     let result = match command {
         "up" => crate::launch::up(project, &options.vms, &caller, &mut stderr),
         "start" => crate::launch::start(project, &options.vms, &caller, &mut stderr),
@@ -149,6 +157,25 @@ pub fn run(project: &Project, command: &str, args: Vec<OsString>, env: &Environ)
         Err(error) if crate::logs::is_broken_pipe(&error) => Ok(()),
         other => other,
     }
+}
+
+/// For a central project, which configuration it comes from:
+/// `config: ~/.config/pontoon/config.yml → rust-agent (mapped from ~/src/app)`,
+/// with the owner's home written as `~`. A pontoon.yml project has none.
+fn mapping_line(project: &Project, env: &Environ) -> Option<String> {
+    let central = project.compose.central.as_ref()?;
+    let home = crate::paths::owner_home(env);
+    let show = |path: &std::path::Path| crate::paths::tilde(path, home.as_deref());
+    let config = show(&project.compose.path);
+    Some(if central.directory.as_os_str().is_empty() {
+        format!("config: {config} → {}", central.project)
+    } else {
+        format!(
+            "config: {config} → {} (mapped from {})",
+            central.project,
+            show(&central.directory)
+        )
+    })
 }
 
 #[cfg(test)]

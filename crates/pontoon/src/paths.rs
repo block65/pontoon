@@ -356,3 +356,13 @@ pub fn give_to_owner(path: &Path, owner: Option<(u32, u32)>) -> Result<()> {
     }
     Ok(())
 }
+
+/// `path` for display, with `home` written as `~`.
+#[must_use]
+pub fn tilde(path: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}

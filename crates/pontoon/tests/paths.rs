@@ -5,7 +5,7 @@ use std::path::Path;
 use pontoon::environ::Environ;
 use pontoon::paths::{
     expand_home, getuid, has_dot_component, owner_home_as, resolve, runtime_root_as,
-    runtime_root_under, state_root, state_root_as, valid_hostname, valid_name,
+    runtime_root_under, state_root, state_root_as, tilde, valid_hostname, valid_name,
 };
 
 fn env(pairs: &[(&str, &str)]) -> Environ {
@@ -193,4 +193,17 @@ fn dot_components_are_found_wherever_they_are() {
     for path in ["/a/b", "/a/..b", "/a/b.", "/a/.hidden", "/a//b"] {
         assert!(!has_dot_component(path), "{path}");
     }
+}
+
+#[test]
+fn a_path_under_the_home_shows_as_tilde_and_only_whole_components_count() {
+    let home = Some(Path::new("/home/someone"));
+    assert_eq!(tilde(Path::new("/home/someone"), home), "~");
+    assert_eq!(tilde(Path::new("/home/someone/a/b"), home), "~/a/b");
+    assert_eq!(
+        tilde(Path::new("/home/someone2/a"), home),
+        "/home/someone2/a"
+    );
+    assert_eq!(tilde(Path::new("/etc/x"), home), "/etc/x");
+    assert_eq!(tilde(Path::new("/home/someone/a"), None), "/home/someone/a");
 }
