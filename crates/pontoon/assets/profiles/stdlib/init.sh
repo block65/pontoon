@@ -281,6 +281,12 @@ fi
 
 # Interactive shell on the serial console (ttyS0), respawned on exit. Opened
 # read-write: tmux and the like draw through stdin.
+#
+# `set +e` first: the shell exits with its last command's status, so leaving
+# it after any failed command (a `tmux attach` with no session, a typo) would
+# otherwise end PID 1 under errexit and panic the kernel. Nothing past this
+# point may end init.
+set +e
 while true; do
     setsid -c sh -c "stty sane; stty echo; $console_shell" <> /dev/ttyS0 >&0 2>&0
     echo "Shell exited, respawning..." > /dev/ttyS0
