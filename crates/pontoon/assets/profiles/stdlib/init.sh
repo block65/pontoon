@@ -134,7 +134,10 @@ for entry in $(echo "$MOUNT_9P" | tr ',' ' '); do
             fi
             ;;
     esac
-    if ! { mkdir -p "$dir" && mount -t 9p -o "trans=virtio,version=9p2000.L,$mode" "$tag" "$dir"; }; then
+    # cache=mmap: 9p's default caches nothing, which refuses a shared
+    # writable mmap, so SQLite's WAL index (its -shm file) cannot work there.
+    # This caches only mapped pages; reads and writes still go to the host.
+    if ! { mkdir -p "$dir" && mount -t 9p -o "trans=virtio,version=9p2000.L,cache=mmap,$mode" "$tag" "$dir"; }; then
         echo "PONTOON_BOOT_FAILED_V1 cannot mount $tag at $dir" > /dev/console
         poweroff -f
         while :; do sleep 3600; done
