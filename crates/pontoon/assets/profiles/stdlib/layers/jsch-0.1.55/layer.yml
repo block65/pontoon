@@ -1,0 +1,22 @@
+# JSch 0.1.55 (com.jcraft:jsch, 2018), the last release of the original JSch,
+# which many Java senders still embed: no Ed25519 host keys and no rsa-sha2
+# signatures, so on RSA it verifies ssh-rsa (SHA-1) only. Probe: jsch-0.1.55.
+# The jars come from Maven Central, checked against the SHA-256s below; the
+# probe compiles from JschProbe.java at build time with a JDK the same step removes.
+packages:
+  - openjdk21-jre-headless
+sources:
+  - JschProbe.java
+run:
+  # Folded to one Dockerfile line.
+  - >-
+    apk add --no-cache --virtual .jdk openjdk21-jdk &&
+    mkdir -p /usr/lib/sftp-probe/java/jsch-0.1.55/lib &&
+    wget -q -O /usr/lib/sftp-probe/java/jsch-0.1.55/lib/jsch-0.1.55.jar https://repo1.maven.org/maven2/com/jcraft/jsch/0.1.55/jsch-0.1.55.jar &&
+    printf '%s\n'
+    "d492b15a6d2ea3f1cc39c422c953c40c12289073dbe8360d98c0f6f9ec74fc44  /usr/lib/sftp-probe/java/jsch-0.1.55/lib/jsch-0.1.55.jar" |
+    sha256sum -c - &&
+    javac -nowarn -d /usr/lib/sftp-probe/java/jsch-0.1.55/classes -cp "/usr/lib/sftp-probe/java/jsch-0.1.55/lib/*" /layer/JschProbe.java &&
+    apk del .jdk
+configs:
+  - usr/lib/sftp-probe/probes/jsch-0.1.55

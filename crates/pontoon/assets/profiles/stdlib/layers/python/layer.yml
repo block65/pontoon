@@ -1,0 +1,6 @@
+# Python 3 and pip, as the VM's Alpine packages them (py3-pip from Alpine
+# 3.12 on). Alpine's Python refuses `pip install` into its own site-packages
+# (PEP 668); install into a prefix with `pip install --target`, or a venv.
+packages:
+  - python3
+  - py3-pip

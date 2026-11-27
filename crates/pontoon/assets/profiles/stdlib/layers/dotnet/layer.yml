@@ -1,0 +1,7 @@
+# The .NET 10 runtime (LTS, supported to November 2028), for running .NET
+# programs in the VM; about 75 MB of its memory, since the guest root is RAM.
+# Alpine packages .NET 10 from 3.23, so the layer builds on that release;
+# .NET 8, which 3.21 has, left support in November 2026.
+alpine: "3.23"
+packages:
+  - dotnet10-runtime

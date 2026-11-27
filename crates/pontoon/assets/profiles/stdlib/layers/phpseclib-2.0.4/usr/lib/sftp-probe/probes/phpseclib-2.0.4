@@ -1,0 +1,7 @@
+#!/bin/sh
+# sftp-probe probe for phpseclib 2.0.4; see ../php/phpseclib-probe.php.
+for php in php php84 php83 php7 php5; do
+	command -v "$php" >/dev/null && exec "$php" /usr/lib/sftp-probe/php/phpseclib-probe.php /usr/lib/sftp-probe/php/phpseclib-2.0.4 "$@"
+done
+echo "$0: no PHP" >&2
+exit 2

@@ -1,0 +1,19 @@
+# paramiko 5.1.0, the latest release, as an SFTP client to probe, on the
+# VM's Alpine (3.21 or later) with its Python 3 and cryptography. Installed
+# hash-checked into /opt/paramiko-5.1.0; its probe is paramiko-5.1.0 (with
+# the sftp-probe layer).
+packages:
+  - python3
+  - py3-pip
+  - py3-cryptography
+  - py3-bcrypt
+  - py3-pynacl
+  - py3-invoke
+sources:
+  - requirements.txt
+run:
+  - >-
+    pip install -q --no-cache-dir --no-deps --require-hashes
+    --target /opt/paramiko-5.1.0 -r /layer/requirements.txt
+configs:
+  - usr/lib/sftp-probe/probes/paramiko-5.1.0

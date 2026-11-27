@@ -1,0 +1,97 @@
+#!/bin/sh
+# sftp-probe driver for OpenSSH's sftp and ssh, as installed.
+command -v sftp >/dev/null && command -v ssh >/dev/null || exit 1
+LIB=/usr/lib/sftp-probe
+. "$LIB/report.sh"
+. "$LIB/openssh-log.sh"
+
+# OpenSSH_6.7p1-hpn14v4, OpenSSL 1.0.1u  22 Sep 2016 -> 6.7p1
+P_VERSION=$(ssh -V 2>&1 | sed -n 's/^OpenSSH_\([^ ,-]*\).*/\1/p')
+P_CLIENT=openssh
+P_PROBE=openssh-$P_VERSION
+if [ "${1:-}" = name ]; then
+	echo "$P_PROBE"
+	exit
+fi
+probe_args "$@"
+
+# The password comes from SSH_ASKPASS: without a terminal, as under setsid,
+# every OpenSSH asks it, and 8.4 and later do with SSH_ASKPASS_REQUIRE alone.
+export DISPLAY=:0 SSH_ASKPASS="$LIB/askpass" SSH_ASKPASS_REQUIRE=force
+log=$PROBE_TMP/log
+set -- -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+	-o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10
+if [ "$P_AUTH" = publickey ]; then
+	# The key alone: ssh insists it is the user's own and not readable by
+	# others, so it signs from a private copy.
+	cp "$PROBE_KEY" "$PROBE_TMP/key" && chmod 600 "$PROBE_TMP/key"
+	# DEBUG3, where 8.x on name the signature algorithm.
+	set -- "$@" -o PubkeyAuthentication=yes -o PreferredAuthentications=publickey \
+		-o IdentitiesOnly=yes -o IdentityFile="$PROBE_TMP/key" -o PasswordAuthentication=no \
+		-o BatchMode=yes -o LogLevel=DEBUG3
+else
+	set -- "$@" -o PubkeyAuthentication=no \
+		-o PreferredAuthentications=password,keyboard-interactive \
+		-o NumberOfPasswordPrompts=1 -o LogLevel=DEBUG2
+fi
+detached() {
+	if command -v setsid >/dev/null; then setsid "$@"; else "$@"; fi
+}
+
+case "$P_ACTION" in
+put)
+	printf 'put %s %s\n' "$ARG1" "$ARG2" >"$PROBE_TMP/batch"
+	# sftp -b turns on BatchMode, which forbids asking for a password;
+	# an -o given before it wins, as the first value of an option does.
+	batch=no
+	[ "$P_AUTH" = publickey ] && batch=yes
+	detached sftp -o BatchMode=$batch "$@" -P "$P_PORT" -b "$PROBE_TMP/batch" \
+		"$P_USER@$P_HOST" >"$PROBE_TMP/out" 2>"$log"
+	;;
+exec)
+	detached ssh "$@" -T -p "$P_PORT" "$P_USER@$P_HOST" "$ARG1" \
+		>"$PROBE_TMP/out" 2>"$log"
+	;;
+shell)
+	printf 'exit\n' | detached ssh "$@" -tt -p "$P_PORT" "$P_USER@$P_HOST" \
+		>"$PROBE_TMP/out" 2>"$log"
+	;;
+esac
+code=$?
+# ssh -tt writes the log with carriage returns.
+tr -d '\r' <"$log" >"$log.lf" && mv "$log.lf" "$log"
+
+openssh_log "$log"
+# Only a key that signed in has an algorithm to report.
+[ "$P_STAGE" = session ] || P_KEY_ALG=
+if [ "$P_AUTH" = publickey ] && [ "$P_STAGE" = session ] && [ -z "$P_KEY_ALG" ]; then
+	# A key that is not RSA signs with its own algorithm; an RSA key in an
+	# OpenSSH before 7.2, which has no rsa-sha2, only with ssh-rsa.
+	P_KEY_ALG=$(ssh-keygen -y -f "$PROBE_TMP/key" 2>/dev/null | cut -d' ' -f1)
+	if [ "$P_KEY_ALG" = ssh-rsa ]; then
+		case "$P_VERSION" in
+		[1-6].* | 7.[01]*) ;;
+		*) P_KEY_ALG= ;;
+		esac
+	fi
+fi
+P_STDOUT=$(cat "$PROBE_TMP/out")
+P_STDERR=$(grep -Ev '^debug[0-9]: |^Warning: Permanently added|^OpenSSH_|^Authenticated to|^Transferred:|^Bytes per second|^Connection to .* closed' "$log")
+P_LOG=$(cat "$log")
+
+case "$P_ACTION" in
+put)
+	if [ "$code" = 0 ]; then P_OK=true P_STAGE=done; fi
+	;;
+exec | shell)
+	# Accepted is what is asked: the server took the request, whatever the
+	# command then did; ssh exits 255 on its own errors.
+	if [ "$P_STAGE" = session ] && ! grep -Eq 'request failed on channel|channel [0-9]+: open failed' "$log"; then
+		P_OK=true P_STAGE=done
+		P_EXIT_STATUS=$(sed -n 's/^debug1: Exit status \([0-9]*\)$/\1/p' "$log" | tail -n 1)
+		[ -z "$P_EXIT_STATUS" ] && [ "$code" != 255 ] && P_EXIT_STATUS=$code
+	fi
+	;;
+esac
+[ "$P_OK" = true ] || P_ERROR=$(printf '%s\n' "$P_STDERR" | grep -v '^$' | tail -n 3)
+probe_finish

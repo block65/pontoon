@@ -1,0 +1,7 @@
+# lftp 4.6.0, as Alpine 3.1 ships it. lftp's sftp:// runs OpenSSH's ssh as
+# its transport, so what it negotiates is that ssh's: OpenSSH 6.7p1 here.
+# For sftp-probe's lftp driver.
+alpine: "3.1"
+packages:
+  - lftp
+  - openssh-client

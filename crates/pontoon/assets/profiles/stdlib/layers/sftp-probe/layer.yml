@@ -1,0 +1,21 @@
+# sftp-probe: one way to drive every SFTP client a VM holds, for a
+# compatibility matrix. `sftp-probe run put|exec|shell HOST PORT USER ...`
+# runs each and prints one JSON report a line; see /usr/local/bin/sftp-probe.
+# It drives the native clients a VM installs (OpenSSH, PuTTY's psftp, lftp,
+# curl, rclone) and the probes library layers put in /usr/lib/sftp-probe/probes.
+# Plain sh, for any Alpine from 3.1 on.
+configs:
+  - usr/local/bin/sftp-probe
+  - usr/lib/sftp-probe/report.sh
+  - usr/lib/sftp-probe/askpass
+  - usr/lib/sftp-probe/drivers/openssh
+  - usr/lib/sftp-probe/openssh-log.sh
+  - usr/lib/sftp-probe/putty-names.sh
+  - usr/lib/sftp-probe/drivers/psftp
+  - usr/lib/sftp-probe/drivers/lftp
+  - usr/lib/sftp-probe/drivers/curl
+  - usr/lib/sftp-probe/drivers/rclone
+  - usr/lib/sftp-probe/drivers/fzsftp
+  - usr/lib/sftp-probe/drivers/winscp
+  - usr/lib/sftp-probe/python/paramiko_probe.py
+  - usr/lib/sftp-probe/python/asyncssh_probe.py

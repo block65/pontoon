@@ -1,0 +1,3 @@
+#!/bin/sh
+# sftp-probe probe for Ruby's net-ssh 8.2.0 with net-sftp 4.2.0; see ../ruby/net-ssh-probe.rb.
+exec ruby /usr/lib/sftp-probe/ruby/net-ssh-probe.rb "$@"

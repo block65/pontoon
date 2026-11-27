@@ -1,0 +1,25 @@
+# Go's golang.org/x/crypto/ssh of 20 August 2019
+# (v0.0.0-20190820162420-60c769a6c586, what github.com/pkg/sftp v1.10.1
+# requires) with pkg/sftp v1.10.1: a Go SFTP client from before x/crypto
+# learned rsa-sha2 (2021), so it signs and verifies RSA only as SHA-1 ssh-rsa.
+# It has Ed25519 and curve25519. main.go is the go-xcrypto-0.59.0 layer's,
+# linked.
+#
+# The probe /usr/lib/sftp-probe/probes/go-xcrypto-0.0.0-20190820 is a static
+# binary, built here from main.go, go.mod and go.sum by Go 1.27.4's own
+# toolchain (its archive checked by SHA-256, then removed), with modules
+# checked against go.sum; it runs on any Alpine release. Add the sftp-probe
+# layer to drive it.
+sources:
+  - main.go
+  - go.mod
+  - go.sum
+run:
+  - >-
+    wget -q -O /tmp/go.tgz https://go.dev/dl/go1.27.4.linux-amd64.tar.gz &&
+    echo '7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840  /tmp/go.tgz' | sha256sum -c - &&
+    tar -C /tmp -xzf /tmp/go.tgz && rm /tmp/go.tgz &&
+    mkdir -p /usr/lib/sftp-probe/probes && cd /layer &&
+    CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=readonly GOPATH=/tmp/gopath GOCACHE=/tmp/gocache
+    /tmp/go/bin/go build -trimpath -ldflags=-s -o /usr/lib/sftp-probe/probes/go-xcrypto-0.0.0-20190820 . &&
+    rm -rf /tmp/go /tmp/gopath /tmp/gocache

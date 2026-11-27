@@ -1,0 +1,5 @@
+# PuTTY 0.83's psftp, as Alpine 3.22 ships it: current. For sftp-probe's
+# psftp driver.
+alpine: "3.22"
+packages:
+  - putty

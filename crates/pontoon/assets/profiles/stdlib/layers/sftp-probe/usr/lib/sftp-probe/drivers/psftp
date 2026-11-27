@@ -1,0 +1,162 @@
+#!/bin/sh
+# sftp-probe driver for PuTTY: psftp for put, plink for exec and shell.
+command -v psftp >/dev/null && command -v plink >/dev/null || exit 1
+LIB=/usr/lib/sftp-probe
+. "$LIB/report.sh"
+. "$LIB/putty-names.sh"
+
+# psftp: Release 0.67 -> 0.67
+P_VERSION=$(psftp -V 2>&1 | sed -n 's/^psftp: Release \([^ ]*\).*/\1/p' | head -n 1)
+P_CLIENT=putty
+P_PROBE=putty-$P_VERSION
+if [ "${1:-}" = name ]; then
+	echo "$P_PROBE"
+	exit
+fi
+probe_args "$@"
+
+# PuTTY keeps host keys and its random seed in PUTTYDIR, on every version
+# (0.71 on ignore HOME); a fresh one per run keeps nothing. With no terminal,
+# as under setsid, PuTTY asks about the unknown host key on stdin, and "n"
+# carries on connecting just this once: -batch would refuse the key, and
+# -hostkey needs the fingerprint first, which 0.67's takes only as MD5.
+export PUTTYDIR="$PROBE_TMP/putty"
+mkdir -p "$PUTTYDIR"
+if [ "$P_AUTH" = publickey ]; then
+	# PuTTY signs only with its own .ppk. puttygen before 0.71 imports only
+	# PEM (and has no ECDSA or Ed25519 at all before 0.68); 0.71 imports
+	# OpenSSH's format, but not for ECDSA, which it trips on. PEM first, then.
+	key=
+	for src in "$PROBE_KEY_PEM" "$PROBE_KEY"; do
+		[ -n "$src" ] || continue
+		if puttygen "$src" -O private -o "$PROBE_TMP/key.ppk" </dev/null >"$PROBE_TMP/puttygen" 2>&1; then
+			key=$PROBE_TMP/key.ppk
+			break
+		fi
+	done
+	if [ -z "$key" ]; then
+		P_STAGE=auth
+		P_ERROR="puttygen $P_VERSION cannot read this key: $(head -n 1 "$PROBE_TMP/puttygen")"
+		probe_finish
+		exit
+	fi
+	set -- -i "$key" -noagent
+	key_type=$(puttygen "$key" -O public-openssh -o "$PROBE_TMP/key.pub" </dev/null >/dev/null 2>&1 &&
+		cut -d' ' -f1 "$PROBE_TMP/key.pub")
+elif psftp -h 2>&1 | grep -q -- '-pwfile'; then
+	# 0.83 dropped -pw from its help, though it still takes it, for -pwfile.
+	printf '%s\n' "$SFTP_PROBE_PASSWORD" >"$PROBE_TMP/pw"
+	set -- -pwfile "$PROBE_TMP/pw"
+else
+	set -- -pw "$SFTP_PROBE_PASSWORD"
+fi
+log=$PROBE_TMP/log
+detached() {
+	if command -v setsid >/dev/null; then setsid "$@"; else "$@"; fi
+}
+
+case "$P_ACTION" in
+put)
+	printf 'put %s %s\n' "$ARG1" "$ARG2" >"$PROBE_TMP/batch"
+	printf 'n\n' | detached psftp -v -P "$P_PORT" "$@" -b "$PROBE_TMP/batch" \
+		"$P_USER@$P_HOST" >"$PROBE_TMP/out" 2>"$log"
+	;;
+exec)
+	printf 'n\n' | detached plink -v -ssh -T -P "$P_PORT" "$@" "$P_USER@$P_HOST" "$ARG1" \
+		>"$PROBE_TMP/out" 2>"$log"
+	;;
+shell)
+	# The answer to the host key question first, and "exit" only once it is
+	# read: older PuTTY reads its whole stdin buffer for that answer.
+	{
+		printf 'n\n'
+		sleep 3
+		printf 'exit\n'
+	} | detached plink -v -ssh -t -P "$P_PORT" "$@" "$P_USER@$P_HOST" \
+		>"$PROBE_TMP/out" 2>"$log"
+	;;
+esac
+code=$?
+
+# PuTTY logs what it negotiated in words, which become the SSH names:
+#   Doing ECDH key exchange with curve Curve25519 and hash SHA-256
+#   Host key fingerprint is: / ssh-ed25519 255 SHA256:...
+#   Initialised AES-256 SDCTR client->server encryption (0.71: outbound)
+#   Initialised HMAC-SHA-256 client->server MAC algorithm
+# putty-names.sh turns the words into names.
+# 0.67 logs the group exchange and its hash on two lines; join the kex lines.
+kex=$(grep -E '^Doing .*(key exchange|group exchange)' "$log" | tr '\n' ' ')
+[ -n "$kex" ] && P_KEX=$(kex_name "$kex")
+key=$(sed -n '/^Host key fingerprint is:/{n;p;}' "$log" | head -n 1)
+P_HOST_KEY=${key%% *}
+# For an RSA key PuTTY logs the key type, not the signature algorithm. Before
+# 0.75 that is ssh-rsa. From 0.75 it takes the first of rsa-sha2-512,
+# rsa-sha2-256 and ssh-rsa the server offers, and logs the server's other
+# host key algorithms ("Server also has rsa-sha2-256/ssh-rsa host keys"),
+# so the one it took is the first not among them, when they name one of the
+# three; otherwise which the server offered is not in the log.
+if [ "$P_HOST_KEY" = ssh-rsa ]; then
+	case "$P_VERSION" in
+	0.[0-6]* | 0.7[0-4]*) ;;
+	*)
+		also=$(sed -n 's/^Server also has \(.*\) host keys\{0,1\}, but.*/\1/p' "$log" | head -n 1)
+		P_HOST_KEY=
+		case "/$also/" in
+		*/rsa-sha2-512/* | */rsa-sha2-256/* | */ssh-rsa/*)
+			for alg in rsa-sha2-512 rsa-sha2-256 ssh-rsa; do
+				case "/$also/" in */$alg/*) ;; *)
+					P_HOST_KEY=$alg
+					break
+					;;
+				esac
+			done
+			;;
+		esac
+		;;
+	esac
+fi
+P_FINGERPRINT=${key##* }
+cipher=$(sed -n -e 's/.*Initialised \(.*\) client->server encryption.*/\1/p' -e 's/.*Initialised \(.*\) outbound encryption.*/\1/p' "$log" | head -n 1)
+[ -n "$cipher" ] && P_CIPHER=$(cipher_name "$cipher")
+mac=$(sed -n -e 's/.*Initialised \(.*\) client->server MAC algorithm.*/\1/p' -e 's/.*Initialised \(.*\) outbound MAC algorithm.*/\1/p' "$log" | head -n 1)
+[ -n "$mac" ] && P_MAC=$(mac_name "$mac")
+case "$P_CIPHER" in *gcm* | chacha20*) P_MAC= ;; esac
+
+grep -Eq '^(Server|Remote) version' "$log" && P_STAGE=handshake
+grep -q '^Using username' "$log" && P_STAGE=auth
+grep -q '^Access granted' "$log" && P_STAGE=session
+# The key's signature algorithm, which PuTTY does not log: a key that is not
+# RSA signs with its own; an RSA key with ssh-rsa before 0.75, which added
+# rsa-sha2 to public key sign-in, and after it with whichever of them the
+# server's server-sig-algs puts first, which is not in the log.
+if [ "$P_AUTH" = publickey ] && grep -q '^Access granted' "$log"; then
+	P_KEY_ALG=$key_type
+	if [ "$key_type" = ssh-rsa ]; then
+		case "$P_VERSION" in
+		0.[0-6]* | 0.7[0-4]*) ;;
+		*) P_KEY_ALG= ;;
+		esac
+	fi
+fi
+P_STDOUT=$(cat "$PROBE_TMP/out")
+P_LOG=$(cat "$log")
+P_STDERR=$(grep -E '^(FATAL ERROR|Fatal:|Server unexpectedly|Server refused|Access denied|Password authentication failed|Unable to|Failed to|Connection refused|Network error|Couldn|Remote side)' "$log")
+
+case "$P_ACTION" in
+put)
+	if [ "$code" = 0 ] && [ "$P_STAGE" = session ] &&
+		grep -q ' => remote:' "$PROBE_TMP/out" "$log"; then
+		P_OK=true P_STAGE=done
+	fi
+	;;
+exec | shell)
+	# Accepted: the server started the command or shell, whatever it then did.
+	if [ "$P_STAGE" = session ] && grep -q '^Started a shell/command' "$log"; then
+		P_OK=true P_STAGE=done
+		P_EXIT_STATUS=$(sed -n 's/.*sent command exit status \([0-9]*\).*/\1/p' "$log" | tail -n 1)
+	fi
+	;;
+esac
+[ "$P_OK" = true ] || P_ERROR=$(printf '%s\n' "$P_STDERR" | grep -v '^$' | tail -n 3)
+[ -z "$P_ERROR" ] && [ "$P_OK" != true ] && P_ERROR=$(grep -v '^$' "$log" | tail -n 3)
+probe_finish

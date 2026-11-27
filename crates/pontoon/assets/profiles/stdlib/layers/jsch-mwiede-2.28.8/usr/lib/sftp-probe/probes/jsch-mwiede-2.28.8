@@ -1,0 +1,11 @@
+#!/bin/sh
+# sftp-probe probe: jsch-mwiede-2.28.8; see /usr/local/bin/sftp-probe.
+NAME=jsch-mwiede-2.28.8
+VERSION=2.28.8
+if [ "${1:-}" = name ]; then
+	echo "$NAME"
+	exit
+fi
+D=/usr/lib/sftp-probe/java/$NAME
+exec java -Xmx256m -XX:TieredStopAtLevel=1 -cp "$D/lib/*:$D/classes" \
+	JschProbe "$NAME" "$VERSION" "$@"

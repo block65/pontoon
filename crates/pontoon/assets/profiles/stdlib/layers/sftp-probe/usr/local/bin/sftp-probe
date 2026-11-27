@@ -1,0 +1,108 @@
+#!/bin/sh
+# sftp-probe: run every SFTP client probe this image holds against one server,
+# printing one JSON report per probe, a line each.
+#
+#   sftp-probe list
+#   sftp-probe run [-p PROBE]... put HOST PORT USER LOCAL REMOTE
+#   sftp-probe run [-p PROBE]... exec HOST PORT USER COMMAND
+#   sftp-probe run [-p PROBE]... shell HOST PORT USER
+#
+# A probe signs in with the password SFTP_PROBE_PASSWORD, or, when
+# SFTP_PROBE_KEY names a private key (OpenSSH's format, with the same key as
+# PEM beside it as KEY.pem for clients that read only that), with that key
+# alone. Each probe has SFTP_PROBE_TIMEOUT seconds (default 30). In REMOTE,
+# {probe} becomes the probe's name, so each probe uploads a file of its own.
+# Every host key is accepted and none is kept.
+#
+# A probe is an executable in /usr/lib/sftp-probe/probes, which library
+# layers install, or a driver in /usr/lib/sftp-probe/drivers for a native
+# client, used when that client is installed; it prints its own name with
+# `name` and takes the arguments after `run`'s options.
+set -u
+LIB=/usr/lib/sftp-probe
+
+probes() {
+	for path in "$LIB"/probes/* "$LIB"/drivers/*; do
+		[ -x "$path" ] || continue
+		name=$("$path" name 2>/dev/null) || continue
+		[ -n "$name" ] && printf '%s\t%s\n' "$name" "$path"
+	done
+}
+
+# Run "$@" for at most $1 seconds, with busybox's timeout of any age.
+bounded() {
+	secs=$1
+	shift
+	if timeout -t 1 true 2>/dev/null; then
+		timeout -t "$secs" -s KILL "$@"
+	else
+		timeout -s KILL "$secs" "$@"
+	fi
+}
+
+case "${1:-}" in
+list)
+	probes | cut -f1
+	exit
+	;;
+run) shift ;;
+*)
+	sed -n '2,20s/^# \{0,1\}//p' "$0" >&2
+	exit 2
+	;;
+esac
+
+only=
+while [ "${1:-}" = -p ]; do
+	only="$only $2 "
+	shift 2
+done
+. "$LIB/report.sh"
+action=${1:-}
+case "$action:$#" in
+put:6 | exec:5 | shell:4) ;;
+*)
+	sed -n '2,20s/^# \{0,1\}//p' "$0" >&2
+	exit 2
+	;;
+esac
+
+template=${6:-}
+status=0
+found=0
+out=$(mktemp)
+err=$(mktemp)
+trap 'rm -f "$out" "$err"' EXIT
+probes >"$out.list"
+while IFS="$(printf '\t')" read -r name path; do
+	case "$only" in '' | *" $name "*) ;; *) continue ;; esac
+	found=1
+	if [ "$action" = put ]; then
+		remote=$(printf '%s' "$template" | sed "s/{probe}/$name/g")
+		set -- "$1" "$2" "$3" "$4" "$5" "$remote"
+	fi
+	bounded "${SFTP_PROBE_TIMEOUT:-30}" "$path" "$@" >"$out" 2>"$err" </dev/null
+	code=$?
+	report=$(grep '^{' "$out" | tail -n 1)
+	if [ -n "$report" ]; then
+		printf '%s\n' "$report"
+	else
+		# Every field probe_emit reads is set, as `set -u` requires.
+		P_CLIENT= P_VERSION= P_KEX= P_HOST_KEY= P_CIPHER= P_MAC= P_FINGERPRINT=
+		P_EXIT_STATUS= P_STDOUT= P_STDERR= P_KEY_ALG=
+		P_AUTH=password
+		[ -n "${SFTP_PROBE_KEY:-}" ] && P_AUTH=publickey
+		P_PROBE=$name P_ACTION=$action P_HOST=$2 P_PORT=$3 P_USER=$4 P_OK=false P_STAGE=probe
+		P_ERROR="the probe exited $code without a report"
+		[ "$code" -ge 128 ] && P_ERROR="the probe was stopped after ${SFTP_PROBE_TIMEOUT:-30}s"
+		P_LOG=$(cat "$out" "$err")
+		probe_emit
+	fi
+	printf '%s' "$report" | grep -q '"ok":true' || status=1
+done <"$out.list"
+rm -f "$out.list"
+if [ "$found" = 0 ]; then
+	echo "sftp-probe: no probe${only:+ named$only}" >&2
+	exit 2
+fi
+exit "$status"

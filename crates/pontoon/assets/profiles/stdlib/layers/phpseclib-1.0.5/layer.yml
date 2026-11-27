@@ -1,0 +1,25 @@
+# phpseclib 1.0.5 (October 2016) on PHP 7.0, as an sftp-probe probe: the
+# pure-PHP SSH client PHP senders of that era bundle. It has no Ed25519 and
+# no rsa-sha2, so it verifies RSA host keys only as SHA-1 ssh-rsa; it offers
+# curve25519 (through PHP) and diffie-hellman-group1/14 and group-exchange.
+# Alpine 3.5 carries the PHP of its day; the release tarball is checked
+# against its SHA-256 before it is unpacked.
+alpine: "3.5"
+packages:
+  - php7
+  - php7-gmp
+  - php7-json
+  - php7-openssl
+  # utf8_decode, which phpseclib 1 and 2 call on a server's SSH_MSG_DEBUG.
+  - php7-xml
+run:
+  - >-
+    apk add --no-cache --virtual .fetch curl ca-certificates &&
+    curl -fsSL -o /tmp/phpseclib.tgz https://codeload.github.com/phpseclib/phpseclib/tar.gz/refs/tags/1.0.5 &&
+    echo "444702767573145a213f89321bee598b2fbd4c98ac7c62a1175f47727af0ec61  /tmp/phpseclib.tgz" | sha256sum -c - &&
+    mkdir -p /usr/lib/sftp-probe/php/phpseclib-1.0.5 &&
+    tar xzf /tmp/phpseclib.tgz -C /tmp && mv /tmp/phpseclib-1.0.5/phpseclib /usr/lib/sftp-probe/php/phpseclib-1.0.5/ &&
+    rm -r /tmp/phpseclib.tgz /tmp/phpseclib-1.0.5 && apk del .fetch
+configs:
+  - usr/lib/sftp-probe/php/phpseclib-probe.php
+  - usr/lib/sftp-probe/probes/phpseclib-1.0.5

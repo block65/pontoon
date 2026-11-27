@@ -1,0 +1,24 @@
+# phpseclib 3.0.59 (November 2026), the current release, on PHP 8.4, as an
+# sftp-probe probe: Ed25519, rsa-sha2-256/512, curve25519 and the ETM MACs.
+# With paragonie/constant_time_encoding 3.1.5, its one dependency on PHP 8.
+# Both release tarballs are checked against their SHA-256 before they are
+# unpacked. PHP 8.4 is php84 on Alpine 3.21 and 3.22.
+packages:
+  - php84
+  - php84-gmp
+  - php84-openssl
+  - php84-sodium
+run:
+  - >-
+    apk add --no-cache --virtual .fetch curl &&
+    curl -fsSL -o /tmp/phpseclib.tgz https://codeload.github.com/phpseclib/phpseclib/tar.gz/refs/tags/3.0.59 &&
+    curl -fsSL -o /tmp/cte.tgz https://codeload.github.com/paragonie/constant_time_encoding/tar.gz/refs/tags/v3.1.5 &&
+    printf '%s  %s\n' 9f33ccb29419a41bb27bfdf9a8d627c4023de243b41ae61649f13af053e6d99f /tmp/phpseclib.tgz
+    81f416c94e4975320185328a9247106a4a11f62b038dea96771015748c7b509a /tmp/cte.tgz | sha256sum -c - &&
+    dir=/usr/lib/sftp-probe/php/phpseclib-3.0.59 && mkdir -p "$dir/constant_time_encoding" &&
+    tar xzf /tmp/phpseclib.tgz -C "$dir" --strip-components=1 phpseclib-3.0.59/phpseclib &&
+    tar xzf /tmp/cte.tgz -C "$dir/constant_time_encoding" --strip-components=1 constant_time_encoding-3.1.5/src &&
+    rm /tmp/phpseclib.tgz /tmp/cte.tgz && apk del .fetch
+configs:
+  - usr/lib/sftp-probe/php/phpseclib-probe.php
+  - usr/lib/sftp-probe/probes/phpseclib-3.0.59

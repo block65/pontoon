@@ -511,6 +511,37 @@ Pontoon ships these layers:
 | `tinyproxy` | Tinyproxy HTTP proxy |
 | `http-proxy` | pontoon's intercepting proxy, for an `http-proxy` export; built from source pontoon carries. It resolves through `PROXY_NAMESERVER`, else its default gateway (an egress network's `.254`, which forwards to the host's resolver), else `1.1.1.1`, and captures bodies with `PROXY_CAPTURE_BODIES=1`, both set in the service's `environment` |
 | `vsftpd` | FTP server |
+| `python`, `nodejs`, `php`, `ruby`, `java`, `go`, `dotnet` | Language runtimes from the VM's Alpine release: Python 3 with pip, Node.js with npm, PHP 8.4, Ruby, a headless OpenJDK 21 JRE, the Go toolchain, and the .NET 10 runtime (`dotnet` pins Alpine 3.23, the first to package it) |
+
+#### SFTP clients
+
+Real SFTP clients, old and current, for testing a server against what connects to it, as [`examples/sftp-clients`](examples/sftp-clients/) does. Each client layer installs one exact version; a native client from an Alpine release pins that release, so a VM holds the clients of one release or runtime. The `sftp-probe` layer drives them all the same way:
+
+```sh
+SFTP_PROBE_PASSWORD=secret sftp-probe run put HOST PORT USER LOCAL REMOTE   # also: exec HOST PORT USER COMMAND, shell HOST PORT USER
+sftp-probe list
+```
+
+`run` runs every client in the VM, or those named with `-p NAME`, and prints one JSON report a line: `probe`, `client`, `version`, `action`, `ok`, the `stage` reached (`connect`, `handshake`, `auth`, `session`, `done`), the `kex`, `host_key`, `cipher` and `mac` the client says it agreed, the host key's `fingerprint`, `exit_status`, `stdout`, `stderr`, `error` and the tail of the client's own debug `log`. Each signs in with the password `SFTP_PROBE_PASSWORD`, then keyboard-interactive answered with it, or, when `SFTP_PROBE_KEY` names a private key in OpenSSH's format, with that key alone (a client that reads only PEM takes `KEY.pem` beside it; each report's `auth` says which, and `key_alg` the signature algorithm the key signed with, where the client shows it or has only one); accepts any host key and keeps none; and has `SFTP_PROBE_TIMEOUT` seconds (default 30). An exec or shell is `ok` when the server accepts the request. In `REMOTE`, `{probe}` becomes the probe's name. A client with no exec channel (curl, lftp, rclone, fzsftp) reports exec and shell as not `ok` at `session`.
+
+| Layers | Clients |
+|---|---|
+| `openssh-6.7`, `openssh-7.4`, `openssh-8.8`, `openssh-10.0` | OpenSSH `sftp`/`ssh` from Alpine 3.1, 3.5, 3.15, 3.22: before rsa-sha2, with it, with `ssh-rsa` off by default, current |
+| `putty-0.67`, `putty-0.71`, `putty-0.76`, `putty-0.83` | PuTTY's `psftp` and `plink` from Alpine 3.1, 3.6, 3.15, 3.22 |
+| `lftp-4.6`, `lftp-4.9` | lftp over its release's OpenSSH (Alpine 3.1, 3.22) |
+| `curl-libssh2-1.4`, `curl-libssh2-1.9`, `curl-libssh2-1.11` | curl's `sftp://` over libssh2 1.4.3, 1.9.0 and 1.11.1 (Alpine 3.1, 3.10, 3.22; the newer two build curl against Alpine's libssh2) |
+| `rclone-1.40`, `rclone-1.76` | rclone's sftp backend, static release builds checked against their signed SHA256SUMS |
+| `fzsftp-3.68` | FileZilla 3.68.1's `fzsftp`, driven through FileZilla's own protocol (Alpine 3.22) |
+| `winscp-6.7` | WinSCP 6.7.1's `WinSCP.com`, the x64 build under Wine (Alpine 3.22; about 2 GB of RAM) |
+| `paramiko-1.18.5`, `paramiko-2.8.1`, `paramiko-5.1.0`, `asyncssh-2.24.1` | Python: paramiko 1.x on Python 2.7 (Alpine 3.6), the last 2.x before rsa-sha2 (Alpine 3.15), current; asyncssh |
+| `jsch-0.1.55`, `jsch-mwiede-2.28.8`, `mina-sshd-2.2.0`, `mina-sshd-2.20.0` | Java: the original JSch's last release, its maintained fork, Apache MINA SSHD before rsa-sha2 and current (without the optional EdDSA jar, as a plain Maven dependency has it) |
+| `sshnet-2016.0.0`, `sshnet-2026.0.1` | .NET: SSH.NET's long-lived 2016 release and current, on .NET 10 (Alpine 3.23) |
+| `go-xcrypto-0.0.0-20190820`, `go-xcrypto-0.59.0` | Go: `golang.org/x/crypto/ssh` with `github.com/pkg/sftp`, from 2019 (before rsa-sha2) and current, static |
+| `ssh2-0.5.5`, `ssh2-1.17.0` | Node.js: ssh2 from 2017 and current |
+| `phpseclib-1.0.5`, `phpseclib-2.0.4`, `phpseclib-3.0.59` | PHP: phpseclib 1 and 2 from 2016 on PHP 7.0 (Alpine 3.5), and current 3 |
+| `net-ssh-8.2.0` | Ruby: net-ssh with net-sftp 4.2.0 |
+
+Every download is checked: Alpine packages by apk, Python wheels by `pip --require-hashes`, npm packages by `npm ci`'s lock file, NuGet packages by a lock file, Go modules by `go.sum`, and the rest (jars, gems, tarballs, release zips) against a SHA-256 in the layer. Programs a probe compiles (Java, .NET, Go) build from the layer's `sources` with a toolchain removed in the same step.
 | `dante` | SOCKS proxy |
 
 ## CLI Reference
