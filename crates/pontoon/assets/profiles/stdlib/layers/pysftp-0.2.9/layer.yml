@@ -1,0 +1,26 @@
+# pysftp 0.2.9 (2016), the last release of the paramiko wrapper many Python
+# upload scripts use, as an sftp-probe probe on the VM's Alpine (3.21 or
+# later) and its Python 3.
+#
+# Over paramiko 3.5.1, the last that pysftp can import: it imports DSSKey,
+# which paramiko 4.0 removed, so a fresh `pip install pysftp` (paramiko 5.x
+# today) fails at `import pysftp`; working installs pin paramiko below 4.
+# Both are installed hash-checked into /opt/pysftp-0.2.9, pysftp from its
+# sdist, built with Alpine's setuptools, which the build then removes;
+# paramiko's crypto is Alpine's.
+packages:
+  - python3
+  - py3-cryptography
+  - py3-bcrypt
+  - py3-pynacl
+sources:
+  - requirements.txt
+run:
+  - >-
+    apk add --no-cache --virtual .pip py3-pip py3-setuptools py3-wheel &&
+    pip install -q --no-cache-dir --no-deps --no-build-isolation --require-hashes
+    --target /opt/pysftp-0.2.9 -r /layer/requirements.txt &&
+    apk del .pip
+configs:
+  - usr/lib/sftp-probe/python/pysftp_probe.py
+  - usr/lib/sftp-probe/probes/pysftp-0.2.9

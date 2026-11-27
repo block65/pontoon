@@ -1,0 +1,17 @@
+[package]
+name = "rust-ssh2-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Exact pins: the probe is named after this ssh2. libssh2-sys builds the
+# libssh2 it vendors; OpenSSL comes from the image's static libraries.
+[dependencies]
+ssh2 = "=0.9.7"
+libssh2-sys = "=0.3.4"
+serde_json = "1"
+base64 = "0.22"
+
+[profile.release]
+opt-level = "s"
+strip = true
