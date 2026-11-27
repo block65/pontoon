@@ -75,6 +75,11 @@ services:
     memory: 512m
     layers: [paramiko-5.1.0, asyncssh-2.24.1, ssh2-0.5.5, ssh2-1.17.0, phpseclib-3.0.59, net-ssh-8.2.0, sftp-probe]
     networks: {sftp: {ipv4_address: 10.20.9.60}}
+  c-developer:
+    <<: *clients
+    memory: 384m
+    layers: [russh-sftp-4.0.0, rust-ssh2-0.9.7, ssh2-sftp-client-12.1.1, pysftp-0.2.9, sftp-probe]
+    networks: {sftp: {ipv4_address: 10.20.9.64}}
   c-java:
     <<: *clients
     memory: 1g

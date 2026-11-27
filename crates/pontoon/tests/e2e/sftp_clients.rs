@@ -9,7 +9,7 @@ use crate::harness::Range;
 const SERVER: &str = "10.20.9.2";
 
 /// Each client VM and the probes its layers give it.
-const VMS: [(&str, &[&str]); 10] = [
+const VMS: [(&str, &[&str]); 11] = [
     (
         "c-alpine-3-1",
         &[
@@ -55,6 +55,15 @@ const VMS: [(&str, &[&str]); 10] = [
         ],
     ),
     (
+        "c-developer",
+        &[
+            "pysftp-0.2.9",
+            "russh-sftp-4.0.0",
+            "rust-ssh2-0.9.7",
+            "ssh2-sftp-client-12.1.1",
+        ],
+    ),
+    (
         "c-java",
         &[
             "jsch-0.1.55",
@@ -89,7 +98,7 @@ const SSH_RSA_ONLY: [&str; 16] = [
 ];
 
 /// The clients with no exec channel: file transfer tools.
-const NO_EXEC: [&str; 8] = [
+const NO_EXEC: [&str; 9] = [
     "curl-7.49.1-libssh2-1.4.3",
     "curl-7.66.0-libssh2-1.9.0",
     "curl-8.14.1-libssh2-1.11.1",
@@ -98,10 +107,11 @@ const NO_EXEC: [&str; 8] = [
     "lftp-4.9.2",
     "rclone-1.40",
     "rclone-1.76.0",
+    "ssh2-sftp-client-12.1.1",
 ];
 
 /// The clients that cannot sign in with an Ed25519 key.
-const NO_ED25519_KEY: [&str; 10] = [
+const NO_ED25519_KEY: [&str; 11] = [
     "curl-7.49.1-libssh2-1.4.3",
     "jsch-0.1.55",
     "mina-sshd-2.2.0",
@@ -109,6 +119,7 @@ const NO_ED25519_KEY: [&str; 10] = [
     "paramiko-1.18.5",
     "phpseclib-1.0.5",
     "phpseclib-2.0.4",
+    "pysftp-0.2.9",
     "putty-0.67",
     "ssh2-0.5.5",
     "sshnet-2016.0.0",
