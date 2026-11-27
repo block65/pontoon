@@ -1,0 +1,6 @@
+# Port 2022 of the test SFTP server: the RSA host key only, signed with
+# ssh-rsa (SHA-1) for clients that know nothing newer.
+Port 2022
+HostKey /etc/ssh/ssh_host_rsa_key
+PidFile /run/sshd-rsa.pid
+Include /etc/ssh/sshd_config.d/common.conf

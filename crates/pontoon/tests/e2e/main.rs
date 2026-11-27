@@ -12,6 +12,7 @@ mod cache_cluster;
 mod egress;
 mod nat_office;
 mod quickstart;
+mod sftp_clients;
 mod shared_egress;
 mod single;
 mod two_sites;

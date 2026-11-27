@@ -188,3 +188,17 @@ written-out directory (profile `beta`), each profile binding a random token.
 - `restart` of the proxy restores the remaining attachment;
 - `down --force` cuts the consumer off, and its next `up` starts the shared
   project and registers it again.
+
+## sftp-clients
+
+Each client VM lists exactly the probes its layers give it; every client
+signs in with a password and puts a file on the server's port 22 (Ed25519
+and RSA host keys) and 2022 (RSA, `ssh-rsa` allowed), and the file is in the
+server's home; on 2023, which signs with rsa-sha2 alone, the clients that know
+only `ssh-rsa` stop at the handshake and the rest succeed; an exec of `exit 3`
+reports status 3 from every client with an exec channel and is refused at
+`session` by the transfer-only ones; every client signs in with an RSA key
+alone, and the ones that know only `ssh-rsa`, and SSH.NET, which tries it
+first, say they signed with it; an Ed25519 key signs in every client that has
+Ed25519 and stops the rest at `auth`; a wrong password stops every client at
+`auth`. Every report is one line of valid JSON.
