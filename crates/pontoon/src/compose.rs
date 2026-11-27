@@ -360,13 +360,11 @@ impl Compose {
             *kernel = Node::string(resolve(&written).to_string_lossy());
             self.kernel_written = Some(written);
         }
-        if let Some(alpine) = self.defaults.get_mut("alpine") {
-            match alpine.scalar_text() {
-                Some(text) => *alpine = Node::string(text),
-                None => bail!(
-                    "defaults.alpine must be an Alpine release, got {}",
-                    alpine.repr()
-                ),
+        normalize_alpine(&mut self.defaults, "defaults.alpine")?;
+        for (vm, svc) in self.services.iter_mut() {
+            let place = format!("{}: alpine", vm.to_text());
+            if let Some(svc) = svc.as_map_mut() {
+                normalize_alpine(svc, &place)?;
             }
         }
         Ok(())
@@ -733,4 +731,17 @@ fn section(root: &mut Map, key: &str) -> Result<Map> {
         Some(node) if node.is_null() => Ok(Map::new()),
         Some(node) => bail!("{key} must be a mapping, got {}", node.repr()),
     }
+}
+
+/// Hold `map`'s `alpine`, which YAML may have read as a number (`3.20`), as
+/// the text written, and check it names an Alpine release.
+fn normalize_alpine(map: &mut Map, place: &str) -> Result<()> {
+    if let Some(alpine) = map.get_mut("alpine") {
+        let Some(text) = alpine.scalar_text().filter(|_| !alpine.is_null()) else {
+            bail!("{place} must be an Alpine release, got {}", alpine.repr());
+        };
+        crate::initrd::check_alpine(text).with_context(|| place.to_owned())?;
+        *alpine = Node::string(text);
+    }
+    Ok(())
 }

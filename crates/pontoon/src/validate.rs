@@ -30,8 +30,9 @@ const DEFAULTS_KEYS: [&str; 2] = ["kernel", "alpine"];
 const BUILD_KEYS: [&str; 2] = ["env", "directory"];
 const VSOCK_KEYS: [&str; 1] = ["cid_base"];
 const NETWORK_KEYS: [&str; 5] = ["subnet", "internal", "link", "egress", "host"];
-const SERVICE_KEYS: [&str; 15] = [
+const SERVICE_KEYS: [&str; 16] = [
     "layers",
+    "alpine",
     "memory",
     "cpus",
     "vsock",

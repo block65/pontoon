@@ -19,7 +19,7 @@
         },
         "alpine": {
           "type": "string",
-          "minLength": 1
+          "pattern": "^[A-Za-z0-9._-]+$"
         }
       },
       "required": [],
@@ -481,6 +481,11 @@
             "minLength": 1
           },
           "minItems": 1
+        },
+        "alpine": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]+$",
+          "description": "The Alpine release this VM builds on, in place of defaults.alpine; a layer that names its own decides it."
         },
         "memory": {
           "type": "string",
