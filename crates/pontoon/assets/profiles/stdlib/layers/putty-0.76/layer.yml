@@ -1,5 +1,5 @@
-# PuTTY 0.76's psftp, as Alpine 3.15 ships it: rsa-sha2-256/512 host keys
-# (0.75 on). For sftp-probe's psftp driver.
+# PuTTY 0.76's psftp and plink, as Alpine 3.15 ships them: rsa-sha2-256/512
+# host keys (0.75 on).
 alpine: "3.15"
 packages:
   - putty

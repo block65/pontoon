@@ -1,1 +1,0 @@
-../../../../../ssh2-1.17.0/usr/lib/sftp-probe/node/ssh2-probe.js

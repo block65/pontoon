@@ -1,1 +1,0 @@
-../go-xcrypto-0.59.0/main.go

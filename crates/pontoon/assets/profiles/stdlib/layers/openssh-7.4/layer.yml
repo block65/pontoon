@@ -1,6 +1,6 @@
 # OpenSSH 7.4p1's ssh and sftp, as Alpine 3.5 (2016) ships them: the 7.x most
 # long-lived distributions carried (RHEL 7's), with rsa-sha2 host keys and
-# SHA-1 ssh-rsa still on by default. For sftp-probe's openssh driver.
+# SHA-1 ssh-rsa still on by default.
 alpine: "3.5"
 packages:
   - openssh-client

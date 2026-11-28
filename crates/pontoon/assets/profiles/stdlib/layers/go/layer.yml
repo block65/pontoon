@@ -1,7 +1,5 @@
 # The Go toolchain, as the VM's Alpine release packages it (Alpine 3.21: Go
 # 1.23), for building or running Go programs in the VM. It takes about 250 MB
-# of the VM's memory, since the guest root is RAM. The go-xcrypto-* probe
-# layers do not need it: they build with their own pinned toolchain and keep
-# only a static binary.
+# of the VM's memory, since the guest root is RAM.
 packages:
   - go

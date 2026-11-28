@@ -1,7 +1,6 @@
 # OpenSSH 6.7p1's ssh and sftp, as Alpine 3.1 (2014) ships them: before
 # rsa-sha2 (7.2), so an RSA host key is verified with SHA-1 ssh-rsa only, and
-# before the "kex: algorithm" log line. Ed25519 (6.5) is there. For
-# sftp-probe's openssh driver.
+# before the "kex: algorithm" log line. Ed25519 (6.5) is there.
 alpine: "3.1"
 packages:
   - openssh-client

@@ -1,5 +1,5 @@
 {
-  "name": "sftp-probe-ssh2-sftp-client",
+  "name": "pontoon-ssh2-sftp-client",
   "private": true,
   "dependencies": {
     "ssh2-sftp-client": "12.1.1"

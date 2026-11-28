@@ -1,6 +1,6 @@
-# PuTTY 0.71's psftp, as Alpine 3.6 ships it: Ed25519 host keys, but RSA
-# host keys only as SHA-1 ssh-rsa (rsa-sha2 came in 0.75). WinSCP and
-# FileZilla of 2019 carry this code. For sftp-probe's psftp driver.
+# PuTTY 0.71's psftp and plink, as Alpine 3.6 ships them: Ed25519 host keys,
+# but RSA host keys only as SHA-1 ssh-rsa (rsa-sha2 came in 0.75). WinSCP and
+# FileZilla of 2019 carry this code.
 alpine: "3.6"
 packages:
   - putty

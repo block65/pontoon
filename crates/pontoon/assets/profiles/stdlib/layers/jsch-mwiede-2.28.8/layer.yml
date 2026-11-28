@@ -1,22 +1,15 @@
 # JSch 2.28.8 (com.github.mwiede:jsch), the maintained fork of JSch that
-# keeps its package and API, with Ed25519, rsa-sha2 and current kex.
-# Probe: jsch-mwiede-2.28.8.
-# The jars come from Maven Central, checked against the SHA-256s below; the
-# probe compiles from JschProbe.java at build time with a JDK the same step removes.
+# keeps its package and API, with Ed25519, rsa-sha2 and current kex. On
+# OpenJDK 21's runtime; the jar is in /opt/jsch-mwiede-2.28.8/lib
+# (`-cp '/opt/jsch-mwiede-2.28.8/lib/*'`), from Maven Central, checked
+# against the SHA-256 below.
 packages:
   - openjdk21-jre-headless
-sources:
-  - JschProbe.java
 run:
   # Folded to one Dockerfile line.
   - >-
-    apk add --no-cache --virtual .jdk openjdk21-jdk &&
-    mkdir -p /usr/lib/sftp-probe/java/jsch-mwiede-2.28.8/lib &&
-    wget -q -O /usr/lib/sftp-probe/java/jsch-mwiede-2.28.8/lib/jsch-2.28.8.jar https://repo1.maven.org/maven2/com/github/mwiede/jsch/2.28.8/jsch-2.28.8.jar &&
+    mkdir -p /opt/jsch-mwiede-2.28.8/lib &&
+    wget -q -O /opt/jsch-mwiede-2.28.8/lib/jsch-2.28.8.jar https://repo1.maven.org/maven2/com/github/mwiede/jsch/2.28.8/jsch-2.28.8.jar &&
     printf '%s\n'
-    "2afca1357d816028f2ac33f22407d2488a68406682973949cebb1b8ea6688a8b  /usr/lib/sftp-probe/java/jsch-mwiede-2.28.8/lib/jsch-2.28.8.jar" |
-    sha256sum -c - &&
-    javac -nowarn -d /usr/lib/sftp-probe/java/jsch-mwiede-2.28.8/classes -cp "/usr/lib/sftp-probe/java/jsch-mwiede-2.28.8/lib/*" /layer/JschProbe.java &&
-    apk del .jdk
-configs:
-  - usr/lib/sftp-probe/probes/jsch-mwiede-2.28.8
+    "2afca1357d816028f2ac33f22407d2488a68406682973949cebb1b8ea6688a8b  /opt/jsch-mwiede-2.28.8/lib/jsch-2.28.8.jar" |
+    sha256sum -c -

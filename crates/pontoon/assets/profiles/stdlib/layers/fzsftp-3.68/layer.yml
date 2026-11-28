@@ -1,10 +1,7 @@
-# FileZilla 3.68.1's fzsftp, as Alpine 3.22 ships it: the PuTTY-derived SFTP
-# engine FileZilla runs, which takes commands and answers on stdin and
-# stdout (protocol 11) and reports the algorithms it negotiates. Only the
-# one binary and its libnettle stay; FileZilla's GUI and its libraries go.
-# PuTTY's puttygen, from the same release, stays out of PATH at
-# /usr/lib/sftp-probe/fzsftp/puttygen, to make the .ppk a key sign-in needs,
-# as FileZilla's own fzputtygen would. For sftp-probe's fzsftp driver.
+# FileZilla 3.68.1's fzsftp, as Alpine 3.22 ships it, at /usr/local/bin/fzsftp:
+# the PuTTY-derived SFTP engine FileZilla runs, which takes commands and answers
+# on stdin and stdout (protocol 11) and reports the algorithms it negotiates.
+# Only the one binary and its libnettle stay; FileZilla's GUI and its libraries go.
 alpine: "3.22"
 packages:
   - nettle
@@ -13,7 +10,4 @@ run:
     apk add --virtual .filezilla filezilla &&
     install -m 0755 /usr/bin/fzsftp /usr/local/bin/fzsftp &&
     apk del .filezilla &&
-    /usr/local/bin/fzsftp -V | grep -q '3.68.1' &&
-    apk add --virtual .putty putty &&
-    install -D -m 0755 /usr/bin/puttygen /usr/lib/sftp-probe/fzsftp/puttygen &&
-    apk del .putty
+    /usr/local/bin/fzsftp -V | grep -q '3.68.1'

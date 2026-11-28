@@ -1,6 +1,6 @@
 # Ruby's net-ssh 8.2.0 with net-sftp 4.2.0 (both November 2026), the current
-# releases, as an sftp-probe probe. With ed25519 1.4.0 and bcrypt_pbkdf 1.1.2,
-# which net-ssh needs for Ed25519 host keys, and x25519 1.0.11 for
+# releases, installed as system gems. With ed25519 1.4.0 and bcrypt_pbkdf
+# 1.1.2, which net-ssh needs for Ed25519 host keys, and x25519 1.0.11 for
 # curve25519. Each gem is fetched from rubygems.org, checked against its
 # SHA-256, and installed with nothing else from the network; the compilers
 # their native extensions need are removed after.
@@ -21,6 +21,3 @@ run:
     | sha256sum -c - &&
     gem install --local --no-document ./*.gem &&
     cd / && rm -rf /tmp/gems /root/.gem /root/.cache && apk del .build
-configs:
-  - usr/lib/sftp-probe/ruby/net-ssh-probe.rb
-  - usr/lib/sftp-probe/probes/net-ssh-8.2.0

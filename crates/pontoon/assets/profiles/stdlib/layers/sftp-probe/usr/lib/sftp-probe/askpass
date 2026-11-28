@@ -1,3 +1,0 @@
-#!/bin/sh
-# SSH_ASKPASS for the OpenSSH driver: answers every prompt with the password.
-printf '%s\n' "$SFTP_PROBE_PASSWORD"

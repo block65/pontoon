@@ -1,5 +1,5 @@
 # lftp 4.9.2, as Alpine 3.22 ships it, over OpenSSH 10.0p1's ssh, its
-# sftp:// transport. For sftp-probe's lftp driver.
+# sftp:// transport.
 alpine: "3.22"
 packages:
   - lftp

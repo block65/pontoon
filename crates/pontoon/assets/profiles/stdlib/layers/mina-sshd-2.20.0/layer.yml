@@ -1,32 +1,25 @@
 # Apache MINA SSHD 2.20.0 (org.apache.sshd), the newest 2.x release (3.0 is
 # still in milestones): sshd-core, sshd-common and sshd-sftp with slf4j-api,
-# and slf4j-simple for the debug log. Without the optional
-# net.i2p.crypto:eddsa, as a plain Maven dependency has it, MINA offers no
-# Ed25519. Probe: mina-sshd-2.20.0.
-# The jars come from Maven Central, checked against the SHA-256s below; the
-# probe compiles from MinaProbe.java at build time with a JDK the same step removes.
+# and slf4j-simple for a log. Without the optional net.i2p.crypto:eddsa, as a
+# plain Maven dependency has it, MINA offers no Ed25519. On OpenJDK 21's
+# runtime; the jars are in /opt/mina-sshd-2.20.0/lib
+# (`-cp '/opt/mina-sshd-2.20.0/lib/*'`), from Maven Central, checked against
+# the SHA-256s below.
 packages:
   - openjdk21-jre-headless
-sources:
-  - MinaProbe.java
 run:
   # Folded to one Dockerfile line.
   - >-
-    apk add --no-cache --virtual .jdk openjdk21-jdk &&
-    mkdir -p /usr/lib/sftp-probe/java/mina-sshd-2.20.0/lib &&
-    wget -q -O /usr/lib/sftp-probe/java/mina-sshd-2.20.0/lib/sshd-common-2.20.0.jar https://repo1.maven.org/maven2/org/apache/sshd/sshd-common/2.20.0/sshd-common-2.20.0.jar &&
-    wget -q -O /usr/lib/sftp-probe/java/mina-sshd-2.20.0/lib/sshd-core-2.20.0.jar https://repo1.maven.org/maven2/org/apache/sshd/sshd-core/2.20.0/sshd-core-2.20.0.jar &&
-    wget -q -O /usr/lib/sftp-probe/java/mina-sshd-2.20.0/lib/sshd-sftp-2.20.0.jar https://repo1.maven.org/maven2/org/apache/sshd/sshd-sftp/2.20.0/sshd-sftp-2.20.0.jar &&
-    wget -q -O /usr/lib/sftp-probe/java/mina-sshd-2.20.0/lib/slf4j-api-1.7.36.jar https://repo1.maven.org/maven2/org/slf4j/slf4j-api/1.7.36/slf4j-api-1.7.36.jar &&
-    wget -q -O /usr/lib/sftp-probe/java/mina-sshd-2.20.0/lib/slf4j-simple-1.7.36.jar https://repo1.maven.org/maven2/org/slf4j/slf4j-simple/1.7.36/slf4j-simple-1.7.36.jar &&
+    mkdir -p /opt/mina-sshd-2.20.0/lib &&
+    wget -q -O /opt/mina-sshd-2.20.0/lib/sshd-common-2.20.0.jar https://repo1.maven.org/maven2/org/apache/sshd/sshd-common/2.20.0/sshd-common-2.20.0.jar &&
+    wget -q -O /opt/mina-sshd-2.20.0/lib/sshd-core-2.20.0.jar https://repo1.maven.org/maven2/org/apache/sshd/sshd-core/2.20.0/sshd-core-2.20.0.jar &&
+    wget -q -O /opt/mina-sshd-2.20.0/lib/sshd-sftp-2.20.0.jar https://repo1.maven.org/maven2/org/apache/sshd/sshd-sftp/2.20.0/sshd-sftp-2.20.0.jar &&
+    wget -q -O /opt/mina-sshd-2.20.0/lib/slf4j-api-1.7.36.jar https://repo1.maven.org/maven2/org/slf4j/slf4j-api/1.7.36/slf4j-api-1.7.36.jar &&
+    wget -q -O /opt/mina-sshd-2.20.0/lib/slf4j-simple-1.7.36.jar https://repo1.maven.org/maven2/org/slf4j/slf4j-simple/1.7.36/slf4j-simple-1.7.36.jar &&
     printf '%s\n'
-    "55612c7c6a03302940c047d8b8b80761e963f4c529a032f47acda99a1a064334  /usr/lib/sftp-probe/java/mina-sshd-2.20.0/lib/sshd-common-2.20.0.jar"
-    "0f2fd957d1c7162b7fa682942e30de21be3377b98d698b6b5b729657df74e576  /usr/lib/sftp-probe/java/mina-sshd-2.20.0/lib/sshd-core-2.20.0.jar"
-    "70ce2e0e35b1106c4371471fb93313e67e0ceab8f127bc09432e115f67a5089e  /usr/lib/sftp-probe/java/mina-sshd-2.20.0/lib/sshd-sftp-2.20.0.jar"
-    "d3ef575e3e4979678dc01bf1dcce51021493b4d11fb7f1be8ad982877c16a1c0  /usr/lib/sftp-probe/java/mina-sshd-2.20.0/lib/slf4j-api-1.7.36.jar"
-    "2f39bed943d624dfa8f4102d0571283a10870b6aa36f197a8a506f147010c10f  /usr/lib/sftp-probe/java/mina-sshd-2.20.0/lib/slf4j-simple-1.7.36.jar" |
-    sha256sum -c - &&
-    javac -nowarn -d /usr/lib/sftp-probe/java/mina-sshd-2.20.0/classes -cp "/usr/lib/sftp-probe/java/mina-sshd-2.20.0/lib/*" /layer/MinaProbe.java &&
-    apk del .jdk
-configs:
-  - usr/lib/sftp-probe/probes/mina-sshd-2.20.0
+    "55612c7c6a03302940c047d8b8b80761e963f4c529a032f47acda99a1a064334  /opt/mina-sshd-2.20.0/lib/sshd-common-2.20.0.jar"
+    "0f2fd957d1c7162b7fa682942e30de21be3377b98d698b6b5b729657df74e576  /opt/mina-sshd-2.20.0/lib/sshd-core-2.20.0.jar"
+    "70ce2e0e35b1106c4371471fb93313e67e0ceab8f127bc09432e115f67a5089e  /opt/mina-sshd-2.20.0/lib/sshd-sftp-2.20.0.jar"
+    "d3ef575e3e4979678dc01bf1dcce51021493b4d11fb7f1be8ad982877c16a1c0  /opt/mina-sshd-2.20.0/lib/slf4j-api-1.7.36.jar"
+    "2f39bed943d624dfa8f4102d0571283a10870b6aa36f197a8a506f147010c10f  /opt/mina-sshd-2.20.0/lib/slf4j-simple-1.7.36.jar" |
+    sha256sum -c -

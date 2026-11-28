@@ -1,8 +1,8 @@
-# paramiko 1.18.5 (2018), the last 1.x, as an SFTP client to probe: no
-# Ed25519 host keys and no rsa-sha2, so an RSA host key is verified only with
-# ssh-rsa (SHA-1). Python 2.7 and PyCrypto 2.6, as Alpine 3.6 packages them.
-# Installed hash-checked into /opt/paramiko-1.18.5; its probe is
-# paramiko-1.18.5 (with the sftp-probe layer).
+# paramiko 1.18.5 (2018), the last 1.x: no Ed25519 host keys and no
+# rsa-sha2, so an RSA host key is verified only with ssh-rsa (SHA-1). Python
+# 2.7 and PyCrypto 2.6, as Alpine 3.6 packages them. Installed hash-checked
+# into /opt/paramiko-1.18.5, so versions can share a VM: run with
+# PYTHONPATH=/opt/paramiko-1.18.5 python2.
 alpine: "3.6"
 packages:
   - python2
@@ -16,5 +16,3 @@ run:
     pip install -q --no-cache-dir --no-deps --require-hashes
     --target /opt/paramiko-1.18.5 -r /layer/requirements.txt &&
     apk del -q py2-pip
-configs:
-  - usr/lib/sftp-probe/probes/paramiko-1.18.5

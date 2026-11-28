@@ -1,3 +1,0 @@
-#!/bin/sh
-# sftp-probe probe for rclone 1.40, which its layer keeps in /opt/rclone-1.40.
-SFTP_PROBE_RCLONE=/opt/rclone-1.40/rclone exec /usr/lib/sftp-probe/drivers/rclone "$@"

@@ -1,8 +1,8 @@
-# asyncssh 2.24.1, the latest release, as an SFTP client to probe. It needs
-# cryptography 48 or later, newer than any Alpine packages, so it and its
-# dependencies are installed hash-checked from PyPI's wheels for CPython 3.12
-# on musl into /opt/asyncssh-2.24.1: Alpine 3.21 to 3.23. Its probe is
-# asyncssh-2.24.1 (with the sftp-probe layer).
+# asyncssh 2.24.1, the latest release. It needs cryptography 48 or later,
+# newer than any Alpine packages, so it and its dependencies are installed
+# hash-checked from PyPI's wheels for CPython 3.12 on musl into
+# /opt/asyncssh-2.24.1: Alpine 3.21 to 3.23. Run with
+# PYTHONPATH=/opt/asyncssh-2.24.1 python3.
 packages:
   - python3
   - py3-pip
@@ -12,5 +12,3 @@ run:
   - >-
     pip install -q --no-cache-dir --only-binary :all: --require-hashes
     --target /opt/asyncssh-2.24.1 -r /layer/requirements.txt
-configs:
-  - usr/lib/sftp-probe/probes/asyncssh-2.24.1

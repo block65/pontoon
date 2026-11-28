@@ -1,6 +1,5 @@
 # OpenSSH 10.0p1's ssh and sftp, as Alpine 3.22 (2025) ships them: current,
 # with post-quantum mlkem768x25519-sha256 key exchange first and DSA gone.
-# For sftp-probe's openssh driver.
 alpine: "3.22"
 packages:
   - openssh-client

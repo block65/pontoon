@@ -1,5 +1,5 @@
 # Java: OpenJDK 21's headless runtime, the newest LTS Alpine 3.21 packages
-# (25 is newer, but not packaged there). The JSch and MINA SSHD probe layers
-# install it themselves; this layer is for anything else that runs on a JVM.
+# (25 is newer, but not packaged there). The JSch and MINA SSHD layers bring
+# it with them; this layer is for anything else that runs on a JVM.
 packages:
   - openjdk21-jre-headless

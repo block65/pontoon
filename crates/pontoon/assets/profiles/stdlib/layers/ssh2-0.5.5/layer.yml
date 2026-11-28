@@ -1,10 +1,12 @@
-# Node's ssh2 0.5.5 (May 2017) with ssh2-streams 0.1.20, as an sftp-probe
-# probe: what Node SFTP senders of that era run. It has no Ed25519 host keys,
-# no rsa-sha2 (so RSA host keys verify only as SHA-1 ssh-rsa), and no
-# curve25519; it offers ECDH over NIST curves and diffie-hellman-group14/1
-# with SHA-1. Installed with `npm ci` from the lockfile beside this file, so
-# npm checks every package's integrity hash. Its JavaScript still runs on the
-# current Node, so it takes the VM's Alpine and can share a VM with ssh2-1.17.0.
+# Node's ssh2 0.5.5 (May 2017) with ssh2-streams 0.1.20: what Node SFTP
+# senders of that era run. It has no Ed25519 host keys, no rsa-sha2 (so RSA
+# host keys verify only as SHA-1 ssh-rsa), and no curve25519; it offers ECDH
+# over NIST curves and diffie-hellman-group14/1 with SHA-1. Installed with
+# `npm ci` from the lockfile beside this file, so npm checks every package's
+# integrity hash, into /opt/ssh2-0.5.5/node_modules (run with
+# NODE_PATH=/opt/ssh2-0.5.5/node_modules). Its JavaScript still runs on the
+# current Node, so it takes the VM's Alpine and can share a VM with
+# ssh2-1.17.0.
 packages:
   - nodejs
 sources:
@@ -13,10 +15,7 @@ sources:
 run:
   - >-
     apk add --no-cache --virtual .npm npm &&
-    dir=/usr/lib/sftp-probe/node/ssh2-0.5.5 && mkdir -p "$dir" &&
+    dir=/opt/ssh2-0.5.5 && mkdir -p "$dir" &&
     cp /layer/package.json /layer/package-lock.json "$dir" && cd "$dir" &&
     npm ci --ignore-scripts --no-audit --no-fund &&
     rm -rf /root/.npm && apk del .npm
-configs:
-  - usr/lib/sftp-probe/node/ssh2-probe.js
-  - usr/lib/sftp-probe/probes/ssh2-0.5.5

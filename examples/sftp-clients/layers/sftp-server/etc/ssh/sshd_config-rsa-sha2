@@ -1,9 +1,0 @@
-# Port 2023 of the test SFTP server: the RSA host key only, signed with
-# rsa-sha2-512 or rsa-sha2-256 and never ssh-rsa, as fifo's hardened RSA
-# listener is. sshd keeps an option's first value, so this comes before
-# the shared settings, which allow ssh-rsa.
-Port 2023
-HostKey /etc/ssh/ssh_host_rsa_key
-PidFile /run/sshd-rsa-sha2.pid
-HostKeyAlgorithms rsa-sha2-512,rsa-sha2-256
-Include /etc/ssh/sshd_config.d/common.conf

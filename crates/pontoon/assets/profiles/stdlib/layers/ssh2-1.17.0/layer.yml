@@ -1,8 +1,9 @@
-# Node's ssh2 1.17.0 (August 2025), the current release, as an sftp-probe
-# probe: Ed25519, rsa-sha2-256/512, curve25519 and the ETM MACs. Installed
-# with `npm ci` from the lockfile beside this file, so npm checks every
-# package's integrity hash; the optional native cpu-features is left out.
-# Needs Node 14 or later, which any Alpine from 3.15 has.
+# Node's ssh2 1.17.0 (August 2025), the current release: Ed25519,
+# rsa-sha2-256/512, curve25519 and the ETM MACs. Installed with `npm ci` from
+# the lockfile beside this file, so npm checks every package's integrity
+# hash, into /opt/ssh2-1.17.0/node_modules (run with
+# NODE_PATH=/opt/ssh2-1.17.0/node_modules); the optional native cpu-features
+# is left out. Needs Node 14 or later, which any Alpine from 3.15 has.
 packages:
   - nodejs
 sources:
@@ -11,10 +12,7 @@ sources:
 run:
   - >-
     apk add --no-cache --virtual .npm npm &&
-    dir=/usr/lib/sftp-probe/node/ssh2-1.17.0 && mkdir -p "$dir" &&
+    dir=/opt/ssh2-1.17.0 && mkdir -p "$dir" &&
     cp /layer/package.json /layer/package-lock.json "$dir" && cd "$dir" &&
     npm ci --omit=optional --ignore-scripts --no-audit --no-fund &&
     rm -rf /root/.npm && apk del .npm
-configs:
-  - usr/lib/sftp-probe/node/ssh2-probe.js
-  - usr/lib/sftp-probe/probes/ssh2-1.17.0

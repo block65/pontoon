@@ -1,3 +1,0 @@
-#!/bin/sh
-# sftp-probe probe for Node ssh2 1.17.0; see ../node/ssh2-probe.js.
-exec node /usr/lib/sftp-probe/node/ssh2-probe.js /usr/lib/sftp-probe/node/ssh2-1.17.0 "$@"

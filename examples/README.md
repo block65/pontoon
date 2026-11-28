@@ -19,7 +19,7 @@ Configuration design proposals live in
 | `two-sites` | Networks joined through routers |
 | `shared-egress` | Central `config.yml`: Claude Code consumers sharing one intercepting proxy, each with its own isolated attachment, sentinel and credential |
 | `agent-sandbox` | Existing nginx/firewall isolation fixture with a simulated internet VM |
-| `sftp-clients` | Every stdlib SFTP client, old and current, against one OpenSSH server through `sftp-probe` |
+| `sftp-clients` | The stdlib's SFTP clients and libraries, old and current, beside one OpenSSH server |
 
 `agent-sandbox` does not use the proposed central configuration or the new
 Rust HTTP proxy. Its README documents its topology and checks.

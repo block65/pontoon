@@ -2,7 +2,7 @@
 # current, with rsa-sha2-256/512 host keys. Alpine builds its curl without
 # libssh2, so this builds that curl release against Alpine's libssh2, into
 # /usr/local/bin/curl; the tarball's SHA-256 is the one Alpine's aports pins
-# (as SHA-512) for curl 8.14.1. For sftp-probe's curl driver.
+# (as SHA-512) for curl 8.14.1.
 alpine: "3.22"
 packages:
   - libssh2

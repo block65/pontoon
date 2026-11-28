@@ -1,8 +1,8 @@
-# rclone v1.76.0 (November 2026), static, at /opt/rclone-1.76.0/rclone: current,
-# with rsa-sha2 host keys. The zip's SHA-256 is the one in the release's
-# SHA256SUMS, which Nick Craig-Wood's key (rclone's KEYS) signs. The build
-# fetches it with the image's wget, so the VM's Alpine needs one that speaks
-# HTTPS. For sftp-probe's rclone driver.
+# rclone v1.76.0 (November 2026), static, at /opt/rclone-1.76.0/rclone, so
+# versions can share a VM: current, with rsa-sha2 host keys. The zip's SHA-256
+# is the one in the release's SHA256SUMS, which Nick Craig-Wood's key
+# (rclone's KEYS) signs. The build fetches it with the image's wget, so the
+# VM's Alpine needs one that speaks HTTPS.
 run:
   - >-
     cd /tmp &&
@@ -11,5 +11,3 @@ run:
     unzip -q rclone-v1.76.0-linux-amd64.zip &&
     install -D -m 0755 rclone-v1.76.0-linux-amd64/rclone /opt/rclone-1.76.0/rclone &&
     rm -rf /tmp/rclone-v1.76.0-linux-amd64*
-configs:
-  - usr/lib/sftp-probe/probes/rclone-1.76.0

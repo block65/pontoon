@@ -1,97 +1,60 @@
 # yaml-language-server: $schema=../../schemas/project.schema.json
 #
-# Every SFTP client in pontoon's stdlib against one test server, through the
-# sftp-probe layer. A VM holds the clients of one Alpine release or runtime,
-# since a layer that pins its release decides its VM's. See README.md.
+# The stdlib's SFTP clients and libraries, old and current, beside one test
+# server. A VM holds the clients of one Alpine release or runtime, since a
+# layer that pins its release decides its VM's. See README.md.
 build:
   directory: ../../target/examples/sftp-clients
-
-# Client keys the server makes at its first boot and takes; the clients
-# read them at /keys.
-volumes:
-  keys: {}
 
 networks:
   sftp:
     subnet: 10.20.9.0/24
 
-x-clients: &clients
-  memory: 192m
-  mounts:
-    - {source: {volume: keys}, target: /keys, read_only: true}
-
 services:
   sftp-server:
     memory: 128m
     layers: [sftp-server]
-    networks: {sftp: {ipv4_address: 10.20.9.2, capture: true}}
+    networks: {sftp: {ipv4_address: 10.20.9.2}}
     kernel_args: {svc.start: sftp-server}
-    mounts:
-      - {source: {volume: keys}, target: /keys, read_only: false}
     healthcheck:
-      test: ["CMD", "sh", "-c", "nc -z 127.0.0.1 22 && nc -z 127.0.0.1 2022 && nc -z 127.0.0.1 2023"]
+      test: ["CMD", "nc", "-z", "127.0.0.1", "22"]
       interval: 1s
       timeout: 2s
       retries: 30
 
   c-alpine-3-1:
-    <<: *clients
-    layers: [openssh-6.7, putty-0.67, lftp-4.6, curl-libssh2-1.4, sftp-probe]
+    memory: 192m
+    layers: [openssh-6.7, putty-0.67, lftp-4.6, curl-libssh2-1.4]
     networks: {sftp: {ipv4_address: 10.20.9.31}}
   c-alpine-3-5:
-    <<: *clients
-    layers: [openssh-7.4, phpseclib-1.0.5, phpseclib-2.0.4, sftp-probe]
+    memory: 192m
+    layers: [openssh-7.4, phpseclib-1.0.5, phpseclib-2.0.4]
     networks: {sftp: {ipv4_address: 10.20.9.35}}
   c-alpine-3-6:
-    <<: *clients
-    layers: [putty-0.71, paramiko-1.18.5, sftp-probe]
+    memory: 192m
+    layers: [putty-0.71, paramiko-1.18.5]
     networks: {sftp: {ipv4_address: 10.20.9.36}}
   c-alpine-3-10:
-    <<: *clients
-    layers: [curl-libssh2-1.9, sftp-probe]
+    memory: 192m
+    layers: [curl-libssh2-1.9]
     networks: {sftp: {ipv4_address: 10.20.9.40}}
   c-alpine-3-15:
-    <<: *clients
     memory: 256m
-    layers: [openssh-8.8, putty-0.76, paramiko-2.8.1, sftp-probe]
+    layers: [openssh-8.8, putty-0.76, paramiko-2.8.1]
     networks: {sftp: {ipv4_address: 10.20.9.45}}
   c-alpine-3-22:
-    <<: *clients
     memory: 384m
-    layers:
-      - openssh-10.0
-      - putty-0.83
-      - lftp-4.9
-      - curl-libssh2-1.11
-      - fzsftp-3.68
-      - rclone-1.40
-      - rclone-1.76
-      - go-xcrypto-0.0.0-20190820
-      - go-xcrypto-0.59.0
-      - sftp-probe
+    layers: [openssh-10.0, putty-0.83, lftp-4.9, curl-libssh2-1.11, fzsftp-3.68, rclone-1.40, rclone-1.76]
     networks: {sftp: {ipv4_address: 10.20.9.52}}
   c-scripting:
-    <<: *clients
     memory: 512m
-    layers: [paramiko-5.1.0, asyncssh-2.24.1, ssh2-0.5.5, ssh2-1.17.0, phpseclib-3.0.59, net-ssh-8.2.0, sftp-probe]
+    layers: [paramiko-5.1.0, asyncssh-2.24.1, pysftp-0.2.9, ssh2-0.5.5, ssh2-1.17.0, ssh2-sftp-client-12.1.1, phpseclib-3.0.59, net-ssh-8.2.0]
     networks: {sftp: {ipv4_address: 10.20.9.60}}
-  c-developer:
-    <<: *clients
-    memory: 384m
-    layers: [russh-sftp-4.0.0, rust-ssh2-0.9.7, ssh2-sftp-client-12.1.1, pysftp-0.2.9, sftp-probe]
-    networks: {sftp: {ipv4_address: 10.20.9.64}}
   c-java:
-    <<: *clients
-    memory: 1g
-    layers: [jsch-0.1.55, jsch-mwiede-2.28.8, mina-sshd-2.2.0, mina-sshd-2.20.0, sftp-probe]
+    memory: 512m
+    layers: [jsch-0.1.55, jsch-mwiede-2.28.8, mina-sshd-2.2.0, mina-sshd-2.20.0]
     networks: {sftp: {ipv4_address: 10.20.9.61}}
-  c-dotnet:
-    <<: *clients
-    memory: 768m
-    layers: [sshnet-2016.0.0, sshnet-2026.0.1, sftp-probe]
-    networks: {sftp: {ipv4_address: 10.20.9.62}}
   c-winscp:
-    <<: *clients
     memory: 2g
-    layers: [winscp-6.7, sftp-probe]
+    layers: [winscp-6.7]
     networks: {sftp: {ipv4_address: 10.20.9.63}}

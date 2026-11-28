@@ -1,40 +1,13 @@
-# OpenSSH's sshd as a test SFTP server every client in the sftp-probe layers
-# can reach: the user `probe`, password `probe`, uploads to its home. It
-# also takes every key in /keys, which it fills at its first boot with a
-# client key of each type, as fifo's compat fixtures lay them out: TYPE in
-# OpenSSH's format, TYPE.pub, and TYPE.pem (PEM, for clients that read only
-# that; not for Ed25519). Mount /keys in the clients to sign in with them.
-#   22    Ed25519 and RSA host keys
-#   2022  RSA only, ssh-rsa (SHA-1) signatures allowed
-#   2023  RSA only, rsa-sha2-512/256 signatures only
+# OpenSSH's sshd as a test SFTP server that the stdlib SFTP clients, old and
+# current, can all reach: OpenSSH's legacy algorithms are back on beside the
+# current ones. The user `demo`, password `demo`, uploads to its home.
 alpine: "3.22"
 packages:
   - openssh-server
 configs:
   - etc/ssh/sshd_config
-  - etc/ssh/sshd_config.d/common.conf
-  - etc/ssh/sshd_config-rsa
-  - etc/ssh/sshd_config-rsa-sha2
 run:
-  - adduser -D probe && echo probe:probe | chpasswd
+  - adduser -D demo && echo demo:demo | chpasswd
 start: |
   ssh-keygen -A
-  mkdir -p /keys
-  for spec in ed25519:ed25519: ecdsa-p256:ecdsa:256 ecdsa-p384:ecdsa:384 ecdsa-p521:ecdsa:521 \
-      rsa-2048:rsa:2048 rsa-3072:rsa:3072 rsa-4096:rsa:4096; do
-    name=${spec%%:*} rest=${spec#*:}
-    type=${rest%%:*} bits=${rest#*:}
-    [ -f "/keys/$name" ] && continue
-    ssh-keygen -q -t "$type" ${bits:+-b "$bits"} -N "" -C "sftp-clients $name" -f "/keys/$name"
-    if [ "$type" != ed25519 ]; then
-      cp "/keys/$name" "/keys/$name.pem"
-      ssh-keygen -q -p -N "" -m PEM -f "/keys/$name.pem"
-    fi
-  done
-  install -d -o probe -g probe -m 700 /home/probe/.ssh
-  cat /keys/*.pub > /home/probe/.ssh/authorized_keys
-  chown probe:probe /home/probe/.ssh/authorized_keys
-  chmod 600 /home/probe/.ssh/authorized_keys
-  for config in sshd_config sshd_config-rsa sshd_config-rsa-sha2; do
-    /usr/sbin/sshd -D -e -f "/etc/ssh/$config" 2>>"/var/log/$config.log" &
-  done
+  /usr/sbin/sshd -D -e &

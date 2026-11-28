@@ -1,7 +1,13 @@
-# Port 22 of the test SFTP server: an Ed25519 and an RSA host key, OpenSSH's
-# legacy algorithms back on, and password sign-in, so every probed client
-# can reach it. sshd_config-rsa and sshd_config-rsa-sha2 are 2022 and 2023.
-Port 22
+# Ed25519 and RSA host keys, with SHA-1 ssh-rsa signatures and the old key
+# exchanges, ciphers and MACs allowed, so clients from 2014 on connect.
 HostKey /etc/ssh/ssh_host_ed25519_key
 HostKey /etc/ssh/ssh_host_rsa_key
-Include /etc/ssh/sshd_config.d/common.conf
+HostKeyAlgorithms +ssh-rsa
+PubkeyAcceptedAlgorithms +ssh-rsa
+KexAlgorithms +diffie-hellman-group14-sha1,diffie-hellman-group1-sha1,diffie-hellman-group-exchange-sha1
+Ciphers +aes128-cbc,aes256-cbc,3des-cbc
+MACs +hmac-sha1
+PasswordAuthentication yes
+KbdInteractiveAuthentication yes
+PermitRootLogin no
+Subsystem sftp internal-sftp

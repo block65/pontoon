@@ -1,3 +1,0 @@
-#!/bin/sh
-# sftp-probe probe for SSH.NET 2016.0.0; see Program.cs in the sshnet-2016.0.0 layer.
-DOTNET_CLI_TELEMETRY_OPTOUT=1 exec dotnet /usr/lib/sshnet-2016.0.0/Probe.dll "$@"
