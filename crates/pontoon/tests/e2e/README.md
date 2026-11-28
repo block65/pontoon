@@ -188,11 +188,3 @@ written-out directory (profile `beta`), each profile binding a random token.
 - `restart` of the proxy restores the remaining attachment;
 - `down --force` cuts the consumer off, and its next `up` starts the shared
   project and registers it again.
-
-## sftp-clients
-
-Every client VM and the server run; each SFTP client and library layer
-installs the version it names, where it says (the client's or library's own
-version where it reports one); and curl over each libssh2, lftp 4.6 and 4.9,
-and rclone 1.40 and 1.76 each upload a file to the server with a password,
-which lands in the user's home.

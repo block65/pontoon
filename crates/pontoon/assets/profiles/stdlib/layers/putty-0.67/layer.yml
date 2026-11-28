@@ -1,6 +1,0 @@
-# PuTTY 0.67's psftp and plink, as Alpine 3.1 ships them: before rsa-sha2
-# (0.75) and before Ed25519 host keys (0.68), so it reaches only a server that
-# offers an RSA, DSA or ECDSA host key with SHA-1 ssh-rsa.
-alpine: "3.1"
-packages:
-  - putty

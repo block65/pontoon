@@ -1,5 +1,5 @@
-# PHP 8.4's command line, as php84, with the extensions SSH and HTTP
-# clients lean on. PHP 8.4 is php84 on Alpine 3.21 and 3.22.
+# PHP 8.4's command line, as php84, with the gmp, openssl,
+# sodium, curl and mbstring extensions. PHP 8.4 is php84 on Alpine 3.21 and 3.22.
 packages:
   - php84
   - php84-gmp
