@@ -17,26 +17,92 @@ use crate::yaml::{Map, Node, repr_str};
 
 /// Where every initrd carries the guest exec agent; the stdlib init starts it.
 pub const AGENT_GUEST_PATH: &str = "/sbin/pontoon-agent";
-/// The Alpine release images build on unless `defaults.alpine` names another.
+/// The Alpine release images build on unless `defaults` names another base.
 pub const DEFAULT_ALPINE: &str = "3.21";
 
-/// Check `release` can name an Alpine release in a Dockerfile's `FROM`:
-/// letters, digits, `.`, `_` and `-`, such as `3.21` or `edge`.
-///
-/// # Errors
-/// It is empty or holds another character.
-pub fn check_alpine(release: &str) -> Result<()> {
-    if release.is_empty()
-        || !release
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-    {
-        bail!(
-            "must be an Alpine release such as 3.21 or edge, got {}",
-            repr_str(release)
-        );
+/// The keys that name a VM's base, each a distribution: in `defaults`, a
+/// service, or a layer.
+pub const BASE_KEYS: [&str; 2] = ["alpine", "debian"];
+
+/// The distribution and release a VM's image builds on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Base {
+    /// An Alpine release, such as `3.21` or `edge`: `FROM alpine:<release>`.
+    Alpine(String),
+    /// A Debian release, such as `trixie` or `13`: `FROM debian:<release>-slim`.
+    Debian(String),
+}
+
+/// What a release under `key` (one of [`BASE_KEYS`]) is, for errors.
+#[must_use]
+pub fn release_kind(key: &str) -> &'static str {
+    if key == "debian" {
+        "a Debian release"
+    } else {
+        "an Alpine release"
     }
-    Ok(())
+}
+
+impl Base {
+    /// The base `key` (one of [`BASE_KEYS`]) names with `release`.
+    ///
+    /// # Errors
+    /// `key` names no distribution, or `release` cannot be a tag's release.
+    pub fn new(key: &str, release: &str) -> Result<Self> {
+        let example = match key {
+            "alpine" => "an Alpine release such as 3.21 or edge",
+            "debian" => "a Debian release such as trixie or 13",
+            _ => bail!("{key} names no base distribution"),
+        };
+        if release.is_empty()
+            || !release
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        {
+            bail!("must be {example}, got {}", repr_str(release));
+        }
+        Ok(if key == "alpine" {
+            Self::Alpine(release.to_owned())
+        } else {
+            Self::Debian(release.to_owned())
+        })
+    }
+
+    /// The base `map` names under one of [`BASE_KEYS`], which normalising
+    /// has checked; None when it names none.
+    #[must_use]
+    pub fn named(map: &Map) -> Option<Self> {
+        BASE_KEYS.iter().find_map(|key| {
+            let release = map.get(key)?.as_str()?;
+            Self::new(key, release).ok()
+        })
+    }
+
+    /// The key that names this base.
+    #[must_use]
+    pub fn key(&self) -> &'static str {
+        match self {
+            Self::Alpine(_) => "alpine",
+            Self::Debian(_) => "debian",
+        }
+    }
+
+    /// The release, without the distribution.
+    #[must_use]
+    pub fn release(&self) -> &str {
+        match self {
+            Self::Alpine(release) | Self::Debian(release) => release,
+        }
+    }
+}
+
+impl std::fmt::Display for Base {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Alpine(release) => write!(f, "Alpine {release}"),
+            Self::Debian(release) => write!(f, "Debian {release}"),
+        }
+    }
 }
 
 /// Whether the apk of Alpine `release` installs only from indexes already
@@ -137,23 +203,18 @@ fn stdlib_init() -> &'static Asset {
 
 /// The Dockerfile for these packages, run commands and copies.
 ///
-/// Stable instructions come first for Docker's cache: packages, then run
-/// commands, then configs, start scripts, and the rest (init, agent, binaries).
-fn dockerfile(
-    alpine: &str,
-    packages: &BTreeSet<String>,
-    run: &[String],
-    copies: &[Copy],
-) -> String {
+/// An Alpine image's first instructions: its release, the `pontoon` user,
+/// and `packages`.
+fn alpine_head(release: &str, packages: &BTreeSet<String>) -> Vec<String> {
     let mut lines = vec![
-        format!("FROM alpine:{alpine}"),
+        format!("FROM alpine:{release}"),
         "RUN mkdir -p /mnt/share /svc && adduser -D pontoon".to_owned(),
     ];
     if !packages.is_empty() {
         let names: Vec<&str> = packages.iter().map(String::as_str).collect();
         // A BuildKit cache mount rather than --no-cache: apk otherwise fetches
         // both APKINDEX files for every VM. The cache stays out of the image.
-        let update = if fetches_index_first(alpine) {
+        let update = if fetches_index_first(release) {
             "apk update --cache-dir=/var/cache/apk && \\\n        "
         } else {
             ""
@@ -164,6 +225,45 @@ fn dockerfile(
             names.join(" \\\n        ")
         ));
     }
+    lines
+}
+
+/// A Debian image's first instructions: its slim release, the `pontoon`
+/// user (uid 1000, as Alpine's first user is), and `packages` with
+/// busybox-static, whose `/bin/busybox` runs the stdlib init.
+///
+/// apt's package cache and lists are `BuildKit` cache mounts, kept out of the
+/// image; the image's own `docker-clean` hook would empty the cache after
+/// every install, so it goes. A layer's `run` that installs more runs
+/// `apt-get update` first.
+fn debian_head(release: &str, packages: &BTreeSet<String>) -> Vec<String> {
+    let mut names = vec!["busybox-static"];
+    names.extend(
+        packages
+            .iter()
+            .map(String::as_str)
+            .filter(|p| *p != "busybox-static"),
+    );
+    vec![
+        format!("FROM debian:{release}-slim"),
+        "RUN mkdir -p /mnt/share /svc && useradd -m -u 1000 -U -s /bin/sh pontoon".to_owned(),
+        format!(
+            "RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \\\n        \
+             --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \\\n        \
+             rm -f /etc/apt/apt.conf.d/docker-clean && apt-get update && \\\n        \
+             DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\\n        {}",
+            names.join(" \\\n        ")
+        ),
+    ]
+}
+
+/// Stable instructions come first for Docker's cache: packages, then run
+/// commands, then configs, start scripts, and the rest (init, agent, binaries).
+fn dockerfile(base: &Base, packages: &BTreeSet<String>, run: &[String], copies: &[Copy]) -> String {
+    let mut lines = match base {
+        Base::Alpine(release) => alpine_head(release, packages),
+        Base::Debian(release) => debian_head(release, packages),
+    };
     lines.extend(run.iter().map(|cmd| format!("RUN {cmd}")));
     let group = |copy: &Copy| {
         if copy.src.starts_with("configs/") {
@@ -303,41 +403,39 @@ fn layer_file(vm: &str, name: &str, source: &LayerSource, rel: &str, kind: &str)
     }
 }
 
-/// The Alpine release `vm` builds on: the one its layers name in `pins`
-/// (release, layer), else its service's `alpine`, else `defaults.alpine`,
-/// else pontoon's default.
+/// The base `vm` builds on: the one its layers name in `pins` (base,
+/// layer), else its service's, else `defaults`', else Alpine
+/// [`DEFAULT_ALPINE`].
 ///
 /// # Errors
-/// Two layers name different releases, or the service names another than its layers.
-fn alpine_release(
-    compose: &Compose,
-    vm: &str,
-    svc: &Map,
-    pins: &[(String, String)],
-) -> Result<String> {
+/// Two layers name different bases, or the service names another than its layers.
+fn base_of(compose: &Compose, vm: &str, svc: &Map, pins: &[(Base, String)]) -> Result<Base> {
     let pinned = pins.first();
-    if let (Some((first, by)), Some((release, name))) = (
+    if let (Some((first, by)), Some((base, name))) = (
         pinned,
         pins.iter()
-            .find(|(release, _)| Some(release) != pinned.map(|p| &p.0)),
+            .find(|(base, _)| Some(base) != pinned.map(|p| &p.0)),
     ) {
         bail!(
-            "{vm}: layer {name} builds on Alpine {release}, but layer {by} on Alpine {first}; \
-             a VM is built on one release, so they need separate VMs"
+            "{vm}: layer {name} builds on {base}, but layer {by} on {first}; \
+             a VM is built on one base, so they need separate VMs"
         );
     }
-    let chosen = svc.get("alpine").and_then(Node::as_str);
-    if let (Some(chosen), Some((release, by))) = (chosen, pinned)
-        && chosen != release
+    let chosen = Base::named(svc);
+    if let (Some(chosen), Some((base, by))) = (&chosen, pinned)
+        && chosen != base
     {
-        bail!("{vm}: alpine is {chosen}, but its layer {by} builds on Alpine {release}");
+        bail!(
+            "{vm}: {} is {}, but its layer {by} builds on {base}",
+            chosen.key(),
+            chosen.release()
+        );
     }
     Ok(pinned
-        .map(|(release, _)| release.as_str())
+        .map(|(base, _)| base.clone())
         .or(chosen)
-        .or_else(|| compose.defaults.get("alpine").and_then(Node::as_str))
-        .unwrap_or(DEFAULT_ALPINE)
-        .to_owned())
+        .or_else(|| Base::named(&compose.defaults))
+        .unwrap_or_else(|| Base::Alpine(DEFAULT_ALPINE.to_owned())))
 }
 
 /// Plan `vm`'s build context: every layer resolved, every file it copies found.
@@ -387,16 +485,16 @@ pub fn plan(compose: &Compose, vm: &str, env: &Environ, agent: &Path) -> Result<
     let build_dir = agent.parent().unwrap_or(agent);
     // Guest path → its copy; a later layer's file replaces an earlier one's.
     let mut by_dest: BTreeMap<String, (String, bool)> = BTreeMap::new();
-    // Each Alpine release a layer builds on, with the layer.
-    let mut pins: Vec<(String, String)> = Vec::new();
+    // Each base a layer builds on, with the layer.
+    let mut pins: Vec<(Base, String)> = Vec::new();
 
     for name in &names {
         let source = LayerSource::find(&compose.base, name).with_context(|| vm.to_owned())?;
         let layer: Layer = source
             .load()
             .with_context(|| format!("{vm}: layer {name}"))?;
-        if let Some(release) = layer.alpine {
-            pins.push((release, name.clone()));
+        if let Some(base) = layer.base {
+            pins.push((base, name.clone()));
         }
         packages.extend(layer.packages);
         for rel in &layer.sources {
@@ -444,9 +542,9 @@ pub fn plan(compose: &Compose, vm: &str, env: &Environ, agent: &Path) -> Result<
         dest,
         executable,
     }));
-    let alpine = alpine_release(compose, vm, svc, &pins)?;
+    let base = base_of(compose, vm, svc, &pins)?;
     Ok(BuildContext {
-        dockerfile: dockerfile(&alpine, &packages, &run, &copies),
+        dockerfile: dockerfile(&base, &packages, &run, &copies),
         files,
         programs,
     })

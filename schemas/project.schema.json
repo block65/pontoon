@@ -20,6 +20,10 @@
         "alpine": {
           "type": "string",
           "pattern": "^[A-Za-z0-9._-]+$"
+        },
+        "debian": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]+$"
         }
       },
       "required": [],
@@ -486,6 +490,11 @@
           "type": "string",
           "pattern": "^[A-Za-z0-9._-]+$",
           "description": "The Alpine release this VM builds on, in place of defaults.alpine; a layer that names its own decides it."
+        },
+        "debian": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]+$",
+          "description": "The Debian release this VM builds on (debian:<release>-slim), in place of an Alpine base; a layer that names its own decides it."
         },
         "memory": {
           "type": "string",

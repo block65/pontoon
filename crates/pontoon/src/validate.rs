@@ -26,13 +26,14 @@ const TOP_KEYS: [&str; 8] = [
     "vsock",
     "attachments",
 ];
-const DEFAULTS_KEYS: [&str; 2] = ["kernel", "alpine"];
+const DEFAULTS_KEYS: [&str; 3] = ["kernel", "alpine", "debian"];
 const BUILD_KEYS: [&str; 2] = ["env", "directory"];
 const VSOCK_KEYS: [&str; 1] = ["cid_base"];
 const NETWORK_KEYS: [&str; 5] = ["subnet", "internal", "link", "egress", "host"];
-const SERVICE_KEYS: [&str; 16] = [
+const SERVICE_KEYS: [&str; 17] = [
     "layers",
     "alpine",
+    "debian",
     "memory",
     "cpus",
     "vsock",

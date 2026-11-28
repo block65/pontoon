@@ -159,6 +159,7 @@ Each service is a QEMU microVM. Network names, like project names, are lowercase
 | `cpus` | vCPU count, 1 to 64 (the guest kernel's limit); default 1 |
 | `layers` | List of layer names composing the VM rootfs; required, at least one |
 | `alpine` | The Alpine release this VM's image builds on (`"3.1"`, `"3.22"`, `edge`), in place of `defaults.alpine`. A layer that names its own release decides it, and a service `alpine` that names another is refused, as are two layers that disagree: one image has one release. Releases back to 3.1 build and boot; for 3.6 and older, whose `apk` installs only from indexes already fetched, the build fetches them first. Not every stdlib layer's packages exist on an old release (`base`'s `iperf3` is missing from 3.1) |
+| `debian` | The Debian release this VM's image builds on (`trixie`, `13`), from `debian:<release>-slim`, in place of an `alpine` base: for software only glibc runs, such as workerd. Packages install with `apt-get`, by Debian's names, and the image gains `busybox-static`, whose `/bin/busybox` runs the stdlib init; the `pontoon` user is uid 1000, as on Alpine. A VM has one base: a service or `defaults` naming both `alpine` and `debian` is refused, and the same agreement rules as `alpine` hold between a service and its layers. A layer that names no base installs its packages on whichever base its VM has, so its package names must exist there; the stdlib layers are written for Alpine. A slim root is about 75 MB in the VM's memory, against Alpine's 8 |
 | `networks` | Network attachments with IP, gateway, capture |
 | `kernel_args` | Extra kernel command line parameters; pontoon's own (`console`, `net.ifnames`, `rdinit`, `net.hostname`, `net.ip`, `net.gw`, `mount.9p`, `mount.seed`, `pontoon.ports`, `console.user`, `console.dir`) are refused, as are keys or values holding whitespace or `"`, and keys holding `=`, each of which would write further arguments |
 | `environment` | Variables for the VM's services and `pontoon exec`, as a map or a list of `KEY=VALUE` |
@@ -482,9 +483,10 @@ start: |
 
 | Field | Description |
 |---|---|
-| `packages` | Alpine packages to install |
+| `packages` | Packages to install, by the base distribution's names: `apk` on Alpine, `apt-get` on Debian |
 | `configs` | Files to copy from the layer directory into the image |
 | `alpine` | The Alpine release the layer builds on, for a layer that installs one era's software (an old OpenSSH from Alpine 3.1); every VM naming the layer builds on it |
+| `debian` | The Debian release the layer builds on, as `alpine` names an Alpine one; a layer names one base or none. apt's lists are not in the image, so a `run` command that installs more runs `apt-get update` first |
 | `run` | Commands to execute during the Docker build |
 | `sources` | Files in the layer directory that its `run` commands read at `/layer`, such as a program's source and lock files, which the image does not get. Each of the layer's `run` commands mounts them there, writable, with changes discarded, so a build can compile a program and remove its toolchain in one step |
 | `start` | Shell script run at VM boot as a background service, when the layer is named in the `svc.start` kernel arg |
