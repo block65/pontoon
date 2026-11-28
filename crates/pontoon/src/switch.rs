@@ -1067,14 +1067,19 @@ impl Gateway {
     }
 }
 
-/// A connected, non-blocking pair of stream sockets, both close-on-exec.
+/// A connected pair of stream sockets, both close-on-exec: the switch's end
+/// non-blocking, passt's blocking. passt sends with `MSG_DONTWAIT` and
+/// finishes a frame a short send split with a plain `writev`, which on a
+/// non-blocking socket fails with EAGAIN ("tap: partial frame send"): the
+/// stream's framing is then broken and passt drops it, with every
+/// connection through it. `SOCK_NONBLOCK` would set both ends.
 fn stream_pair() -> Result<(OwnedFd, OwnedFd)> {
     let mut fds = [0 as libc::c_int; 2];
     // SAFETY: fds has room for the two descriptors socketpair writes.
     let rc = unsafe {
         libc::socketpair(
             libc::AF_UNIX,
-            libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
+            libc::SOCK_STREAM | libc::SOCK_CLOEXEC,
             0,
             fds.as_mut_ptr(),
         )
@@ -1083,7 +1088,18 @@ fn stream_pair() -> Result<(OwnedFd, OwnedFd)> {
         bail!("cannot create a socketpair: {}", io::Error::last_os_error());
     }
     // SAFETY: socketpair returned two new descriptors owned here alone.
-    Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
+    let (ours, theirs) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    // SAFETY: fcntl on a descriptor this function owns.
+    let flags = unsafe { libc::fcntl(ours.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0
+        || unsafe { libc::fcntl(ours.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } != 0
+    {
+        bail!(
+            "cannot make the gateway stream non-blocking: {}",
+            io::Error::last_os_error()
+        );
+    }
+    Ok((ours, theirs))
 }
 
 /// The switch's end of passt's stream: each frame a 4-byte big-endian
@@ -1750,6 +1766,15 @@ mod tests {
         assert_eq!(take_frames(&mut short), Read::Closed);
         let mut long = 65536_u32.to_be_bytes().to_vec();
         assert_eq!(take_frames(&mut long), Read::Closed);
+    }
+
+    #[test]
+    fn only_the_switchs_end_of_the_gateway_stream_is_non_blocking() {
+        let (ours, theirs) = stream_pair().unwrap();
+        // SAFETY: F_GETFL on descriptors the test owns.
+        let flags = |fd: &OwnedFd| unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
+        assert_ne!(flags(&ours) & libc::O_NONBLOCK, 0, "the switch's end");
+        assert_eq!(flags(&theirs) & libc::O_NONBLOCK, 0, "passt's end");
     }
 
     #[test]
