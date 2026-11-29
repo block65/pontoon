@@ -30,8 +30,9 @@ const DEFAULTS_KEYS: [&str; 2] = ["kernel", "alpine"];
 const BUILD_KEYS: [&str; 2] = ["env", "directory"];
 const VSOCK_KEYS: [&str; 1] = ["cid_base"];
 const NETWORK_KEYS: [&str; 5] = ["subnet", "internal", "link", "egress", "host"];
-const SERVICE_KEYS: [&str; 15] = [
+const SERVICE_KEYS: [&str; 17] = [
     "layers",
+    "alpine",
     "memory",
     "cpus",
     "vsock",
@@ -46,6 +47,7 @@ const SERVICE_KEYS: [&str; 15] = [
     "mounts",
     "secrets",
     "attachments",
+    "boot",
 ];
 const CONSOLE_KEYS: [&str; 2] = ["user", "workdir"];
 const MOUNT_KEYS: [&str; 3] = ["source", "target", "read_only"];
@@ -91,13 +93,13 @@ pub fn top_level_keys(root: &Map) -> Result<()> {
     }
     if root.contains("exports") {
         bail!(
-            "exports is read only in a central project, under projects in \
+            "exports is read only in a global project, under projects in \
              $XDG_CONFIG_HOME/pontoon/config.yml, which runs as one shared instance"
         );
     }
     if root.contains("inputs") {
         bail!(
-            "inputs is read only in a central project, under projects in \
+            "inputs is read only in a global project, under projects in \
              $XDG_CONFIG_HOME/pontoon/config.yml, where a directory mapping gives each its value"
         );
     }
@@ -480,7 +482,7 @@ fn mount_source(
             match inputs.get(name) {
                 Some(path) => Ok(Named::Path(path.clone())),
                 None if inputs.is_empty() => bail!(
-                    "{place}.source: input {} is not declared; only a central project in \
+                    "{place}.source: input {} is not declared; only a global project in \
                      $XDG_CONFIG_HOME/pontoon/config.yml declares inputs",
                     repr_str(name)
                 ),
@@ -643,7 +645,7 @@ pub fn host_file_unreachable(what: &str, path: &Path, services: &Map) -> Result<
     Ok(())
 }
 
-/// No mount of a central project exposes what the host keeps from guests:
+/// No mount of a global project exposes what the host keeps from guests:
 /// none may hold pontoon's configuration directory `config_dir` (its grants,
 /// layers and secret files) or be writable inside it, and none may hold a
 /// `protected` path (a `file` secret's source, the kernel).

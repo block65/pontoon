@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=../../../schemas/central.schema.json
+# yaml-language-server: $schema=../../../schemas/global.schema.json
 # DESIGN PROPOSAL: not accepted by the current Pontoon runtime.
 # Intended location: $XDG_CONFIG_HOME/pontoon/config.yml.
 # Paths are illustrative. No provider or workload names have special meaning.

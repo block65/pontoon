@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=../../schemas/central.schema.json
+# yaml-language-server: $schema=../../schemas/global.schema.json
 # The host's $XDG_CONFIG_HOME/pontoon/config.yml (~/.config/pontoon/config.yml),
 # or the parts of it to merge into an existing one. Relative paths resolve
 # from the directory holding it: layers/<name>. The kernel is the one every
@@ -36,7 +36,7 @@ projects:
             ipv4_address: 10.214.11.1
             gateway: 10.214.11.254
         environment:
-          PROXY_CAPTURE_BODIES: "1"
+          PROXY_CAPTURE_BODIES: "-1"
     exports:
       http:
         service: proxy

@@ -442,7 +442,7 @@ fn cp(project: &Project, args: &Args, owner: Option<(u32, u32)>) -> Result<Strin
         );
     }
     if !matches!(project.vm_state(vm)?, VmState::Running(_)) {
-        bail!("{vm} is not running");
+        bail!("{vm} is not started");
     }
     let guest = Guest::of(project, vm)?;
     let transfer = Transfer::Into {

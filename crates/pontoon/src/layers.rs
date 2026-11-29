@@ -9,14 +9,19 @@ use crate::validate::parse_memory;
 use crate::yaml::{self, Map, Node, repr_str};
 
 /// The keys a layer.yml may hold.
-pub const LAYER_KEYS: [&str; 6] = [
+pub const LAYER_KEYS: [&str; 8] = [
+    "alpine",
     "packages",
     "run",
+    "sources",
     "configs",
     "start",
     "binary",
     "runtime_memory",
 ];
+
+/// Where a layer's `run` commands find its `sources`, during the build only.
+pub const SOURCES_MOUNT: &str = "/layer";
 
 /// Where a layer's files come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,10 +35,15 @@ pub enum LayerSource {
 /// A layer as its layer.yml defines it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Layer {
+    /// The Alpine release the layer builds on, which every VM naming it is built on.
+    pub alpine: Option<String>,
     /// Alpine packages to install.
     pub packages: Vec<String>,
     /// Commands the image build runs after installing packages, in order.
     pub run: Vec<String>,
+    /// Files from the layer directory its `run` commands read at
+    /// [`SOURCES_MOUNT`], which the image does not get.
+    pub sources: Vec<String>,
     /// Files copied from the layer directory to the same path under `/`.
     pub configs: Vec<String>,
     /// The service start script's body.
@@ -127,6 +137,13 @@ impl Layer {
         for conf in &configs {
             check_relative(conf).with_context(|| format!("configs: {}", repr_str(conf)))?;
         }
+        let sources = strings(&root, "sources")?;
+        for source in &sources {
+            check_relative(source).with_context(|| format!("sources: {}", repr_str(source)))?;
+        }
+        if !sources.is_empty() && strings(&root, "run")?.is_empty() {
+            bail!("sources are read only by run commands, and this layer has none");
+        }
         let runtime_memory = match root.get("runtime_memory") {
             None => None,
             Some(size) => Some(parse_memory(&size.to_text()).ok_or_else(|| {
@@ -136,9 +153,24 @@ impl Layer {
                 )
             })?),
         };
+        let alpine = match root.get("alpine") {
+            None => None,
+            Some(node) => {
+                let text = node
+                    .scalar_text()
+                    .filter(|_| !node.is_null())
+                    .ok_or_else(|| {
+                        anyhow!("alpine must be an Alpine release, got {}", node.repr())
+                    })?;
+                crate::initrd::check_alpine(text).context("alpine")?;
+                Some(text.to_owned())
+            }
+        };
         Ok(Self {
+            alpine,
             packages: strings(&root, "packages")?,
             run: strings(&root, "run")?,
+            sources,
             configs,
             start: text_value(&root, "start")?,
             binary: text_value(&root, "binary")?,

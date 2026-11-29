@@ -127,9 +127,9 @@ impl Guest {
         let path = self.agent_sock();
         if !path.exists() {
             bail!(
-                "no agent port at {}; is {} running?",
-                path.display(),
-                self.name
+                "{} is not started (no agent port at {})",
+                self.name,
+                path.display()
             );
         }
         let request = ExecRequest {

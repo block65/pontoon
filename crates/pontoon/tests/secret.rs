@@ -5,10 +5,10 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
-use pontoon::central::{Grants, Source};
 use pontoon::compose::Compose;
 use pontoon::config::config_json;
 use pontoon::environ::Environ;
+use pontoon::global::{Grants, Source};
 use pontoon::project::Project;
 use serde_json::json;
 
@@ -32,7 +32,7 @@ fn grant_error(config: &str) -> String {
     format!("{:#}", grants(config, "p").expect_err("expected an error"))
 }
 
-const CENTRAL: &str = "\
+const GLOBAL: &str = "\
 version: 1
 secrets:
   sub: {keychain: {account: one, credential: 7}}
@@ -79,7 +79,7 @@ fn a_service_asks_for_distinct_valid_names() {
 
 #[test]
 fn the_selected_profile_binds_each_wanted_name_to_one_host_secret() {
-    let work = grants(CENTRAL, "work").unwrap();
+    let work = grants(GLOBAL, "work").unwrap();
     assert_eq!(work.profile.as_deref(), Some("work"));
     let token = work.require("claude-token").unwrap();
     assert_eq!(token.secret, "sub");
@@ -95,7 +95,7 @@ fn the_selected_profile_binds_each_wanted_name_to_one_host_secret() {
         Source::File("/keys/token".into())
     );
     // The same wanted name is filled by another secret under another profile.
-    let personal = grants(CENTRAL, "personal").unwrap();
+    let personal = grants(GLOBAL, "personal").unwrap();
     assert_eq!(
         personal.require("claude-token").unwrap().source,
         Source::Environment("TOKEN".into())
@@ -106,12 +106,12 @@ fn the_selected_profile_binds_each_wanted_name_to_one_host_secret() {
         "{out}"
     );
     assert!(
-        grants(CENTRAL, "empty")
+        grants(GLOBAL, "empty")
             .unwrap()
             .get("claude-token")
             .is_none()
     );
-    let out = format!("{:#}", grants(CENTRAL, "nope").unwrap_err());
+    let out = format!("{:#}", grants(GLOBAL, "nope").unwrap_err());
     assert!(out.contains("does not define"), "{out}");
 }
 
@@ -154,7 +154,7 @@ fn a_selected_profile_is_read_only_from_a_file_no_other_user_can_write() {
     assert!(out.contains("does not exist"), "{out}");
 
     fs::create_dir_all(config.parent().unwrap()).unwrap();
-    fs::write(&config, CENTRAL).unwrap();
+    fs::write(&config, GLOBAL).unwrap();
     fs::set_permissions(&config, fs::Permissions::from_mode(0o664)).unwrap();
     let out = format!("{:#}", Grants::resolve(&env).unwrap_err());
     assert!(out.contains("writable by other users"), "{out}");
@@ -232,7 +232,7 @@ fn config_shows_the_profile_and_each_grant_but_never_where_a_secret_is_kept() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("pontoon/config.yml");
     fs::create_dir_all(config.parent().unwrap()).unwrap();
-    fs::write(&config, CENTRAL).unwrap();
+    fs::write(&config, GLOBAL).unwrap();
     fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
     let (compose, _project_dir) = load(
         "services:\n  a: {layers: [base], secrets: [claude-token]}\n  b: {layers: [base], secrets: [db]}\n",

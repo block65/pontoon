@@ -1,4 +1,4 @@
-//! Central projects: definitions in the host's `config.yml`, instantiated by
+//! Global projects: definitions in the host's `config.yml`, instantiated by
 //! the directory mappings there, with their inputs, instance names and profiles.
 
 use std::fs;
@@ -6,9 +6,9 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use pontoon::central::{Host, Source};
 use pontoon::compose::Compose;
 use pontoon::environ::Environ;
+use pontoon::global::{Host, Source};
 use pontoon::project::Project;
 use pontoon::qemu::{argv, kernel_cmdline};
 use serde_json::Value;
@@ -85,7 +85,7 @@ impl Fixture {
     fn project(&self, config: &str, dir: &str, env: &Environ) -> anyhow::Result<Project> {
         let host = self.host(config)?;
         let mapping = host.mapping(&self.path(dir))?.expect("mapped");
-        let compose = Compose::central(&host, &mapping, env, &mut Vec::new())?;
+        let compose = Compose::global(&host, &mapping, env, &mut Vec::new())?;
         Project::mapped(compose, &host, &mapping, None, env)
     }
 
@@ -427,7 +427,7 @@ fn a_project_name_from_the_command_line_or_environment_may_only_repeat_the_insta
     let host = fixture.host(CONFIG).unwrap();
     let mapping = host.mapping(&fixture.path("work/widget")).unwrap().unwrap();
     let load = |cli: Option<&str>, env: &Environ| {
-        let compose = Compose::central(&host, &mapping, env, &mut Vec::new()).unwrap();
+        let compose = Compose::global(&host, &mapping, env, &mut Vec::new()).unwrap();
         Project::mapped(compose, &host, &mapping, cli, env)
     };
     let mut env = fixture.env();
@@ -500,8 +500,8 @@ fn inputs_become_mounts_and_relative_paths_resolve_from_the_config_directory() {
     let compose = &project.compose;
     assert_eq!(compose.base, fixture.path("config/pontoon"));
     assert_eq!(compose.workspace(), fixture.path("work/widget"));
-    let central = compose.central.as_ref().unwrap();
-    assert_eq!(central.project, "development");
+    let global = compose.global.as_ref().unwrap();
+    assert_eq!(global.project, "development");
     let mounts = compose
         .services
         .get("shell")
@@ -585,7 +585,7 @@ fn each_instance_keeps_its_own_volumes() {
 }
 
 #[test]
-fn a_central_project_interpolates_from_the_shell_and_never_from_the_workspace() {
+fn a_global_project_interpolates_from_the_shell_and_never_from_the_workspace() {
     let fixture = Fixture::new();
     fs::write(fixture.path("work/widget/.env"), "MEMORY=4g\n").unwrap();
     let config = CONFIG.replace(
@@ -612,7 +612,7 @@ fn a_central_project_interpolates_from_the_shell_and_never_from_the_workspace() 
 }
 
 #[test]
-fn a_central_project_cannot_expose_the_configuration_directory_or_name_itself() {
+fn a_global_project_cannot_expose_the_configuration_directory_or_name_itself() {
     let fixture = Fixture::new();
     let env = fixture.env();
     for (from, to, expected) in [
@@ -626,7 +626,7 @@ fn a_central_project_cannot_expose_the_configuration_directory_or_name_itself() 
         (
             "  plain:\n    services:",
             "  plain:\n    name: mine\n    services:",
-            "name is not read in a central project",
+            "name is not read in a global project",
         ),
         (
             "  plain:\n    services:",
@@ -707,15 +707,15 @@ fn a_pontoon_yml_takes_mounts_but_no_inputs() {
     for (yml, expected) in [
         (
             "inputs: {ws: {type: directory}}\nservices: {}\n",
-            "inputs is read only in a central project",
+            "inputs is read only in a global project",
         ),
         (
             "exports: {}\nservices: {}\n",
-            "exports is read only in a central project",
+            "exports is read only in a global project",
         ),
         (
             "services:\n  vm:\n    layers: [base]\n    mounts: [{source: {input: ws}, target: /w, read_only: true}]\n",
-            "only a central project",
+            "only a global project",
         ),
         (
             "services:\n  vm:\n    layers: [base]\n    mounts: [{source: data, target: /w}]\n",
@@ -894,7 +894,7 @@ fn no_mount_is_reached_through_a_writable_one() {
 }
 
 #[test]
-fn a_central_project_cannot_expose_a_secret_file_or_the_kernel() {
+fn a_global_project_cannot_expose_a_secret_file_or_the_kernel() {
     let fixture = Fixture::new();
     for dir in ["keys", "kern"] {
         fs::create_dir_all(fixture.path(dir)).unwrap();
@@ -955,7 +955,7 @@ fn a_service_fits_the_microvm_virtio_transports() {
 }
 
 #[test]
-fn a_central_project_boots_the_stdlib_init_and_checks_sources_at_launch() {
+fn a_global_project_boots_the_stdlib_init_and_checks_sources_at_launch() {
     let fixture = Fixture::new();
     fs::write(fixture.path("config/pontoon/init.sh"), "#!/bin/sh\n").unwrap();
     let env = fixture.env();

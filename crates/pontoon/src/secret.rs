@@ -17,7 +17,7 @@ use std::process::{Command as Process, Stdio};
 
 use anyhow::{Context as _, Result, bail, ensure};
 
-use crate::central::{Grants, Source};
+use crate::global::{Grants, Source};
 use crate::lifecycle::remove_tree;
 use crate::paths::{ensure_dir, give_to_owner};
 use crate::project::Project;

@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=../../../schemas/project.schema.json
 # DESIGN PROPOSAL: not runnable with the current CLI.
-# Same project shape as a central projects entry.
+# Same project shape as a global projects entry.
 services:
   shell:
     layers:

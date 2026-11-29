@@ -6,7 +6,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use pontoon::central::Host;
+use pontoon::global::Host;
 use serde_json::Value;
 
 struct Fixture {

@@ -12,7 +12,8 @@
 #   mount.seed=TAG,TAG                     of those, volumes to seed from the image while empty
 #   console.user=NAME                      who the console shell runs as (default root)
 #   console.dir=/DIR                       where the console shell starts
-# and the service environment from /mnt/share/.pontoon-env (see below).
+# and the service environment from /mnt/share/.pontoon-env and the boot
+# windows from /mnt/share/.pontoon-boot (see below).
 set -e
 
 mount -t proc none /proc
@@ -181,6 +182,22 @@ if [ -d /mnt/share/.pontoon-secrets ]; then
     fi
 fi
 
+# The boot windows (pontoon.yml boot:), each a file in the share: the window's
+# name on its first line, its command after. Each becomes a script in
+# /run/pontoon-boot that runs the command and then leaves a login shell, so a
+# command that exits leaves its window open where its output shows.
+if [ -d /mnt/share/.pontoon-boot ]; then
+    mkdir -p /run/pontoon-boot
+    for window in /mnt/share/.pontoon-boot/*; do
+        [ -f "$window" ] || continue
+        n="${window##*/}"
+        head -n 1 "$window" > "/run/pontoon-boot/$n.name"
+        { tail -n +2 "$window"; echo 'exec sh -l'; } > "/run/pontoon-boot/$n.sh"
+    done
+    rm -rf /mnt/share/.pontoon-boot
+    chmod -R a+rX /run/pontoon-boot
+fi
+
 # The default prompt for every login shell, the console's and sshd's alike:
 # "(pontoon) PROJECT/VM DIR $", the tag saying at a glance that this is a
 # pontoon VM rather than the host, as a virtualenv's does. Alpine's
@@ -262,18 +279,54 @@ export TERM=xterm-256color ENV=/etc/profile.d/pontoon-prompt.sh
 trap '' INT QUIT TSTP
 exec < /dev/null
 
-# The console shell's user and directory (pontoon.yml console:). pontoon
-# allows only characters that need no quoting here. A user the image lacks
-# leaves the shell root's, said on the console, rather than respawning a
-# failing su forever.
-console_shell='exec sh -l'
+# The console's user and directory (pontoon.yml console:). pontoon allows
+# only characters that need no quoting here, in them and in window names. A
+# user the image lacks leaves the console root's, said on the console, rather
+# than respawning a failing su forever.
+console_user=""
 if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != root ]; then
     if id "$CONSOLE_USER" >/dev/null 2>&1; then
-        # No -l: the shell keeps the service environment; su sets HOME and USER.
-        console_shell="exec su $CONSOLE_USER -s /bin/sh -c 'exec sh -l'"
+        console_user="$CONSOLE_USER"
     else
         echo "console: no user $CONSOLE_USER in this image; the shell is root's" > /dev/ttyS0
     fi
+fi
+# Run $1 as the console user. No -l: it keeps the service environment; su
+# sets HOME and USER.
+as_console() {
+    if [ -n "$console_user" ]; then
+        su "$console_user" -s /bin/sh -c "$1"
+    else
+        sh -c "$1"
+    fi
+}
+
+# With tmux in the image, the console is the tmux session `main`: a window
+# per boot command, opened now so each runs whether or not anyone attaches,
+# and more windows as the user opens them. It outlives detaching, and
+# `pontoon console` lands back in it. Without tmux, a login shell.
+# `-u`: the console is UTF-8. tmux decides that per attaching client from
+# its locale, which init leaves unset, and would draw every non-ASCII
+# character as `_`.
+console_inner='exec sh -l'
+if command -v tmux >/dev/null 2>&1; then
+    tmux_dir="${CONSOLE_DIR:+-c $CONSOLE_DIR}"
+    tmux_new="new-session -d -s main"
+    for script in /run/pontoon-boot/*.sh; do
+        [ -f "$script" ] || continue
+        name=$(cat "${script%.sh}.name" 2>/dev/null) || name=boot
+        as_console "tmux $tmux_new -n $name $tmux_dir sh -l $script" \
+            || echo "console: cannot open boot window $name" > /dev/ttyS0
+        tmux_new="new-window -t main:"
+    done
+    console_inner="exec tmux -u new-session -A -s main $tmux_dir"
+elif [ -d /run/pontoon-boot ]; then
+    echo "console: no tmux in this image; boot commands not run" > /dev/ttyS0
+fi
+if [ -n "$console_user" ]; then
+    console_shell="exec su $console_user -s /bin/sh -c '$console_inner'"
+else
+    console_shell="$console_inner"
 fi
 if [ -n "$CONSOLE_DIR" ]; then
     console_shell="cd $CONSOLE_DIR 2>/dev/null; $console_shell"

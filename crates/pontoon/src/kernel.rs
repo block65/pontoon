@@ -28,7 +28,7 @@ const KERNEL_DIR: &str = "kernel";
 /// a project fills with [`default_kernel`] when it names none.
 #[must_use]
 pub fn kernel_path(compose: &Compose) -> PathBuf {
-    // INVARIANT: Compose::load and Compose::central set defaults.kernel; an
+    // INVARIANT: Compose::load and Compose::global set defaults.kernel; an
     // empty path, never booted, fails the launch's existence check.
     compose
         .defaults

@@ -5,7 +5,7 @@ directory, and reaches the network only through an intercepting proxy it
 shares with every other consumer on the host. The
 consumer VM never holds the credential: it sends a sentinel the proxy
 replaces with the token its profile binds. Everything is defined in the
-host's central configuration; the analysed directories hold no pontoon files.
+host's global configuration; the analysed directories hold no pontoon files.
 
 [config.yml](config.yml) defines two projects:
 
@@ -103,15 +103,20 @@ request.
 
 ## Inspect HTTP bodies
 
-`PROXY_CAPTURE_BODIES=1` on the proxy service enables body capture, for every
-consumer of the shared proxy at once: their bodies land in the shared
+`PROXY_CAPTURE_BODIES` on the proxy service enables body capture, for every
+consumer of the shared proxy at once. Its value is the number of bytes logged
+from the start of each request and each response body, `-1` for every byte;
+unset or empty disables capture, and any other value stops the proxy from
+starting. Bytes past the limit are still forwarded, only not logged. With
+capture on, their bodies land in the shared
 project's log, kept after `down` unless `--purge`. Each JSON
 event names the attachment it belongs to, `<instance>.<service>.<attachment>`,
 and the consumer instance, and carries a `flow_id` and a `direction`
 (`request` or `response`). `proxy body chunk` contains a zero-based
 `sequence` and `body_hex`. `proxy body end` reports `complete`, `error`, or
-`interrupted`; a missing completion event must not be treated as a complete
-body. `proxy denied` records each refusal with its reason.
+`interrupted`, the body's total `bytes`, and `truncated` when the limit kept
+some of them out of the log; a missing completion event must not be treated
+as a complete body. `proxy denied` records each refusal with its reason.
 
 Save the proxy log in a private file:
 

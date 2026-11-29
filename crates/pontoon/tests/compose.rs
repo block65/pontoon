@@ -789,3 +789,43 @@ fn a_volume_must_be_declared_and_named_validly() {
             .contains("kernel_args.mount.seed is pontoon's own")
     );
 }
+
+#[test]
+fn boot_windows_are_commands_or_named_commands() {
+    let compose = load(
+        "services:\n  vm:\n    layers: [base]\n    boot:\n      - claude\n      - {name: server, run: cargo leptos watch}\n",
+    )
+    .unwrap();
+    let svc = compose.services.get("vm").unwrap().as_map().unwrap();
+    let windows: Vec<(String, String)> = pontoon::boot::windows(svc)
+        .into_iter()
+        .map(|window| (window.name, window.run))
+        .collect();
+    assert_eq!(
+        windows,
+        [
+            ("claude".to_owned(), "claude".to_owned()),
+            ("server".to_owned(), "cargo leptos watch".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn malformed_boot_windows_are_rejected() {
+    for (yml, message) in [
+        ("boot: claude", "vm: boot must be a list of commands"),
+        ("boot: ['']", "vm: each boot entry must be a command"),
+        ("boot: [{name: x}]", "vm: each boot entry must be a command"),
+        (
+            "boot: [{name: 'a b', run: x}]",
+            "vm: boot window name must be",
+        ),
+        ("boot: [{run: x}]", "vm: boot window name must be"),
+        ("boot: [{name: x, run: y, user: root}]", "unknown"),
+    ] {
+        let error = error(&format!(
+            "services:\n  vm:\n    layers: [base]\n    {yml}\n"
+        ));
+        assert!(error.contains(message), "{yml}: {error}");
+    }
+}

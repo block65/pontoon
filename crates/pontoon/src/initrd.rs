@@ -12,13 +12,44 @@ use crate::assets::{self, AGENT_CONTEXT, Asset, PROXY_CONTEXT, STDLIB_INIT};
 use crate::compose::Compose;
 use crate::environ::Environ;
 use crate::interpolate::interpolate;
-use crate::layers::{Layer, LayerSource};
-use crate::yaml::{Node, repr_str};
+use crate::layers::{Layer, LayerSource, SOURCES_MOUNT};
+use crate::yaml::{Map, Node, repr_str};
 
 /// Where every initrd carries the guest exec agent; the stdlib init starts it.
 pub const AGENT_GUEST_PATH: &str = "/sbin/pontoon-agent";
 /// The Alpine release images build on unless `defaults.alpine` names another.
 pub const DEFAULT_ALPINE: &str = "3.21";
+
+/// Check `release` can name an Alpine release in a Dockerfile's `FROM`:
+/// letters, digits, `.`, `_` and `-`, such as `3.21` or `edge`.
+///
+/// # Errors
+/// It is empty or holds another character.
+pub fn check_alpine(release: &str) -> Result<()> {
+    if release.is_empty()
+        || !release
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        bail!(
+            "must be an Alpine release such as 3.21 or edge, got {}",
+            repr_str(release)
+        );
+    }
+    Ok(())
+}
+
+/// Whether the apk of Alpine `release` installs only from indexes already
+/// fetched, as apk before 2.10 (Alpine 3.6 and older) does: its image ships
+/// none, so the build fetches them first.
+fn fetches_index_first(release: &str) -> bool {
+    let mut parts = release.split('.').map(str::parse::<u32>);
+    match (parts.next(), parts.next()) {
+        (Some(Ok(major)), Some(Ok(minor))) => major < 3 || (major == 3 && minor < 7),
+        (Some(Ok(major)), None) => major < 3,
+        _ => false,
+    }
+}
 
 /// Where `pontoon build` writes its contexts, rootfs tars and initrds.
 #[must_use]
@@ -122,9 +153,14 @@ fn dockerfile(
         let names: Vec<&str> = packages.iter().map(String::as_str).collect();
         // A BuildKit cache mount rather than --no-cache: apk otherwise fetches
         // both APKINDEX files for every VM. The cache stays out of the image.
+        let update = if fetches_index_first(alpine) {
+            "apk update --cache-dir=/var/cache/apk && \\\n        "
+        } else {
+            ""
+        };
         lines.push(format!(
             "RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\\n        \
-             apk add --cache-dir=/var/cache/apk \\\n        {}",
+             {update}apk add --cache-dir=/var/cache/apk \\\n        {}",
             names.join(" \\\n        ")
         ));
     }
@@ -247,6 +283,72 @@ fn split_binary(binary: &str) -> Result<(&str, &str)> {
     Ok((src, dest))
 }
 
+/// The packages pontoon adds for what `svc` asks of the guest: tmux, for
+/// its boot windows, which run in the console's tmux session.
+fn pontoon_packages(svc: &Map) -> BTreeSet<String> {
+    (!crate::boot::windows(svc).is_empty())
+        .then(|| "tmux".to_owned())
+        .into_iter()
+        .collect()
+}
+
+/// The file at `rel` in the layer `name` at `source`, which names it as a `kind`.
+///
+/// # Errors
+/// A local layer has no such file, or a stdlib layer does not embed it.
+fn layer_file(vm: &str, name: &str, source: &LayerSource, rel: &str, kind: &str) -> Result<Source> {
+    match source {
+        LayerSource::Local(dir) => {
+            let path = dir.join(rel);
+            if !path.is_file() {
+                bail!("{vm}: layer {name}: {kind} {} not found", path.display());
+            }
+            Ok(Source::Host(path))
+        }
+        LayerSource::Stdlib(_) => source
+            .embedded(rel)
+            .map(Source::Embedded)
+            .ok_or_else(|| anyhow!("{vm}: {} is not embedded", source.describe(rel))),
+    }
+}
+
+/// The Alpine release `vm` builds on: the one its layers name in `pins`
+/// (release, layer), else its service's `alpine`, else `defaults.alpine`,
+/// else pontoon's default.
+///
+/// # Errors
+/// Two layers name different releases, or the service names another than its layers.
+fn alpine_release(
+    compose: &Compose,
+    vm: &str,
+    svc: &Map,
+    pins: &[(String, String)],
+) -> Result<String> {
+    let pinned = pins.first();
+    if let (Some((first, by)), Some((release, name))) = (
+        pinned,
+        pins.iter()
+            .find(|(release, _)| Some(release) != pinned.map(|p| &p.0)),
+    ) {
+        bail!(
+            "{vm}: layer {name} builds on Alpine {release}, but layer {by} on Alpine {first}; \
+             a VM is built on one release, so they need separate VMs"
+        );
+    }
+    let chosen = svc.get("alpine").and_then(Node::as_str);
+    if let (Some(chosen), Some((release, by))) = (chosen, pinned)
+        && chosen != release
+    {
+        bail!("{vm}: alpine is {chosen}, but its layer {by} builds on Alpine {release}");
+    }
+    Ok(pinned
+        .map(|(release, _)| release.as_str())
+        .or(chosen)
+        .or_else(|| compose.defaults.get("alpine").and_then(Node::as_str))
+        .unwrap_or(DEFAULT_ALPINE)
+        .to_owned())
+}
+
 /// Plan `vm`'s build context: every layer resolved, every file it copies found.
 ///
 /// `agent` is the guest agent binary the context will copy in.
@@ -288,37 +390,43 @@ pub fn plan(compose: &Compose, vm: &str, env: &Environ, agent: &Path) -> Result<
             executable: true,
         },
     ];
-    let mut packages = BTreeSet::new();
+    let mut packages = pontoon_packages(svc);
     let mut run = Vec::new();
     let mut programs: Vec<&'static Program> = Vec::new();
     let build_dir = agent.parent().unwrap_or(agent);
     // Guest path → its copy; a later layer's file replaces an earlier one's.
     let mut by_dest: BTreeMap<String, (String, bool)> = BTreeMap::new();
+    // Each Alpine release a layer builds on, with the layer.
+    let mut pins: Vec<(String, String)> = Vec::new();
 
     for name in &names {
         let source = LayerSource::find(&compose.base, name).with_context(|| vm.to_owned())?;
         let layer: Layer = source
             .load()
             .with_context(|| format!("{vm}: layer {name}"))?;
+        if let Some(release) = layer.alpine {
+            pins.push((release, name.clone()));
+        }
         packages.extend(layer.packages);
-        run.extend(layer.run);
+        for rel in &layer.sources {
+            files.push((
+                format!("sources/{name}/{rel}"),
+                layer_file(vm, name, &source, rel, "source")?,
+            ));
+        }
+        run.extend(layer.run.into_iter().map(|cmd| {
+            if layer.sources.is_empty() {
+                cmd
+            } else {
+                format!("--mount=type=bind,source=sources/{name},target={SOURCES_MOUNT},rw {cmd}")
+            }
+        }));
         for conf in &layer.configs {
             let ctx_rel = format!("configs/{name}/{conf}");
-            let file = match &source {
-                LayerSource::Local(dir) => {
-                    let path = dir.join(conf);
-                    if !path.is_file() {
-                        bail!("{vm}: layer {name}: config {} not found", path.display());
-                    }
-                    Source::Host(path)
-                }
-                LayerSource::Stdlib(_) => {
-                    Source::Embedded(source.embedded(conf).ok_or_else(|| {
-                        anyhow!("{vm}: {} is not embedded", source.describe(conf))
-                    })?)
-                }
-            };
-            files.push((ctx_rel.clone(), file));
+            files.push((
+                ctx_rel.clone(),
+                layer_file(vm, name, &source, conf, "config")?,
+            ));
             by_dest.insert(format!("/{conf}"), (ctx_rel, false));
         }
         if let Some(start) = &layer.start {
@@ -345,13 +453,9 @@ pub fn plan(compose: &Compose, vm: &str, env: &Environ, agent: &Path) -> Result<
         dest,
         executable,
     }));
-    let alpine = compose
-        .defaults
-        .get("alpine")
-        .and_then(Node::as_str)
-        .unwrap_or(DEFAULT_ALPINE);
+    let alpine = alpine_release(compose, vm, svc, &pins)?;
     Ok(BuildContext {
-        dockerfile: dockerfile(alpine, &packages, &run, &copies),
+        dockerfile: dockerfile(&alpine, &packages, &run, &copies),
         files,
         programs,
     })
@@ -385,6 +489,66 @@ impl BuildContext {
         std::fs::write(dir.join("Dockerfile"), &self.dockerfile)
             .with_context(|| format!("cannot write {}", dir.join("Dockerfile").display()))
     }
+}
+
+impl BuildContext {
+    /// Whether `dir`, the context the last build wrote, differs from this
+    /// one: a file or the Dockerfile changed, appeared or went.
+    #[must_use]
+    pub fn differs_from(&self, dir: &Path) -> bool {
+        let same =
+            |rel: &str, want: &[u8]| std::fs::read(dir.join(rel)).is_ok_and(|got| got == want);
+        if !same("Dockerfile", self.dockerfile.as_bytes()) {
+            return true;
+        }
+        for (rel, source) in &self.files {
+            let matches = match source {
+                Source::Embedded(asset) => same(rel, asset.data),
+                Source::Text(text) => same(rel, text.as_bytes()),
+                Source::Host(path) => std::fs::read(path).is_ok_and(|want| same(rel, &want)),
+            };
+            if !matches {
+                return true;
+            }
+        }
+        count_files(dir) != self.files.len() + 1
+    }
+}
+
+/// The regular files under `dir`, at any depth.
+fn count_files(dir: &Path) -> usize {
+    std::fs::read_dir(dir).map_or(0, |entries| {
+        entries
+            .filter_map(Result::ok)
+            .map(|entry| match entry.file_type() {
+                Ok(kind) if kind.is_dir() => count_files(&entry.path()),
+                Ok(kind) if kind.is_file() => 1,
+                _ => 0,
+            })
+            .sum()
+    })
+}
+
+/// Of `vms`, those whose initrd is missing, or was built from a context
+/// other than the one a build would make now: a layer, `boot:` or
+/// pontoon's own init changed since. An initrd whose context is gone is
+/// taken as current.
+///
+/// # Errors
+/// A VM's context cannot be planned.
+pub fn unbuilt(compose: &Compose, vms: &[String], env: &Environ) -> Result<Vec<String>> {
+    let build_dir = build_dir(compose);
+    let agent = build_dir.join("pontoon-agent");
+    let mut unbuilt = Vec::new();
+    for vm in vms {
+        let context = build_dir.join(format!("ctx-{vm}"));
+        let stale = !initrd_path(compose, vm).is_file()
+            || (context.is_dir() && plan(compose, vm, env, &agent)?.differs_from(&context));
+        if stale {
+            unbuilt.push(vm.clone());
+        }
+    }
+    Ok(unbuilt)
 }
 
 fn remove_dir(dir: &Path) -> Result<()> {

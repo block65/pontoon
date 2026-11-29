@@ -105,7 +105,7 @@ projects:
         mounts: [{{source: {tls}, target: /upstream-tls, read_only: true}}]
         environment:
           PROXY_UPSTREAM_CA_FILE: /upstream-tls/ca.crt
-          PROXY_CAPTURE_BODIES: "1"
+          PROXY_CAPTURE_BODIES: "-1"
         kernel_args: {{svc.pre: upstream-name}}
         depends_on: {{upstream: {{condition: service_healthy}}}}
     exports:

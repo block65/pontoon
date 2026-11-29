@@ -539,3 +539,222 @@ fn build_options_are_checked() {
     );
     assert_eq!(fixture.docker_log(), "");
 }
+
+#[test]
+fn a_service_with_boot_windows_gets_tmux() {
+    let fixture = Fixture::new(&format!("{ONE_VM}    boot: [claude]\n"));
+    fixture.file("layers/app/layer.yml", APP_LAYER);
+    fixture.file("layers/app/etc/app.conf", "setting=1\n");
+    write_exec(&fixture.dir.path().join("tool"), "#!/bin/sh\n");
+    let output = fixture.build(&["build"], &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let dockerfile = fs::read_to_string(fixture.build_dir().join("ctx-vm/Dockerfile")).unwrap();
+    assert!(
+        dockerfile.contains("        tmux \\\n") || dockerfile.contains("        tmux\n"),
+        "{dockerfile}"
+    );
+}
+
+/// Build `compose` with the app layer `layer`: the output, and `vm`'s Dockerfile if one was written.
+fn built_from(compose: &str, layer: &str) -> (Output, Option<String>) {
+    let fixture = Fixture::new(compose);
+    fixture.file("layers/app/layer.yml", layer);
+    let output = fixture.build(&["build"], &[]);
+    let dockerfile = fs::read_to_string(fixture.build_dir().join("ctx-vm/Dockerfile")).ok();
+    (output, dockerfile)
+}
+
+const APP_VM: &str = "\
+services:
+  vm:
+    layers: [app]
+";
+
+#[test]
+fn a_vm_builds_on_the_alpine_its_layer_service_or_defaults_name() {
+    let cases = [
+        (
+            APP_VM.to_owned(),
+            "packages: [curl]\n",
+            "FROM alpine:3.21\n",
+        ),
+        (
+            format!("defaults: {{alpine: 3.20}}\n{APP_VM}"),
+            "packages: [curl]\n",
+            "FROM alpine:3.20\n",
+        ),
+        (
+            format!("defaults: {{alpine: 3.20}}\n{APP_VM}    alpine: 3.10\n"),
+            "packages: [curl]\n",
+            "FROM alpine:3.10\n",
+        ),
+        (
+            format!("defaults: {{alpine: 3.20}}\n{APP_VM}"),
+            "alpine: 3.15\npackages: [curl]\n",
+            "FROM alpine:3.15\n",
+        ),
+        (
+            format!("{APP_VM}    alpine: \"3.15\"\n"),
+            "alpine: 3.15\n",
+            "FROM alpine:3.15\n",
+        ),
+    ];
+    for (compose, layer, want) in cases {
+        let (output, dockerfile) = built_from(&compose, layer);
+        assert!(
+            output.status.success(),
+            "{compose}{layer}: {}",
+            stderr(&output)
+        );
+        let dockerfile = dockerfile.unwrap();
+        assert!(
+            dockerfile.starts_with(want),
+            "{compose}{layer}: {dockerfile}"
+        );
+    }
+}
+
+#[test]
+fn an_alpine_whose_apk_needs_its_index_fetches_it_first() {
+    let (output, dockerfile) = built_from(APP_VM, "alpine: 3.6\npackages: [curl]\n");
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(dockerfile.unwrap().contains(
+        "RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\\n        \
+             apk update --cache-dir=/var/cache/apk && \\\n        \
+             apk add --cache-dir=/var/cache/apk \\\n        curl\n"
+    ));
+    let (_, dockerfile) = built_from(APP_VM, "alpine: 3.7\npackages: [curl]\n");
+    assert!(!dockerfile.unwrap().contains("apk update"));
+}
+
+#[test]
+fn alpine_releases_that_disagree_or_cannot_be_one_are_refused() {
+    let fixture = Fixture::new("services:\n  vm:\n    layers: [app, old]\n");
+    fixture.file("layers/app/layer.yml", "alpine: 3.21\n");
+    fixture.file("layers/old/layer.yml", "alpine: 3.1\n");
+    let output = fixture.build(&["build"], &[]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains(
+            "vm: layer old builds on Alpine 3.1, but layer app on Alpine 3.21; a VM is built on \
+             one release, so they need separate VMs"
+        ),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(fixture.docker_log(), "");
+
+    let cases = [
+        (
+            format!("{APP_VM}    alpine: 3.20\n"),
+            "alpine: 3.1\n",
+            "vm: alpine is 3.20, but its layer app builds on Alpine 3.1",
+        ),
+        (
+            format!("{APP_VM}    alpine: \"3.21 AS x\"\n"),
+            "packages: [curl]\n",
+            "must be an Alpine release such as 3.21 or edge, got '3.21 AS x'",
+        ),
+        (
+            "defaults: {alpine: [3]}\nservices:\n  vm: {layers: [app]}\n".to_owned(),
+            "packages: [curl]\n",
+            "defaults.alpine must be an Alpine release",
+        ),
+        (
+            APP_VM.to_owned(),
+            "alpine: \"3.21\\nRUN x\"\n",
+            "must be an Alpine release such as 3.21 or edge",
+        ),
+    ];
+    for (compose, layer, want) in cases {
+        let (output, _) = built_from(&compose, layer);
+        assert_eq!(output.status.code(), Some(1), "{compose}{layer}");
+        assert!(
+            stderr(&output).contains(want),
+            "{compose}{layer}: {}",
+            stderr(&output)
+        );
+    }
+}
+
+#[test]
+fn a_layers_run_commands_read_its_sources_which_the_image_does_not_get() {
+    let fixture = Fixture::new(APP_VM);
+    fixture.file(
+        "layers/app/layer.yml",
+        "sources: [src/main.go, go.mod]\nrun: [cd /layer && go build -o /usr/local/bin/app ./src]\n",
+    );
+    fixture.file("layers/app/src/main.go", "package main\n");
+    fixture.file("layers/app/go.mod", "module app\n");
+    let output = fixture.build(&["build"], &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let ctx = fixture.build_dir().join("ctx-vm");
+    let dockerfile = fs::read_to_string(ctx.join("Dockerfile")).unwrap();
+    assert!(
+        dockerfile.contains(
+            "RUN --mount=type=bind,source=sources/app,target=/layer,rw \
+             cd /layer && go build -o /usr/local/bin/app ./src\n"
+        ),
+        "{dockerfile}"
+    );
+    assert!(!dockerfile.contains("COPY sources/"), "{dockerfile}");
+    assert_eq!(
+        fs::read_to_string(ctx.join("sources/app/src/main.go")).unwrap(),
+        "package main\n"
+    );
+
+    for (layer, want) in [
+        (
+            "sources: [go.mod]\n",
+            "sources are read only by run commands",
+        ),
+        (
+            "sources: [/etc/passwd]\nrun: [true]\n",
+            "must be a relative path",
+        ),
+        (
+            "sources: [nope.go]\nrun: [true]\n",
+            "vm: layer app: source ",
+        ),
+    ] {
+        let (output, _) = built_from(APP_VM, layer);
+        assert_eq!(output.status.code(), Some(1), "{layer}");
+        assert!(
+            stderr(&output).contains(want),
+            "{layer}: {}",
+            stderr(&output)
+        );
+    }
+}
+
+#[test]
+fn an_initrd_is_out_of_date_once_its_context_changes() {
+    let fixture = one_vm();
+    let output = fixture.build(&["build"], &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let unbuilt = || {
+        let mut env = pontoon::environ::Environ::default();
+        env.set(
+            "XDG_CACHE_HOME",
+            fixture.dir.path().join("cache").display().to_string(),
+        );
+        let compose = pontoon::compose::Compose::load(
+            &fixture.project().join("pontoon.yml"),
+            &env,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        pontoon::initrd::unbuilt(&compose, &["vm".to_owned()], &env).unwrap()
+    };
+    assert_eq!(unbuilt(), Vec::<String>::new());
+
+    fixture.file("layers/app/etc/app.conf", "setting=2\n");
+    assert_eq!(unbuilt(), ["vm"]);
+    fixture.file("layers/app/etc/app.conf", "setting=1\n");
+    assert_eq!(unbuilt(), Vec::<String>::new());
+
+    // Its context gone, an initrd is taken as current.
+    fs::remove_dir_all(fixture.build_dir().join("ctx-vm")).unwrap();
+    fixture.file("layers/app/etc/app.conf", "setting=3\n");
+    assert_eq!(unbuilt(), Vec::<String>::new());
+}

@@ -9,23 +9,25 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 
-use crate::central::{Host, Mapping};
 use crate::commands::{self, UsageError};
 use crate::compose::Compose;
 use crate::config::config_json;
 use crate::egress;
 use crate::environ::Environ;
+use crate::global::{Host, Mapping};
 use crate::hostnet;
 use crate::paths::owner_uid;
 use crate::project::Project;
 
 const USAGE: &str = "\
-usage: pontoon [-f FILE] [-p NAME] COMMAND
+usage: pontoon [-f FILE] [-p NAME] [COMMAND]
 
-Compose topologies of QEMU microVMs.
+Compose topologies of QEMU microVMs. With no command, launch the project's
+VMs if they are not running and attach to the default VM's console, as
+`pontoonx` does.
 
 options:
-  -f, --file, --compose FILE   pontoon.yml to use (default: the central project config.yml maps
+  -f, --file, --compose FILE   pontoon.yml to use (default: the global project config.yml maps
                                this directory to, else walk up from the current directory)
   -p, --project-name NAME      project name (default: the mapping's instance, else
                                PONTOON_PROJECT_NAME, then `name:` in pontoon.yml, then the
@@ -115,7 +117,7 @@ pub fn main() -> ExitCode {
         Err(error) => return usage_error(&error.to_string()),
     };
     let Some(command) = args.command.as_deref() else {
-        return usage_error("a command is required");
+        return go(&args, None);
     };
     match command {
         "exec" => return crate::exec::main(&args.rest, || load_project_warning(&args)),
@@ -163,6 +165,88 @@ pub fn main() -> ExitCode {
     }
 }
 
+/// `pontoonx`: as `pontoon` with no command, for `vm` (default: the
+/// project's default VM). pontoon's own helpers, started as this
+/// executable, run as they would under `pontoon`.
+pub fn main_x() -> ExitCode {
+    let mut argv = std::env::args_os().skip(1).peekable();
+    if argv
+        .peek()
+        .is_some_and(|arg| arg.to_string_lossy().starts_with("__"))
+    {
+        return main();
+    }
+    let parsed = match parse_args(argv) {
+        Ok(Parsed::Run(parsed)) => parsed,
+        Ok(Parsed::Help) => {
+            return if print_stdout(USAGE_X).is_ok() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            };
+        }
+        Err(error) => {
+            eprint!("{USAGE_X}");
+            eprintln!("error: {error}");
+            return ExitCode::from(USAGE_ERROR);
+        }
+    };
+    if !parsed.rest.is_empty() {
+        eprint!("{USAGE_X}");
+        eprintln!("error: one VM at most");
+        return ExitCode::from(USAGE_ERROR);
+    }
+    let vm = parsed.command.clone().map(OsString::from);
+    go(&parsed, vm)
+}
+
+const USAGE_X: &str = "\
+usage: pontoonx [-f FILE] [-p NAME] [VM]
+
+Launch the project's VMs if they are not running (VM and what it depends on,
+when named), then attach to VM's console (default: the project's default VM).
+The same as `pontoon` with no command, or `pontoon up [VM] && pontoon console [VM]`.
+";
+
+/// `pontoon` with no command, and `pontoonx`: `up` (just `vm` and its
+/// dependencies when named), then `console` on `vm`.
+fn go(args: &Args, vm: Option<OsString>) -> ExitCode {
+    let env = Environ::from_process();
+    let mut warnings = Vec::new();
+    let project = match load_project(args, &env, &mut warnings) {
+        Ok(project) => project,
+        Err(error) if vm.is_none() && args.compose.is_none() => {
+            for warning in &warnings {
+                eprintln!("warning: {warning}");
+            }
+            return usage_error(&format!(
+                "a command is required, or a project here to start: {error:#}"
+            ));
+        }
+        Err(error) => {
+            for line in format!("{error:#}").lines() {
+                eprintln!("error: {line}");
+            }
+            return ExitCode::FAILURE;
+        }
+    };
+    for warning in &warnings {
+        eprintln!("warning: {warning}");
+    }
+    let vms: Vec<OsString> = vm.into_iter().collect();
+    match commands::run(&project, "up", vms.clone(), &env) {
+        Ok(()) => {}
+        Err(error) if error.is::<commands::Silent>() => return ExitCode::FAILURE,
+        Err(error) => {
+            for line in format!("{error:#}").lines() {
+                eprintln!("error: {line}");
+            }
+            return ExitCode::FAILURE;
+        }
+    }
+    crate::console::main(&vms, || Ok(project))
+}
+
 fn usage_error(message: &str) -> ExitCode {
     eprint!("{USAGE}");
     eprintln!("error: {message}");
@@ -179,7 +263,7 @@ fn print_stdout(text: &str) -> Result<()> {
 
 /// Load the project the command line names: `-f`'s file; else the shared
 /// project `-p` names, one with exports in the host's `config.yml`; else the
-/// central project `config.yml` maps this directory to; else the nearest pontoon.yml.
+/// global project `config.yml` maps this directory to; else the nearest pontoon.yml.
 fn load_project(args: &Args, env: &Environ, warnings: &mut Vec<String>) -> Result<Project> {
     if let Some(path) = &args.compose {
         let compose = Compose::load(path, env, warnings)?;
@@ -207,14 +291,14 @@ fn load_project(args: &Args, env: &Environ, warnings: &mut Vec<String>) -> Resul
                 mapping.project
             ));
         }
-        let compose = Compose::central(host, &mapping, env, warnings)?;
+        let compose = Compose::global(host, &mapping, env, warnings)?;
         return Project::mapped(compose, host, &mapping, args.project_name.as_deref(), env);
     }
     if let Some((host, mapping)) = host
         .as_ref()
         .and_then(|host| Some((host, owned_instance(host, args, env)?)))
     {
-        let compose = Compose::central(host, &mapping, env, warnings)?;
+        let compose = Compose::global(host, &mapping, env, warnings)?;
         return Project::mapped(compose, host, &mapping, args.project_name.as_deref(), env);
     }
     let compose = Compose::load(&find_compose(&cwd)?, env, warnings)?;

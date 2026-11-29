@@ -124,6 +124,9 @@ pub fn run(project: &Project, command: &str, args: Vec<OsString>, env: &Environ)
             _ => {}
         }
     }
+    if matches!(command, "up" | "start" | "restart") {
+        crate::launch::ensure_built(project, &options.vms, command, env, &mut stderr)?;
+    }
     let result = match command {
         "up" => crate::launch::up(project, &options.vms, &caller, &mut stderr),
         "start" => crate::launch::start(project, &options.vms, &caller, &mut stderr),
@@ -159,22 +162,22 @@ pub fn run(project: &Project, command: &str, args: Vec<OsString>, env: &Environ)
     }
 }
 
-/// For a central project, which configuration it comes from:
+/// For a global project, which configuration it comes from:
 /// `config: ~/.config/pontoon/config.yml → rust-agent (mapped from ~/src/app)`,
 /// with the owner's home written as `~`. A pontoon.yml project has none.
 fn mapping_line(project: &Project, env: &Environ) -> Option<String> {
-    let central = project.compose.central.as_ref()?;
+    let global = project.compose.global.as_ref()?;
     let home = crate::paths::owner_home(env);
     let show = |path: &std::path::Path| crate::paths::tilde(path, home.as_deref());
     let config = show(&project.compose.path);
-    Some(if central.mapped {
+    Some(if global.mapped {
         format!(
             "config: {config} → {} (mapped from {})",
-            central.project,
-            show(&central.directory)
+            global.project,
+            show(&global.directory)
         )
     } else {
-        format!("config: {config} → {}", central.project)
+        format!("config: {config} → {}", global.project)
     })
 }
 

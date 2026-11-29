@@ -278,7 +278,7 @@ fn vm_bulk_exec_answers_for_each_vm_as_the_caller_named_it() {
         results["b"]
             .as_str()
             .unwrap()
-            .starts_with("error: exec in b: no agent port"),
+            .starts_with("error: exec in b: b is not started (no agent port"),
         "{results}"
     );
     assert!(session.text(2, true).contains("unknown VM or IP 'c'"));
@@ -348,7 +348,7 @@ fn vm_cp_refuses_files_outside_the_project_and_vms_not_running() {
             session.text(id, true)
         );
     }
-    assert_eq!(session.text(4, true), "error: a is not running");
+    assert_eq!(session.text(4, true), "error: a is not started");
     assert!(session.text(5, true).contains("cannot resolve missing"));
 }
 

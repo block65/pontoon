@@ -2,12 +2,12 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::central::Grants;
+use crate::global::Grants;
 use crate::paths::resolve;
 use crate::project::Project;
 
 /// The resolved topology as JSON: the project name, the host profile whose
-/// grants apply, the directory mapping that selected a central project (null
+/// grants apply, the directory mapping that selected a global project (null
 /// for a pontoon.yml), then each section, normalised.
 ///
 /// # Errors
@@ -18,11 +18,11 @@ pub fn config_json(project: &Project) -> anyhow::Result<Value> {
     let mut out = Map::new();
     out.insert("name".to_owned(), Value::String(project.name.clone()));
     out.insert("profile".to_owned(), json!(grants.profile));
-    let mapping = compose.central.as_ref().map(|central| {
+    let mapping = compose.global.as_ref().map(|global| {
         json!({
             "config": compose.path,
-            "project": central.project,
-            "directory": central.directory,
+            "project": global.project,
+            "directory": global.directory,
         })
     });
     out.insert("mapping".to_owned(), json!(mapping));

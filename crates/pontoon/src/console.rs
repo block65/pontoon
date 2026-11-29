@@ -164,7 +164,7 @@ fn connect(guest: &Guest) -> Result<UnixStream> {
                 io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
             ) =>
         {
-            bail!("VM {} is not running", repr_str(&guest.name))
+            bail!("VM {} is not started", repr_str(&guest.name))
         }
         Err(error) => Err(error).with_context(|| format!("cannot connect to {}", path.display())),
     }

@@ -31,10 +31,10 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use serde_json::{Map as JsonMap, Value, json};
 
 use crate::agent_client::CappedOutput;
-use crate::central::{Grant, Host, Source};
 use crate::compose::{CA_DIR, EXPORTS_DIR};
 use crate::environ::Environ;
 use crate::export::{Credential, Export, Request};
+use crate::global::{Grant, Host, Source};
 use crate::guest::{Command, EXEC_OUTPUT_HEAD_BYTES, EXEC_OUTPUT_TAIL_BYTES, Guest, Timeouts};
 use crate::launch::Caller;
 use crate::lifecycle::remove_tree;
@@ -836,7 +836,7 @@ fn new_record(
     vm: &str,
     request: &Request,
     provider: &Provider,
-    grant: &crate::central::AttachmentGrant,
+    grant: &crate::global::AttachmentGrant,
     slot: u32,
 ) -> Result<Record> {
     let address = provider

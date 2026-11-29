@@ -29,7 +29,7 @@ A runnable two-VM topology lives in [`examples/quickstart`](examples/quickstart/
 
 ## pontoon.yml
 
-A `pontoon.yml` defines the topology. Pontoon searches upward from the working directory to find it, or accepts `-f path/to/pontoon.yml`. A directory the host maps in its own configuration needs none; see [Central projects](#central-projects).
+A `pontoon.yml` defines the topology. Pontoon searches upward from the working directory to find it, or accepts `-f path/to/pontoon.yml`. A directory the host maps in its own configuration needs none; see [Global projects](#global-projects).
 
 ```yaml
 defaults:
@@ -74,7 +74,7 @@ services:
 
 ### Projects
 
-Every topology runs as a project, as in docker compose. The project name namespaces everything pontoon creates on the host, so several projects run side by side and `pontoon down` in one never touches another. The name of a [central project](#central-projects) is its mapping's `instance`. Otherwise it comes from, in order:
+Every topology runs as a project, as in docker compose. The project name namespaces everything pontoon creates on the host, so several projects run side by side and `pontoon down` in one never touches another. The name of a [global project](#global-projects) is its mapping's `instance`. Otherwise it comes from, in order:
 
 1. `-p NAME` / `--project-name NAME`
 2. the `PONTOON_PROJECT_NAME` environment variable
@@ -102,7 +102,7 @@ A project name already in use by a different `pontoon.yml` with running VMs is r
 
 A VM has a vsock device only when its service sets `vsock: true` or publishes [`ports`](#services); pontoon uses vsock only to relay those ports, on guest vsock port 9300. Any user on the host can connect to a guest's vsock ports by CID, and the guest can connect to vsock listeners on the host (CID 2).
 
-vsock CIDs are host-wide. A project's VMs take consecutive CIDs in `services` order, starting at 3 by default, whether or not each has vsock, so turning it on for one VM never moves another's. Before launching, pontoon checks every QEMU on the host and refuses a CID that is already held, naming the first free block. CIDs are never shifted automatically, because clients address VMs by CID. Set a different base for a second project:
+vsock CIDs are host-wide. A project's VMs take consecutive CIDs in `services` order from a base, whether or not each has vsock, so turning it on for one VM never moves another's. With no base set, a launch takes the lowest block no other QEMU on the host holds, from 3, and keeps it while any of the project's VMs runs; `ps` and the port relays use the same block. A base that is set never moves: a launch whose CID another QEMU holds is refused, naming the first free block. Set one when clients address the VMs by CID:
 
 ```yaml
 vsock:
@@ -158,14 +158,16 @@ Each service is a QEMU microVM. Network names, like project names, are lowercase
 | `memory` | RAM allocation (`64m`, `128m`, `256m`, `1g`) |
 | `cpus` | vCPU count, 1 to 64 (the guest kernel's limit); default 1 |
 | `layers` | List of layer names composing the VM rootfs; required, at least one |
+| `alpine` | The Alpine release this VM's image builds on (`"3.1"`, `"3.22"`, `edge`), in place of `defaults.alpine`. A layer that names its own release decides it, and a service `alpine` that names another is refused, as are two layers that disagree: one image has one release. Releases back to 3.1 build and boot; for 3.6 and older, whose `apk` installs only from indexes already fetched, the build fetches them first. Not every stdlib layer's packages exist on an old release (`base`'s `iperf3` is missing from 3.1) |
 | `networks` | Network attachments with IP, gateway, capture |
 | `kernel_args` | Extra kernel command line parameters; pontoon's own (`console`, `net.ifnames`, `rdinit`, `net.hostname`, `net.ip`, `net.gw`, `mount.9p`, `mount.seed`, `pontoon.ports`, `console.user`, `console.dir`) are refused, as are keys or values holding whitespace or `"`, and keys holding `=`, each of which would write further arguments |
 | `environment` | Variables for the VM's services and `pontoon exec`, as a map or a list of `KEY=VALUE` |
 | `env_file` | Dotenv file(s) of variables, relative to `pontoon.yml`; `environment` overrides them |
-| `mounts` | Host directories pontoon mounts in the guest before any service starts: a list of `{source, target, read_only}`; `target` may be omitted. `source` is a directory, relative to `pontoon.yml` or absolute, `{volume: NAME}`, one of the project's [volumes](#volumes), or `{input: NAME}` in a [central project](#central-projects); `target` is an absolute guest directory of letters, digits and `._-+@`, not overlapping another mount, `/mnt/share`, `/run/secrets` or `/svc`. Without `target`, a mount goes to `/<project>/<name>`: the project's name (a central project's instance), then the volume's or input's name, or the source's last component as written (`./data` → `/<project>/data`); that default is checked as a written target is, so two sources with one last component, or one whose name has other characters, need a `target`. Every service's environment holds `PONTOON_PROJECT_DIR=/<project>`. A launch fails if a source is not a directory; a VM whose stdlib init cannot mount one prints `PONTOON_BOOT_FAILED_V1` and halts, and the launch fails at once and stops its QEMU. Each is a 9p device tagged `m<index>`, mounted with `cache=mmap` so a shared writable `mmap` works there, as SQLite's WAL mode needs, while reads and writes still go straight to the host; a project `init.sh` that replaces the stdlib init reads `mount.9p=TAG:TARGET:ro\|rw,...` from the kernel command line to support it, and `mount.seed=TAG,...` to seed volumes. A VM has 8 virtio devices: the console and exec port take one, the 9p share one, each network, mount and vsock one more |
+| `mounts` | Host directories pontoon mounts in the guest before any service starts: a list of `{source, target, read_only}`; `target` may be omitted. `source` is a directory, relative to `pontoon.yml` or absolute, `{volume: NAME}`, one of the project's [volumes](#volumes), or `{input: NAME}` in a [global project](#global-projects); `target` is an absolute guest directory of letters, digits and `._-+@`, not overlapping another mount, `/mnt/share`, `/run/secrets` or `/svc`. Without `target`, a mount goes to `/<project>/<name>`: the project's name (a global project's instance), then the volume's or input's name, or the source's last component as written (`./data` → `/<project>/data`); that default is checked as a written target is, so two sources with one last component, or one whose name has other characters, need a `target`. Every service's environment holds `PONTOON_PROJECT_DIR=/<project>`. A launch fails if a source is not a directory; a VM whose stdlib init cannot mount one prints `PONTOON_BOOT_FAILED_V1` and halts, and the launch fails at once and stops its QEMU. Each is a 9p device tagged `m<index>`, mounted with `cache=mmap` so a shared writable `mmap` works there, as SQLite's WAL mode needs, while reads and writes still go straight to the host; a project `init.sh` that replaces the stdlib init reads `mount.9p=TAG:TARGET:ro\|rw,...` from the kernel command line to support it, and `mount.seed=TAG,...` to seed volumes. A VM has 8 virtio devices: the console and exec port take one, the 9p share one, each network, mount and vsock one more |
 | `secrets` | Names of secrets this VM asks for at `/run/secrets/<name>`, if the host's profile grants them; see [Secrets](#secrets) |
 | `vsock` | `true` gives the VM a vsock device; see [vsock CIDs](#vsock-cids) |
-| `console` | The shell `pontoon console` attaches to: `{user, workdir}`, both optional. By default it is root's, in `/`, a rescue hatch; with `user: pontoon` it runs as that user (keeping the service environment, with the user's `HOME`), starting in `workdir`. A user the image lacks leaves it root's, said on the console. Read by the stdlib init only; `exec -u` still runs a command as anyone |
+| `console` | The shell `pontoon console` attaches to: `{user, workdir}`, both optional. By default it is root's, in `/`, a rescue hatch; with `user: pontoon` it runs as that user (keeping the service environment, with the user's `HOME`), starting in `workdir`. A user the image lacks leaves it root's, said on the console. Read by the stdlib init only; `exec -u` still runs a command as anyone. With tmux in the image, the console is the tmux session `main`, which outlives detaching and holds the [`boot`](#services) windows; without it, a login shell |
+| `boot` | Commands run at boot, each in its own window of the console's tmux session `main`, as the console user in its `workdir`, so their output stays visible and they keep running after detaching: a list of commands, each window named for its program, or `{name, run}`. A command that exits leaves a login shell in its window. A service with `boot` gets tmux in its image. Read by the stdlib init only |
 | `ports` | Guest TCP ports published on the host, for a dev server in the VM: a list of `PORT`, `HOST_PORT:PORT`, `HOST_IP:HOST_PORT:PORT` (an IPv6 `HOST_IP` in brackets) or `{target, published, host_ip}`. Unnamed, the host port is the guest's and the address `127.0.0.1`, so only the host's own users reach it; `0.0.0.0` publishes on every address. `up` binds each host address before the VM starts, failing if one is taken, and a relay process carries each connection over vsock to pontoon's guest agent, which connects to the port on the guest's loopback. The agent relays only the VM's own published ports, listed on its kernel command line as `pontoon.ports=`, since any host user may connect to a guest's vsock: a server bound to `127.0.0.1` in the guest is reached, and the VM needs no network. A connection to a port nothing listens on is closed. The relay exits with the VM; `ps` lists the ports under it. Publishing gives the VM a vsock device (`vsock: false` beside `ports` is refused), and no two ports in a project may share a host address |
 
 ### Volumes
@@ -187,7 +189,7 @@ services:
 
 - **Storage:** `$XDG_STATE_HOME/pontoon/<project>/volumes/<name>/`, made 0700 by the first launch of a VM that mounts it. `pontoon config` shows it as the mount's `source` and under its top-level `volumes`. Files the guest writes there are the host user's, as on every 9p mount; the guest sees them owned by that uid, which is the `pontoon` user's (1000) when the host user's is too.
 - **Seeding:** while a writable volume is empty, the stdlib init copies what the image holds at its target into it before mounting it there, so a volume over a home directory starts with the image's dotfiles. Once it holds anything it is never seeded again; empty it to seed it afresh. A read-only volume is never seeded, nor is a volume under a project's own `init.sh`.
-- **Sharing:** services of one project that mount the same volume share its directory. Instances of one central project each have their own.
+- **Sharing:** services of one project that mount the same volume share its directory. Instances of one global project each have their own.
 - **Lifetime:** `pontoon down --purge` removes the project's volumes with its logs; `pontoon down --purge VM` leaves them. Removing a volume from `volumes` leaves its directory.
 - **Names:** lowercase letters, digits, `-` and `_`, starting with a letter or digit. A volume takes no settings: each is `{}`.
 
@@ -211,7 +213,7 @@ services:
       TZ:                         # no value: passed through from the shell or .env, omitted if unset
 ```
 
-Precedence follows compose: `environment` over `env_file`, a later `env_file` over an earlier one. Names must be shell identifiers, since the guest's `sh` exports them. Pontoon adds `PONTOON_PROJECT_DIR`, `/<project>` (a central project's instance), the guest directory mounts without a `target` go under, to every service; setting it in `environment` or an `env_file` is an error.
+Precedence follows compose: `environment` over `env_file`, a later `env_file` over an earlier one. Names must be shell identifiers, since the guest's `sh` exports them. Pontoon adds `PONTOON_PROJECT_DIR`, `/<project>` (a global project's instance), the guest directory mounts without a `target` go under, to every service; setting it in `environment` or an `env_file` is an error.
 
 Values in `pontoon.yml` interpolate `$VAR`, `${VAR}`, `${VAR:-default}`, `${VAR-default}`, `${VAR:?error}`, `${VAR?error}`, `${VAR:+replacement}` and `${VAR+replacement}`, from the shell environment and then a `.env` file beside `pontoon.yml`. `.env` only feeds interpolation; it does not reach VMs on its own. A variable with no value becomes an empty string with a warning. `$$` is a literal `$`, so a healthcheck that should expand a variable in the guest writes `$$VAR`, and a shell command substitution is `$$(...)`; any other `$` is an error.
 
@@ -250,11 +252,11 @@ profiles:
         secret: claude-subscription    # a key under top-level secrets
 ```
 
-A [directory mapping](#central-projects)'s `profile` selects the profile; outside every mapping, `PONTOON_PROFILE` does. Nothing in a project (`pontoon.yml`, `.env`, `-f`) can. Without one, a VM that asks for a secret is refused before anything launches or stops, and so is one asking for a name the profile does not grant. A profile selection that does not hold (a profile `config.yml` does not define, or one conflicting with a mapping) fails every `up`, `start` and `restart`, whether or not a VM asks for a secret. Each grant is keyed by the name a service lists and names the host secret that fills it, so the same project gets a different token under `work` than under `personal`. Exporting `PONTOON_PROFILE` in a shell grants that profile's secrets to every unmapped project started from it. `config.yml`, when it exists, is read by every command that loads a project, and refused unless it is owned by the user or root and writable by no one else. It takes `version: 1`, `secrets`, `profiles`, `projects` and `directories`; profiles' `attachments` and projects' `attachments` and `exports`, from the [design proposal](docs/design/configuration/README.md), are refused until implemented.
+A [directory mapping](#global-projects)'s `profile` selects the profile; outside every mapping, `PONTOON_PROFILE` does. Nothing in a project (`pontoon.yml`, `.env`, `-f`) can. Without one, a VM that asks for a secret is refused before anything launches or stops, and so is one asking for a name the profile does not grant. A profile selection that does not hold (a profile `config.yml` does not define, or one conflicting with a mapping) fails every `up`, `start` and `restart`, whether or not a VM asks for a secret. Each grant is keyed by the name a service lists and names the host secret that fills it, so the same project gets a different token under `work` than under `personal`. Exporting `PONTOON_PROFILE` in a shell grants that profile's secrets to every unmapped project started from it. `config.yml`, when it exists, is read by every command that loads a project, and refused unless it is owned by the user or root and writable by no one else. It takes `version: 1`, `secrets`, `profiles`, `projects` and `directories`; profiles' `attachments` and projects' `attachments` and `exports`, from the [design proposal](docs/design/configuration/README.md), are refused until implemented.
 
 `keychain` looks the item up in the desktop keychain (Secret Service) with `secret-tool lookup`, matching every attribute given plus `application` `pontoon`. Pontoon always adds that attribute and no configuration can set it: `secret-tool store --label=... application pontoon account default credential claude-subscription`. A keychain lookup needs the login session's D-Bus, so it fails under sudo; launch VMs as the user. An `environment` source, like `PONTOON_PROFILE` itself, must be in pontoon's own environment, which sudo clears unless told to keep it.
 
-A `pontoon.yml`'s `mounts` can expose any host directory to a VM, including `~/.config/pontoon` and the files `file` sources read. Pontoon does not refuse that yet, so run only projects you trust. A central project's are checked: none may hold `~/.config/pontoon`, a `file` secret's source or the kernel, nor be writable inside `~/.config/pontoon`. In every project, no mount source may lie inside, or resolve through, another writable mount source, where a guest could plant a link; nor may the kernel or a granted `file` secret, checked before every launch. A `file` secret is opened by its resolved path, without following a link.
+A `pontoon.yml`'s `mounts` can expose any host directory to a VM, including `~/.config/pontoon` and the files `file` sources read. Pontoon does not refuse that yet, so run only projects you trust. A global project's are checked: none may hold `~/.config/pontoon`, a `file` secret's source or the kernel, nor be writable inside `~/.config/pontoon`. In every project, no mount source may lie inside, or resolve through, another writable mount source, where a guest could plant a link; nor may the kernel or a granted `file` secret, checked before every launch. A `file` secret is opened by its resolved path, without following a link.
 
 `pontoon config` shows the selected `profile` and, under `secrets`, each name a service asks for with the secret and kind of source granted for it, or `null`; never a value or where it is kept.
 
@@ -262,7 +264,7 @@ Every `up`, `start` and `restart` reads each secret a launching VM asks for from
 
 In the guest, the stdlib init moves each to `/run/secrets/<name>`, mode 0600 on a root-only `ramfs` that never swaps and disappears when the VM stops, before any service starts. A VM whose init leaves a secret in the share fails its launch; a project `init.sh` that replaces the stdlib init must copy them from `/mnt/share/.pontoon-secrets/` itself.
 
-### Central projects
+### Global projects
 
 The host's `config.yml` can keep project definitions under `projects`, each the shape of a `pontoon.yml`, and map directories to them under `directories`. Every project command run in a mapped directory, or anywhere under it, uses that mapping; the directory needs no `pontoon.yml`:
 
@@ -305,9 +307,9 @@ directories:
 - **Paths:** relative paths in a definition (`layers/<name>`, `defaults.kernel`, `build.directory`, `env_file`, mount sources, a layer's `binary`) resolve from the directory holding `config.yml`. Without `build.directory`, images build to `$XDG_CACHE_HOME/pontoon/build/<project>` (`~/.cache/pontoon/...`), shared by the definition's instances. 
 - **Home:** a `directories` key, an input and a secret's `file` may start with `~/`. `~` is the home the password database gives the configuration's owner (the caller under sudo), never `$HOME`, which sudo can leave as root's. Nothing else is expanded there, `$VAR` included: a mapping grants a profile, and an unset variable would widen what it grants to. `~user`, and any path holding `.` or `..`, are refused.
 - **Interpolation:** values in a definition interpolate from pontoon's own environment only. No `.env` is read: the workspace is the guest's to write.
-- **Not read:** `name` (the mapping's `instance` replaces it), and any `init.sh` beside `config.yml`: central projects boot the stdlib init.
+- **Not read:** `name` (the mapping's `instance` replaces it), and any `init.sh` beside `config.yml`: global projects boot the stdlib init.
 
-`pontoon config` shows the `mapping` (the `config.yml`, definition and mapped directory; `null` for a `pontoon.yml`), and `up`, `start`, `restart` and `ps` begin with a line naming them, such as `config: ~/.config/pontoon/config.yml → analysis (mapped from ~/exports/2026)`. A central project is selected through a mapped directory, not by name, with two exceptions: a shared project (below) is selected by `-p NAME` from anywhere, and outside every mapped directory, `pontoon -p INSTANCE ps` and `pontoon -p INSTANCE down` act on the instance a mapping in `config.yml` still names, when `config.yml` owns that instance's runtime directory, so a moved directory's instance can still be stopped.
+`pontoon config` shows the `mapping` (the `config.yml`, definition and mapped directory; `null` for a `pontoon.yml`), and `up`, `start`, `restart` and `ps` begin with a line naming them, such as `config: ~/.config/pontoon/config.yml → analysis (mapped from ~/exports/2026)`. A global project is selected through a mapped directory, not by name, with two exceptions: a shared project (below) is selected by `-p NAME` from anywhere, and outside every mapped directory, `pontoon -p INSTANCE ps` and `pontoon -p INSTANCE down` act on the instance a mapping in `config.yml` still names, when `config.yml` owns that instance's runtime directory, so a moved directory's instance can still be stopped.
 
 A `directories` key may hold one `*` in its last component. Each directory it matches maps to its own instance, named by `instance` with `{name}` replaced by the matched part made a valid name, and its inputs may start with `{dir}`, the matched directory:
 
@@ -324,7 +326,7 @@ directories:
 
 ### Shared projects and attachments
 
-A central project with `exports` is a shared project: it runs as one instance named by its key, for no directory and with no profile, and is selected with `pontoon -p NAME` from anywhere. The one export type is `http-proxy`, an intercepting proxy run by the stdlib `http-proxy` layer, which pontoon builds from the source it carries. A consumer, central or a `pontoon.yml`, asks for an export under `attachments`, lists the attachment on each service that uses it, and takes its outputs into the environment:
+A global project with `exports` is a shared project: it runs as one instance named by its key, for no directory and with no profile, and is selected with `pontoon -p NAME` from anywhere. The one export type is `http-proxy`, an intercepting proxy run by the stdlib `http-proxy` layer, which pontoon builds from the source it carries. A consumer, global or a `pontoon.yml`, asks for an export under `attachments`, lists the attachment on each service that uses it, and takes its outputs into the environment:
 
 ```yaml
 projects:
@@ -483,7 +485,9 @@ start: |
 |---|---|
 | `packages` | Alpine packages to install |
 | `configs` | Files to copy from the layer directory into the image |
+| `alpine` | The Alpine release the layer builds on, for a layer that installs one era's software (an old OpenSSH from Alpine 3.1); every VM naming the layer builds on it |
 | `run` | Commands to execute during the Docker build |
+| `sources` | Files in the layer directory that its `run` commands read at `/layer`, such as a program's source and lock files, which the image does not get. Each of the layer's `run` commands mounts them there, writable, with changes discarded, so a build can compile a probe and remove its toolchain in one step |
 | `start` | Shell script run at VM boot as a background service, when the layer is named in the `svc.start` kernel arg |
 | `binary` | Host binary to inject (`path/to/bin -> /dest/in/vm`). A relative path is taken from the directory holding `pontoon.yml`. `${VAR}` in the path takes the shell's value, else the one under `build.env` in `pontoon.yml`; an unset variable is an error. |
 | `runtime_memory` | Memory the layer's service takes once started, beyond the image's files (`50m`): data it writes, shared memory, process heap. The guest root is RAM, so `pontoon doctor` subtracts it from the VM's free memory when the layer is named in `svc.start` or `svc.pre`. |
@@ -508,7 +512,7 @@ Pontoon ships these layers:
 | `tinyproxy` | Tinyproxy HTTP proxy |
 | `http-proxy` | pontoon's intercepting proxy, for an `http-proxy` export; built from source pontoon carries. It resolves through `PROXY_NAMESERVER`, else its default gateway (an egress network's `.254`, which forwards to the host's resolver), else `1.1.1.1`, and captures bodies with `PROXY_CAPTURE_BODIES` (a byte limit per body, or `-1` for all; unset is off), both set in the service's `environment` |
 | `vsftpd` | FTP server |
-| `dante` | SOCKS proxy |
+| `python`, `nodejs`, `php`, `ruby`, `java`, `go`, `dotnet` | Language runtimes from the VM's Alpine release: Python 3 with pip, Node.js with npm, PHP 8.4, Ruby, a headless OpenJDK 21 JRE, the Go toolchain, and the .NET 10 runtime (`dotnet` pins Alpine 3.23, the first to package it) |
 
 ## CLI Reference
 
@@ -548,7 +552,7 @@ Commands follow `docker compose` conventions where applicable. Global options: `
 | Command | Description |
 |---|---|
 | `pontoon exec [-u USER] [--timeout N] VM COMMAND [ARG ...]` | Run a command inside a VM through its exec agent (default timeout 30s). Options go before `VM`; everything after it is the command. Several words reach the guest as separate arguments; a single word is run as a shell command line, so `pontoon exec web 'ls \| wc -l'` pipes. Exits with the command's exit status, 128+N if signal N ended it, or 255 if the agent could not be reached, the command did not start, or it outlived its timeout. Output to a terminal shows control characters as `\xNN`. |
-| `pontoon console [VM]` | Attach to a VM's serial console (with no VM: the one named `default`, else the only VM); Ctrl-] detaches. Refused when the VM is not running. |
+| `pontoon console [VM]` | Attach to a VM's serial console (with no VM: the one named `default`, else the only VM); Ctrl-] detaches. Refused when the VM is not started. |
 | `pontoon cp SRC DEST` | Copy a file between the host and a VM through its 9p share; one side is `VM:PATH`. Copies into a directory keep the file's name. Runs as root in the guest; links the guest leaves in the share are refused, not followed. |
 
 `pontoon console VM` attaches to a VM's serial console, as `docker attach` does; Ctrl-] detaches. Run inside tmux, it leaves that tmux alone: its prefix keeps working, so a tmux in the guest needs a prefix of its own (`set -g prefix C-a`, as for any nested tmux). The session runs on the terminal's alternate screen: detaching resets the modes the guest set, such as mouse tracking, and brings back the screen from before. Attaching sends the guest no keystroke; it makes a tmux on the console redraw, and a shell shows its prompt on the first key. The guest's output passes escapes for line editing and colour but drops OSC, DCS, SOS, PM and APC strings, which could set the terminal's title or clipboard. Input from a pipe is sent as it is, and pontoon exits once the guest has been quiet for a second after it ends. `console.sock` itself is a plain Unix socket any client can connect to.
@@ -648,7 +652,7 @@ The change lasts for the life of that shell. To apply it at every login, add a `
 
 | Error | Meaning |
 |---|---|
-| `no agent port at ...; is VM running?` | The VM has no `agent.sock`: it is not running. |
+| `VM is not started (no agent port at ...)` | The VM has no `agent.sock`: it is not running. |
 | `agent busy: pid N has held ... for over Ns` | Another pontoon process (often a running `pontoon mcp`) is still using that VM's agent. |
 | `agent did not answer ...` | The port is open but no agent greeted: the guest has not started it yet, or a project init does not start it. |
 | `command killed at its Ns timeout` | The command outlived `--timeout` and the agent killed its process group. |
@@ -683,6 +687,6 @@ MIT
 ### Build output directory
 
 `build.directory` selects the image and build-context output directory, relative
-to `pontoon.yml` (or absolute). It defaults to `vm/build`; for a central project,
+to `pontoon.yml` (or absolute). It defaults to `vm/build`; for a global project,
 to `$XDG_CACHE_HOME/pontoon/build/<project>`. The repository examples
 use `target/examples/<name>/`. The kernel is not built there; see `pontoon build-kernel`.

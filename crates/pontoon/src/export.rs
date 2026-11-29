@@ -1,4 +1,4 @@
-//! Exports: what a central project offers other projects, and the grants and
+//! Exports: what a global project offers other projects, and the grants and
 //! requests that attach a consumer to one.
 //!
 //! The one export type is `http-proxy`: the export's service runs the stdlib
@@ -43,7 +43,7 @@ const GRANT_KEYS: [&str; 1] = ["bindings"];
 /// The outputs a consumer's environment may take from an attachment.
 pub const OUTPUTS: [&str; 3] = ["url", "ca_bundle_path", "sentinel"];
 
-/// An export a central project offers.
+/// An export a global project offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Export {
     /// Its name under `exports`.
@@ -122,7 +122,7 @@ fn nth_host(subnet: Cidr, n: u32) -> Option<Ipv4Addr> {
 pub struct Request {
     /// Its name under `attachments`.
     pub name: String,
-    /// The central project that exports it.
+    /// The global project that exports it.
     pub project: String,
     /// The export.
     pub export: String,
@@ -391,7 +391,7 @@ pub fn parse_requests(node: Option<&Node>, place: &str) -> Result<BTreeMap<Strin
                 .map(str::to_owned)
                 .ok_or_else(|| anyhow::anyhow!("{request_place}.{key} is required: {what}"))
         };
-        let project = field("project", "the central project that exports it")?;
+        let project = field("project", "the global project that exports it")?;
         let export = field("export", "the export under that project's exports")?;
         fixed(map, "start", START_IF_NEEDED, &request_place)?;
         requests.insert(

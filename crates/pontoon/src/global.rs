@@ -376,7 +376,7 @@ impl Host {
         parse(text, config, home).map_err(|error| anyhow!("{}: {error:#}", config.display()))
     }
 
-    /// The directory `config.yml` sits in, from which a central project's relative paths resolve.
+    /// The directory `config.yml` sits in, from which a global project's relative paths resolve.
     #[must_use]
     pub fn base(&self) -> PathBuf {
         self.config
@@ -786,7 +786,7 @@ fn profile_definition(
     })
 }
 
-/// The inputs a central project declares: names, each `{type: directory}`.
+/// The inputs a global project declares: names, each `{type: directory}`.
 /// The rest of the definition is checked when a mapping instantiates it.
 fn project_inputs(project: &Map, place: &str) -> Result<BTreeSet<String>> {
     let mut inputs = BTreeSet::new();
