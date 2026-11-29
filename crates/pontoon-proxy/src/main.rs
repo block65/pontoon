@@ -53,7 +53,7 @@ struct Settings {
     attachments: PathBuf,
     ca_dir: PathBuf,
     ready: PathBuf,
-    capture_bodies: bool,
+    capture_bodies: capture::Limit,
     upstream_ca: Option<PathBuf>,
 }
 
@@ -74,7 +74,9 @@ impl Settings {
             attachments: path("PROXY_ATTACHMENTS", DEFAULT_ATTACHMENTS),
             ca_dir: path("PROXY_CA_DIR", DEFAULT_CA_DIR),
             ready: path("PROXY_READY", DEFAULT_READY),
-            capture_bodies: env::var("PROXY_CAPTURE_BODIES").is_ok_and(|value| value == "1"),
+            capture_bodies: capture::Limit::parse(
+                env::var("PROXY_CAPTURE_BODIES").ok().as_deref(),
+            )?,
             upstream_ca: env::var_os("PROXY_UPSTREAM_CA_FILE")
                 .filter(|value| !value.is_empty())
                 .map(PathBuf::from),
@@ -404,7 +406,7 @@ impl State {
             method = %method,
             host,
             path = log_path,
-            capture_bodies = capture,
+            capture_bodies = capture.field(),
             "proxy request"
         );
         let request = request.map(|body| capture_body(body, ident, flow_id, "request", capture));
@@ -540,9 +542,9 @@ fn capture_body(
     ident: &Arc<Ident>,
     flow_id: u64,
     direction: &'static str,
-    enabled: bool,
+    limit: capture::Limit,
 ) -> ProxyBody {
-    capture::CapturedBody::new(body, Arc::clone(ident), flow_id, direction, enabled)
+    capture::CapturedBody::new(body, Arc::clone(ident), flow_id, direction, limit)
         .map_err(|error| Box::new(error) as BoxError)
         .boxed_unsync()
 }

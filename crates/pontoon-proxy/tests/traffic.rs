@@ -57,6 +57,11 @@ impl Drop for Proxy {
 
 impl Proxy {
     fn start(dir: &Path, upstream_ca: Option<&Path>) -> Result<Self> {
+        Self::start_capturing(dir, upstream_ca, "-1")
+    }
+
+    /// Start with `PROXY_CAPTURE_BODIES` set to `capture`.
+    fn start_capturing(dir: &Path, upstream_ca: Option<&Path>, capture: &str) -> Result<Self> {
         let reservation = TcpListener::bind("127.0.0.1:0")?;
         let address = reservation.local_addr()?;
         drop(reservation);
@@ -71,7 +76,7 @@ impl Proxy {
             .env("PROXY_ATTACHMENTS", &attachments)
             .env("PROXY_CA_DIR", &ca_dir)
             .env("PROXY_READY", &ready)
-            .env("PROXY_CAPTURE_BODIES", "1")
+            .env("PROXY_CAPTURE_BODIES", capture)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         if let Some(upstream_ca) = upstream_ca {
@@ -667,5 +672,92 @@ fn plain_http_is_captured_byte_exact_and_sentinels_stay_at_their_destination() -
             && event["fields"]["host"] == "127.0.0.1"
             && event["fields"]["attachment"] == attachment.as_str()
     })?;
+    Ok(())
+}
+
+#[test]
+fn a_capture_limit_logs_only_the_first_bytes_and_forwards_them_all() -> Result<()> {
+    install_provider();
+    let dir = tempfile::tempdir()?;
+    let upstream = TcpListener::bind("127.0.0.1:0")?;
+    let upstream_port = upstream.local_addr()?.port();
+    let mut proxy = Proxy::start_capturing(dir.path(), None, "3")?;
+    let consumer = format!("limit-{}", &token()?[..8]);
+    proxy.register(
+        CONSUMER_A,
+        &registration(&consumer, &json!([])),
+        &BTreeMap::new(),
+    )?;
+    let server = std::thread::spawn(move || -> Result<()> {
+        let (mut socket, _) = upstream.accept()?;
+        socket.set_read_timeout(Some(TIMEOUT))?;
+        let mut request = Vec::new();
+        let mut byte = [0];
+        while !request.ends_with(b"\r\n\r\n") {
+            socket.read_exact(&mut byte)?;
+            request.push(byte[0]);
+        }
+        let mut body = [0; 4];
+        socket.read_exact(&mut body)?;
+        ensure!(body == [0, 255, 13, 10], "request bytes changed");
+        // The limit falls inside the first chunk and before the second.
+        socket.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n2\r\nda\r\n7\r\nta: ok\n\r\n0\r\n\r\n")?;
+        Ok(())
+    });
+    let mut client = connect_from(CONSUMER_A, proxy.address)?;
+    write!(
+        client,
+        "POST http://127.0.0.1:{upstream_port}/messages HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 4\r\nConnection: close\r\n\r\n"
+    )?;
+    client.write_all(&[0, 255, 13, 10])?;
+    let mut response = String::new();
+    client.read_to_string(&mut response)?;
+    // Chunk boundaries may be re-encoded; every byte still reaches the client.
+    ensure!(
+        response.starts_with("HTTP/1.1 200")
+            && response.contains("\r\nda\r\n")
+            && response.contains("\r\nta: ok\n\r\n"),
+        "forwarded response: {response:?}"
+    );
+    server
+        .join()
+        .map_err(|_| anyhow::anyhow!("upstream panicked"))??;
+    let mut request_hex = String::new();
+    let mut response_hex = String::new();
+    let mut ends = BTreeMap::new();
+    while ends.len() < 2 {
+        let event = proxy.wait_for(|event| {
+            event["fields"]["body_hex"].is_string() || event["fields"]["outcome"].is_string()
+        })?;
+        let fields = &event["fields"];
+        let direction = fields["direction"]
+            .as_str()
+            .context("direction")?
+            .to_owned();
+        if let Some(chunk) = fields["body_hex"].as_str() {
+            if direction == "request" {
+                request_hex.push_str(chunk);
+            } else {
+                response_hex.push_str(chunk);
+            }
+        } else {
+            ends.insert(direction, fields.clone());
+        }
+    }
+    ensure!(request_hex == "00ff0d", "captured request: {request_hex}");
+    ensure!(
+        response_hex == "646174",
+        "captured response: {response_hex}"
+    );
+    for (direction, bytes, chunks) in [("request", 4, 1), ("response", 9, 2)] {
+        let end = &ends[direction];
+        ensure!(
+            end["outcome"] == "complete"
+                && end["bytes"] == bytes
+                && end["chunks"] == chunks
+                && end["truncated"] == true,
+            "{direction} end: {end}"
+        );
+    }
     Ok(())
 }

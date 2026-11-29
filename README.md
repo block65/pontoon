@@ -506,7 +506,7 @@ Pontoon ships these layers:
 | `prometheus` | Prometheus monitoring |
 | `samba` | Samba file server |
 | `tinyproxy` | Tinyproxy HTTP proxy |
-| `http-proxy` | pontoon's intercepting proxy, for an `http-proxy` export; built from source pontoon carries. It resolves through `PROXY_NAMESERVER`, else its default gateway (an egress network's `.254`, which forwards to the host's resolver), else `1.1.1.1`, and captures bodies with `PROXY_CAPTURE_BODIES=1`, both set in the service's `environment` |
+| `http-proxy` | pontoon's intercepting proxy, for an `http-proxy` export; built from source pontoon carries. It resolves through `PROXY_NAMESERVER`, else its default gateway (an egress network's `.254`, which forwards to the host's resolver), else `1.1.1.1`, and captures bodies with `PROXY_CAPTURE_BODIES` (a byte limit per body, or `-1` for all; unset is off), both set in the service's `environment` |
 | `vsftpd` | FTP server |
 | `dante` | SOCKS proxy |
 
