@@ -36,6 +36,8 @@
     "local,id=fs0,path={run_root}/captures/vm/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/captures/vm/net0.sock,remote.type=unix,remote.path={run_root}/captures/.net/a.sock",
     "-device",
@@ -63,6 +65,6 @@
     "-device",
     "virtio-net-device,netdev=net4,mac=52:54:00:00:00:04",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=vm net.ip=eth0:10.36.0.10/24,eth1:10.36.1.10/16"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=vm net.ip=eth0:10.36.0.10/24,eth1:10.36.1.10/16"
   ]
 }

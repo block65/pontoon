@@ -36,6 +36,8 @@
     "local,id=fs0,path={run_root}/agent-sandbox/agent/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/agent-sandbox/agent/net0.sock,remote.type=unix,remote.path={run_root}/agent-sandbox/gateway/net0.sock",
     "-device",
@@ -43,7 +45,7 @@
     "-object",
     "filter-dump,id=capture0,netdev=net0,file={run_root}/agent-sandbox/agent/cap0.pipe,maxlen=65536",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=agent net.ip=eth0:10.20.10.10/24 net.gw=10.20.10.1 svc.pre=agent"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=agent net.ip=eth0:10.20.10.10/24 net.gw=10.20.10.1 svc.pre=agent"
   ],
   "gateway": [
     "qemu-system-x86_64",
@@ -82,6 +84,8 @@
     "local,id=fs0,path={run_root}/agent-sandbox/gateway/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/agent-sandbox/gateway/net0.sock,remote.type=unix,remote.path={run_root}/agent-sandbox/agent/net0.sock",
     "-device",
@@ -91,7 +95,7 @@
     "-device",
     "virtio-net-device,netdev=net1,mac=52:54:00:00:01:01",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=gateway net.ip=eth0:10.20.10.1/24,eth1:10.20.11.1/24 svc.pre=egress svc.start=gateway"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=gateway net.ip=eth0:10.20.10.1/24,eth1:10.20.11.1/24 svc.pre=egress svc.start=gateway"
   ],
   "inet": [
     "qemu-system-x86_64",
@@ -130,11 +134,13 @@
     "local,id=fs0,path={run_root}/agent-sandbox/inet/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/agent-sandbox/inet/net0.sock,remote.type=unix,remote.path={run_root}/agent-sandbox/gateway/net1.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:02:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=inet net.ip=eth0:10.20.11.10/24 svc.start=inet"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=inet net.ip=eth0:10.20.11.10/24 svc.start=inet"
   ]
 }

@@ -37,7 +37,7 @@
           "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=map-form net.ip=eth0:10.32.0.10/24",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=map-form net.ip=eth0:10.32.0.10/24",
       "env_sha256": "0cc3850a574efe6263e1dc68421ae92cb7c05876084db7bce7f55817b4ac29cb"
     },
     "list-form": {
@@ -50,7 +50,7 @@
           "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=list-form net.ip=eth0:10.32.0.11/24",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=list-form net.ip=eth0:10.32.0.11/24",
       "env_sha256": "6cecc01e8a13241aa5091242df9961960d21373b5118113e3b7ffc954ac920c6"
     },
     "single-file": {
@@ -63,7 +63,7 @@
           "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=single-file net.ip=eth0:10.32.0.12/24",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=single-file net.ip=eth0:10.32.0.12/24",
       "env_sha256": "bc0415a6d9d8fb609a4f2f125885c415651a80b54e1293f37ba8f77f38060ab9"
     },
     "unset-overrides-file": {
@@ -76,7 +76,7 @@
           "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=unset-overrides-file net.ip=eth0:10.32.0.13/24",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=unset-overrides-file net.ip=eth0:10.32.0.13/24",
       "env_sha256": "abc3b16145614df928b6900685732d302cf68af40d825140db0de68d14d4d47c"
     },
     "no-env": {
@@ -89,7 +89,7 @@
           "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=no-env net.ip=eth0:10.32.0.14/24",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=no-env net.ip=eth0:10.32.0.14/24",
       "env_sha256": "4b90fa028b719397f24ba8a285f3acae2e59eafb5e52e0118da33d7b139cc1c2"
     }
   }

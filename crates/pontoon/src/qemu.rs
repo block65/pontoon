@@ -93,6 +93,11 @@ pub fn argv(
         format!("local,id=fs0,path={},security_model=none", path("share")),
         "-device".to_owned(),
         "virtio-9p-device,fsdev=fs0,mount_tag=hostshare".to_owned(),
+        // Pages the guest frees go back to the host, so a VM holds what it
+        // uses rather than its high-water mark; deflate-on-oom lets the guest
+        // reclaim them before its OOM killer runs.
+        "-device".to_owned(),
+        "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on".to_owned(),
     ]
     .into();
     argv.extend(directories(vm, svc)?);
@@ -250,6 +255,10 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Option<String> {
         // With SHMEM, rootfs defaults to tmpfs capped at half of RAM, which a
         // small VM's initramfs overflows; ramfs has no cap.
         "rootfstype=ramfs".to_owned(),
+        // Free page reporting's default order (a 4 MB block) holds back until
+        // a guest has 128 MB above its low watermark, which a small VM never
+        // has; at order 5 (128 KB) it reports once about 4 MB is free.
+        "page_reporting.page_reporting_order=5".to_owned(),
         format!("net.hostname={vm}"),
     ];
     if !addresses.is_empty() {

@@ -37,9 +37,11 @@
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
     "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+    "-device",
     "vhost-vsock-device,guest-cid=100",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=first"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=first"
   ],
   "second": [
     "qemu-system-x86_64",
@@ -78,8 +80,10 @@
     "local,id=fs0,path={run_root}/vsock-cid-base/second/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=second"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=second"
   ],
   "third": [
     "qemu-system-x86_64",
@@ -119,8 +123,10 @@
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
     "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+    "-device",
     "vhost-vsock-device,guest-cid=102",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=third"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=third"
   ]
 }

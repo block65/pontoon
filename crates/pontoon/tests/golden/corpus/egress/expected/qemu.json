@@ -36,6 +36,8 @@
     "local,id=fs0,path={run_root}/egress/gateway/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/egress/gateway/net0.sock,remote.type=unix,remote.path={run_root}/egress/.net/out.sock",
     "-device",
@@ -47,6 +49,6 @@
     "-device",
     "virtio-net-device,netdev=net1,mac=52:54:00:00:00:01",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=gateway net.ip=eth0:10.40.0.2/24,eth1:10.40.1.1/24 net.gw=10.40.0.254"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=gateway net.ip=eth0:10.40.0.2/24,eth1:10.40.1.1/24 net.gw=10.40.0.254"
   ]
 }

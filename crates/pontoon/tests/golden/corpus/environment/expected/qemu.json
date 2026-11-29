@@ -36,12 +36,14 @@
     "local,id=fs0,path={run_root}/environment/map-form/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/environment/map-form/net0.sock,remote.type=unix,remote.path={run_root}/environment/.net/lan.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:00:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=map-form net.ip=eth0:10.32.0.10/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=map-form net.ip=eth0:10.32.0.10/24"
   ],
   "list-form": [
     "qemu-system-x86_64",
@@ -80,12 +82,14 @@
     "local,id=fs0,path={run_root}/environment/list-form/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/environment/list-form/net0.sock,remote.type=unix,remote.path={run_root}/environment/.net/lan.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:01:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=list-form net.ip=eth0:10.32.0.11/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=list-form net.ip=eth0:10.32.0.11/24"
   ],
   "single-file": [
     "qemu-system-x86_64",
@@ -124,12 +128,14 @@
     "local,id=fs0,path={run_root}/environment/single-file/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/environment/single-file/net0.sock,remote.type=unix,remote.path={run_root}/environment/.net/lan.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:02:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=single-file net.ip=eth0:10.32.0.12/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=single-file net.ip=eth0:10.32.0.12/24"
   ],
   "unset-overrides-file": [
     "qemu-system-x86_64",
@@ -168,12 +174,14 @@
     "local,id=fs0,path={run_root}/environment/unset-overrides-file/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/environment/unset-overrides-file/net0.sock,remote.type=unix,remote.path={run_root}/environment/.net/lan.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:03:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=unset-overrides-file net.ip=eth0:10.32.0.13/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=unset-overrides-file net.ip=eth0:10.32.0.13/24"
   ],
   "no-env": [
     "qemu-system-x86_64",
@@ -212,11 +220,13 @@
     "local,id=fs0,path={run_root}/environment/no-env/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/environment/no-env/net0.sock,remote.type=unix,remote.path={run_root}/environment/.net/lan.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:04:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=no-env net.ip=eth0:10.32.0.14/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=no-env net.ip=eth0:10.32.0.14/24"
   ]
 }

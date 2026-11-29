@@ -36,12 +36,14 @@
     "local,id=fs0,path={run_root}/healthcheck/string-test/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/healthcheck/string-test/net0.sock,remote.type=unix,remote.path={run_root}/healthcheck/.net/lan.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:00:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=string-test net.ip=eth0:10.33.0.10/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=string-test net.ip=eth0:10.33.0.10/24"
   ],
   "cmd-list": [
     "qemu-system-x86_64",
@@ -80,12 +82,14 @@
     "local,id=fs0,path={run_root}/healthcheck/cmd-list/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/healthcheck/cmd-list/net0.sock,remote.type=unix,remote.path={run_root}/healthcheck/.net/lan.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:01:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=cmd-list net.ip=eth0:10.33.0.11/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=cmd-list net.ip=eth0:10.33.0.11/24"
   ],
   "plain-list": [
     "qemu-system-x86_64",
@@ -124,12 +128,14 @@
     "local,id=fs0,path={run_root}/healthcheck/plain-list/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/healthcheck/plain-list/net0.sock,remote.type=unix,remote.path={run_root}/healthcheck/.net/lan.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:02:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=plain-list net.ip=eth0:10.33.0.12/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=plain-list net.ip=eth0:10.33.0.12/24"
   ],
   "upper-units": [
     "qemu-system-x86_64",
@@ -168,12 +174,14 @@
     "local,id=fs0,path={run_root}/healthcheck/upper-units/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/healthcheck/upper-units/net0.sock,remote.type=unix,remote.path={run_root}/healthcheck/.net/lan.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:03:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=upper-units net.ip=eth0:10.33.0.13/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=upper-units net.ip=eth0:10.33.0.13/24"
   ],
   "quoted-argv": [
     "qemu-system-x86_64",
@@ -212,12 +220,14 @@
     "local,id=fs0,path={run_root}/healthcheck/quoted-argv/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/healthcheck/quoted-argv/net0.sock,remote.type=unix,remote.path={run_root}/healthcheck/.net/lan.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:04:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=quoted-argv net.ip=eth0:10.33.0.14/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=quoted-argv net.ip=eth0:10.33.0.14/24"
   ],
   "shell-list": [
     "qemu-system-x86_64",
@@ -256,12 +266,14 @@
     "local,id=fs0,path={run_root}/healthcheck/shell-list/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/healthcheck/shell-list/net0.sock,remote.type=unix,remote.path={run_root}/healthcheck/.net/lan.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:05:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=shell-list net.ip=eth0:10.33.0.15/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=shell-list net.ip=eth0:10.33.0.15/24"
   ],
   "disabled": [
     "qemu-system-x86_64",
@@ -300,11 +312,13 @@
     "local,id=fs0,path={run_root}/healthcheck/disabled/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/healthcheck/disabled/net0.sock,remote.type=unix,remote.path={run_root}/healthcheck/.net/lan.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:06:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=disabled net.ip=eth0:10.33.0.16/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=disabled net.ip=eth0:10.33.0.16/24"
   ]
 }

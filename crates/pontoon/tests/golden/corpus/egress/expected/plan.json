@@ -36,7 +36,7 @@
           "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=gateway net.ip=eth0:10.40.0.2/24,eth1:10.40.1.1/24 net.gw=10.40.0.254",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=gateway net.ip=eth0:10.40.0.2/24,eth1:10.40.1.1/24 net.gw=10.40.0.254",
       "env_sha256": "030a56902f33aff3930fd05df5c0c856f0ecf8c3025871356f60e572443d1e73"
     }
   }

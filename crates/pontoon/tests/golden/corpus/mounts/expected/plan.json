@@ -14,7 +14,7 @@
       "index": 0,
       "cid": 3,
       "interfaces": [],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=app mount.9p=m0:/shop/data:ro,m1:/shop/reports:rw,m2:/var/cache/app:rw",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=app mount.9p=m0:/shop/data:ro,m1:/shop/reports:rw,m2:/var/cache/app:rw",
       "env_sha256": "2e72b9344f31489b026c37badc07bd1b34afd990594abb6342400aacc4ef6903"
     }
   }

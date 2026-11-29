@@ -36,6 +36,8 @@
     "local,id=fs0,path={run_root}/app-db/db/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/app-db/db/net0.sock,remote.type=unix,remote.path={run_root}/app-db/web/net0.sock",
     "-device",
@@ -43,7 +45,7 @@
     "-object",
     "filter-dump,id=capture0,netdev=net0,file={run_root}/app-db/db/cap0.pipe,maxlen=65536",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=db net.ip=eth0:10.20.2.10/24 svc.start=postgres"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=db net.ip=eth0:10.20.2.10/24 svc.start=postgres"
   ],
   "web": [
     "qemu-system-x86_64",
@@ -82,11 +84,13 @@
     "local,id=fs0,path={run_root}/app-db/web/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/app-db/web/net0.sock,remote.type=unix,remote.path={run_root}/app-db/db/net0.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:01:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=web net.ip=eth0:10.20.2.20/24 svc.start=web"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=web net.ip=eth0:10.20.2.20/24 svc.start=web"
   ]
 }

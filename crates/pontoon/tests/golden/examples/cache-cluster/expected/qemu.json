@@ -36,6 +36,8 @@
     "local,id=fs0,path={run_root}/cache-cluster/cache-1/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/cache-cluster/cache-1/net0.sock,remote.type=unix,remote.path={run_root}/cache-cluster/.net/cache.sock",
     "-device",
@@ -43,7 +45,7 @@
     "-object",
     "filter-dump,id=capture0,netdev=net0,file={run_root}/cache-cluster/cache-1/cap0.pipe,maxlen=65536",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=cache-1 net.ip=eth0:10.20.9.11/24 svc.start=cache"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=cache-1 net.ip=eth0:10.20.9.11/24 svc.start=cache"
   ],
   "cache-2": [
     "qemu-system-x86_64",
@@ -82,12 +84,14 @@
     "local,id=fs0,path={run_root}/cache-cluster/cache-2/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/cache-cluster/cache-2/net0.sock,remote.type=unix,remote.path={run_root}/cache-cluster/.net/cache.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:01:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=cache-2 net.ip=eth0:10.20.9.12/24 svc.start=cache"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=cache-2 net.ip=eth0:10.20.9.12/24 svc.start=cache"
   ],
   "cache-3": [
     "qemu-system-x86_64",
@@ -126,12 +130,14 @@
     "local,id=fs0,path={run_root}/cache-cluster/cache-3/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/cache-cluster/cache-3/net0.sock,remote.type=unix,remote.path={run_root}/cache-cluster/.net/cache.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:02:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=cache-3 net.ip=eth0:10.20.9.13/24 svc.start=cache"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=cache-3 net.ip=eth0:10.20.9.13/24 svc.start=cache"
   ],
   "client": [
     "qemu-system-x86_64",
@@ -170,11 +176,13 @@
     "local,id=fs0,path={run_root}/cache-cluster/client/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/cache-cluster/client/net0.sock,remote.type=unix,remote.path={run_root}/cache-cluster/.net/cache.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:03:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=client net.ip=eth0:10.20.9.20/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=client net.ip=eth0:10.20.9.20/24"
   ]
 }

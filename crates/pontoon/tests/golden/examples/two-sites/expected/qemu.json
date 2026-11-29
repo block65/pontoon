@@ -36,6 +36,8 @@
     "local,id=fs0,path={run_root}/two-sites/inet/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/two-sites/inet/net0.sock,remote.type=unix,remote.path={run_root}/two-sites/router-a/net2.sock",
     "-device",
@@ -43,7 +45,7 @@
     "-object",
     "filter-dump,id=capture0,netdev=net0,file={run_root}/two-sites/inet/cap0.pipe,maxlen=65536",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=inet net.ip=eth0:10.20.5.10/24 svc.start=inet"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=inet net.ip=eth0:10.20.5.10/24 svc.start=inet"
   ],
   "router-a": [
     "qemu-system-x86_64",
@@ -82,6 +84,8 @@
     "local,id=fs0,path={run_root}/two-sites/router-a/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/two-sites/router-a/net0.sock,remote.type=unix,remote.path={run_root}/two-sites/app-a/net0.sock",
     "-device",
@@ -101,7 +105,7 @@
     "-object",
     "filter-dump,id=capture2,netdev=net2,file={run_root}/two-sites/router-a/cap2.pipe,maxlen=65536",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=router-a net.ip=eth0:10.20.6.1/24,eth1:10.20.8.1/30,eth2:10.20.5.1/24 svc.pre=router-a net.route=10.20.7.0/24=10.20.8.2"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=router-a net.ip=eth0:10.20.6.1/24,eth1:10.20.8.1/30,eth2:10.20.5.1/24 svc.pre=router-a net.route=10.20.7.0/24=10.20.8.2"
   ],
   "app-a": [
     "qemu-system-x86_64",
@@ -140,12 +144,14 @@
     "local,id=fs0,path={run_root}/two-sites/app-a/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/two-sites/app-a/net0.sock,remote.type=unix,remote.path={run_root}/two-sites/router-a/net0.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:02:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=app-a net.ip=eth0:10.20.6.10/24 net.gw=10.20.6.1"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=app-a net.ip=eth0:10.20.6.10/24 net.gw=10.20.6.1"
   ],
   "router-b": [
     "qemu-system-x86_64",
@@ -184,6 +190,8 @@
     "local,id=fs0,path={run_root}/two-sites/router-b/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "stream,id=net0,server=off,addr.type=fd,addr.str={fd}",
     "-device",
@@ -197,7 +205,7 @@
     "-object",
     "filter-dump,id=capture1,netdev=net1,file={run_root}/two-sites/router-b/cap1.pipe,maxlen=65536",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=router-b net.ip=eth0:10.20.8.2/30,eth1:10.20.7.1/24 svc.pre=router-b net.route=10.20.6.0/24=10.20.8.1"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=router-b net.ip=eth0:10.20.8.2/30,eth1:10.20.7.1/24 svc.pre=router-b net.route=10.20.6.0/24=10.20.8.1"
   ],
   "db-b": [
     "qemu-system-x86_64",
@@ -236,6 +244,8 @@
     "local,id=fs0,path={run_root}/two-sites/db-b/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/two-sites/db-b/net0.sock,remote.type=unix,remote.path={run_root}/two-sites/.net/site-b.sock",
     "-device",
@@ -243,7 +253,7 @@
     "-object",
     "filter-dump,id=capture0,netdev=net0,file={run_root}/two-sites/db-b/cap0.pipe,maxlen=65536",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=db-b net.ip=eth0:10.20.7.10/24 net.gw=10.20.7.1 svc.start=postgres"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=db-b net.ip=eth0:10.20.7.10/24 net.gw=10.20.7.1 svc.start=postgres"
   ],
   "svc-b": [
     "qemu-system-x86_64",
@@ -282,11 +292,13 @@
     "local,id=fs0,path={run_root}/two-sites/svc-b/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/two-sites/svc-b/net0.sock,remote.type=unix,remote.path={run_root}/two-sites/.net/site-b.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:05:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=svc-b net.ip=eth0:10.20.7.20/24 net.gw=10.20.7.1 svc.start=svc-b"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=svc-b net.ip=eth0:10.20.7.20/24 net.gw=10.20.7.1 svc.start=svc-b"
   ]
 }

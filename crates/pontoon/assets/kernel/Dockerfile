@@ -159,6 +159,12 @@ RUN ./scripts/config \
     -e IP6_NF_MATCH_RT \
     -e NETFILTER_XT_MATCH_HL \
     -e IP6_NF_TARGET_REJECT \
+    `# --- Memory: a balloon with free page reporting hands pages the guest ` \
+    `#     frees back to the host, so a VM's host footprint follows what it ` \
+    `#     uses rather than its peak (the initrd is unpacked, then freed) ---` \
+    -e MEMORY_BALLOON \
+    -e VIRTIO_BALLOON \
+    -e PAGE_REPORTING \
     -d MODULES
 
 RUN make olddefconfig
@@ -170,7 +176,8 @@ RUN ok=true; \
                NETFILTER_XT_MATCH_CONNTRACK NETFILTER_XT_MATCH_STATE NETFILTER_XT_MATCH_LIMIT NETFILTER_XT_MATCH_RECENT \
                NETFILTER_XT_MATCH_MULTIPORT NETFILTER_XT_MATCH_COMMENT NETFILTER_XT_MATCH_ADDRTYPE NETFILTER_XT_TARGET_LOG \
                IP_NF_TARGET_REJECT NFT_CT NFT_LIMIT NFT_LOG NFT_REJECT NFT_REJECT_IPV4 NF_CONNTRACK_PROCFS \
-               NF_TABLES_INET NF_TABLES_IPV6 IP6_NF_IPTABLES IP6_NF_MATCH_RT NETFILTER_XT_MATCH_HL IP6_NF_TARGET_REJECT; do \
+               NF_TABLES_INET NF_TABLES_IPV6 IP6_NF_IPTABLES IP6_NF_MATCH_RT NETFILTER_XT_MATCH_HL IP6_NF_TARGET_REJECT \
+               VIRTIO_BALLOON PAGE_REPORTING; do \
         grep -q "CONFIG_${opt}=y" .config || { echo "FAIL: CONFIG_${opt} not built-in"; ok=false; }; \
     done; \
     for opt in MODULES PCI; do \
