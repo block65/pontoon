@@ -510,6 +510,7 @@ Pontoon ships these layers:
 | `prometheus` | Prometheus monitoring |
 | `samba` | Samba file server |
 | `tinyproxy` | Tinyproxy HTTP proxy |
+| `caddy` | Caddy, as a TLS edge and reverse proxy in front of the project's VMs. It runs the Caddyfile named by `CADDY_CONFIG` (default a placeholder at `/etc/caddy/Caddyfile`), so a project mounts a directory holding its Caddyfile, and any certificates, and points `CADDY_CONFIG` there; the rest of the service's `environment` reaches caddy, for `{$VAR}` in the Caddyfile. Its data directory is `/var/lib/caddy`, in RAM, so it starts empty each boot |
 | `http-proxy` | pontoon's intercepting proxy, for an `http-proxy` export; built from source pontoon carries. It resolves through `PROXY_NAMESERVER`, else its default gateway (an egress network's `.254`, which forwards to the host's resolver), else `1.1.1.1`, and captures bodies with `PROXY_CAPTURE_BODIES` (a byte limit per body, or `-1` for all; unset is off), both set in the service's `environment` |
 | `vsftpd` | FTP server |
 | `python`, `nodejs`, `php`, `ruby`, `java`, `go`, `dotnet` | Language runtimes from the VM's Alpine release: Python 3 with pip, Node.js with npm, PHP 8.4, Ruby, a headless OpenJDK 21 JRE, the Go toolchain, and the .NET 10 runtime (`dotnet` pins Alpine 3.23, the first to package it) |

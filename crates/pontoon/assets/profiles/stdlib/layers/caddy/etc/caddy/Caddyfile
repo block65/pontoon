@@ -1,0 +1,8 @@
+# Placeholder: set CADDY_CONFIG to the project's own Caddyfile.
+{
+	admin off
+}
+
+:80 {
+	respond "caddy: set CADDY_CONFIG to this service's Caddyfile" 503
+}

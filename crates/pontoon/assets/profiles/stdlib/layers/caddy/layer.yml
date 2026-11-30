@@ -1,0 +1,25 @@
+# Caddy, a TLS-terminating reverse proxy, as a dev edge in front of the
+# project's other VMs. Configured at run time from the service environment:
+#   CADDY_CONFIG    the Caddyfile caddy runs (default /etc/caddy/Caddyfile, a
+#                   placeholder); point it into a mounted directory, since a
+#                   mount is a directory, never a single file
+#   anything else   reaches caddy's environment, so the Caddyfile can read it
+#                   as {$VAR}
+# Caddy's data and autosaved config (certificates it issues, its local CA) go
+# to /var/lib/caddy on the guest's RAM root: each boot starts it empty.
+packages:
+  - caddy
+configs:
+  - etc/caddy/Caddyfile
+runtime_memory: 32m
+start: |
+  : "${CADDY_CONFIG:=/etc/caddy/Caddyfile}"
+  export XDG_DATA_HOME=/var/lib/caddy/data XDG_CONFIG_HOME=/var/lib/caddy/config
+  mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME"
+  # Restarted if it exits, as after a Caddyfile it cannot load; the error
+  # goes to the console log each time.
+  while :; do
+    caddy run --config "$CADDY_CONFIG" --adapter caddyfile ||
+      echo "caddy exited with $?" >&2
+    sleep 1
+  done
