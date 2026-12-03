@@ -658,15 +658,15 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \\
         --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \\
         rm -f /etc/apt/apt.conf.d/docker-clean && apt-get update && \\
         DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\
-        busybox-static \\
         curl
 "
             ),
             "{compose}{layer}"
         );
     }
-    // A release YAML reads as a number is the text written; busybox-static,
-    // which the stdlib init runs on, is installed with no packages named.
+    // A release YAML reads as a number is the text written. With no
+    // packages named nothing is installed: the stdlib init runs on the
+    // image's own userland, and no busybox comes with it.
     let (output, dockerfile) = built_from(&format!("{APP_VM}    debian: 13\n"), "{}\n");
     assert!(output.status.success(), "{}", stderr(&output));
     let dockerfile = dockerfile.unwrap();
@@ -674,10 +674,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \\
         dockerfile.starts_with("FROM debian:13-slim\n"),
         "{dockerfile}"
     );
-    assert!(
-        dockerfile.contains("--no-install-recommends \\\n        busybox-static\n"),
-        "{dockerfile}"
-    );
+    assert!(!dockerfile.contains("apt-get"), "{dockerfile}");
+    assert!(!dockerfile.contains("busybox"), "{dockerfile}");
 }
 
 #[test]

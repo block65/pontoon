@@ -229,32 +229,30 @@ fn alpine_head(release: &str, packages: &BTreeSet<String>) -> Vec<String> {
 }
 
 /// A Debian image's first instructions: its slim release, the `pontoon`
-/// user (uid 1000, as Alpine's first user is), and `packages` with
-/// busybox-static, whose `/bin/busybox` runs the stdlib init.
+/// user (uid 1000, as Alpine's first user is), and `packages`. The stdlib
+/// init runs on the image's own dash, coreutils and util-linux, so nothing
+/// is added for it.
 ///
 /// apt's package cache and lists are `BuildKit` cache mounts, kept out of the
 /// image; the image's own `docker-clean` hook would empty the cache after
 /// every install, so it goes. A layer's `run` that installs more runs
 /// `apt-get update` first.
 fn debian_head(release: &str, packages: &BTreeSet<String>) -> Vec<String> {
-    let mut names = vec!["busybox-static"];
-    names.extend(
-        packages
-            .iter()
-            .map(String::as_str)
-            .filter(|p| *p != "busybox-static"),
-    );
-    vec![
+    let mut lines = vec![
         format!("FROM debian:{release}-slim"),
         "RUN mkdir -p /mnt/share /svc && useradd -m -u 1000 -U -s /bin/sh pontoon".to_owned(),
-        format!(
+    ];
+    if !packages.is_empty() {
+        let names: Vec<&str> = packages.iter().map(String::as_str).collect();
+        lines.push(format!(
             "RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \\\n        \
              --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \\\n        \
              rm -f /etc/apt/apt.conf.d/docker-clean && apt-get update && \\\n        \
              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\\n        {}",
             names.join(" \\\n        ")
-        ),
-    ]
+        ));
+    }
+    lines
 }
 
 /// Stable instructions come first for Docker's cache: packages, then run

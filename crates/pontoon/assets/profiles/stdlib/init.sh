@@ -1,4 +1,4 @@
-#!/bin/busybox sh
+#!/bin/sh
 # Stdlib guest init (PID 1). Used when a project ships no init.sh of its own.
 #
 # Reads the kernel cmdline pontoon writes (see build_kernel_cmdline):
@@ -14,7 +14,23 @@
 #   console.dir=/DIR                       where the console shell starts
 # and the service environment from /mnt/share/.pontoon-env and the boot
 # windows from /mnt/share/.pontoon-boot (see below).
+#
+# Portable POSIX sh, on every base's own userland: busybox on Alpine, dash,
+# coreutils and util-linux on Debian. The network is configured by
+# `pontoon-agent net`, so no `ip` is needed.
 set -e
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# Halt boot: the token on the console, on which pontoon fails the launch and
+# stops this VM's QEMU. Should nobody be watching, a reset ends QEMU, which
+# pontoon runs with -no-reboot, once the token has had time to be read; no
+# poweroff binary is needed, nor ACPI, which microvm runs without.
+boot_failed() {
+    echo "PONTOON_BOOT_FAILED_V1 $1" > /dev/console
+    sleep 10
+    echo b > /proc/sysrq-trigger
+    while :; do sleep 3600; done
+}
 
 mount -t proc none /proc
 mount -t sysfs none /sys
@@ -23,13 +39,7 @@ mount -t devtmpfs none /dev || true
 mkdir -p /dev/pts
 mount -t devpts -o gid=5,mode=620,ptmxmode=666 devpts /dev/pts || true
 
-ip link set lo up
-ip addr add 127.0.0.1/8 dev lo 2>/dev/null || true
-
 NET_HOSTNAME=""
-NET_IPS=""
-NET_GW=""
-NET_ROUTE=""
 SVC_PRE=""
 SVC_START=""
 CONSOLE_USER=""
@@ -40,9 +50,6 @@ MOUNT_SEED=""
 for arg in $(cat /proc/cmdline); do
     case "$arg" in
         net.hostname=*)   NET_HOSTNAME="${arg#*=}" ;;
-        net.ip=*)         NET_IPS="${arg#*=}" ;;
-        net.gw=*)         NET_GW="${arg#*=}" ;;
-        net.route=*)      NET_ROUTE="${arg#*=}" ;;
         svc.pre=*)        SVC_PRE="${arg#*=}" ;;
         svc.start=*)      SVC_START="${arg#*=}" ;;
         mount.9p=*)       MOUNT_9P="${arg#*=}" ;;
@@ -56,48 +63,10 @@ if [ -n "$NET_HOSTNAME" ]; then
     echo "$NET_HOSTNAME" > /proc/sys/kernel/hostname
 fi
 
-if [ -n "$NET_IPS" ]; then
-    for entry in $(echo "$NET_IPS" | tr ',' ' '); do
-        iface="${entry%%:*}"
-        addr="${entry#*:}"
-        ip link set "$iface" up
-        ip addr add "$addr" dev "$iface"
-    done
-fi
-
-# A route "via GW" installs only once the kernel holds the connected route for
-# GW's subnet, which lands a short, variable moment after the link comes up
-# above. A one-shot install races that and, on a losing boot, fails with
-# "Network is unreachable" and is never retried, so the route is missing for
-# the VM's lifetime. Each route is therefore re-applied until it is verified in
-# the FIB, bounded so a bad pair cannot hang boot. net.route encodes DEST=GW
-# because the cmdline is whitespace-split.
-# >>> route apply (run verbatim by crates/pontoon/tests/init_routes.rs) >>>
-route_apply() {
-    attempt=0
-    while true; do
-        ip route replace "$1" via "$2" 2>/dev/null || true
-        if ip route show "$1" | grep -qF "via $2 "; then
-            return 0
-        fi
-        attempt=$((attempt + 1))
-        if [ "$attempt" -ge 30 ]; then
-            echo "warning: route $1 via $2 not in FIB after $attempt tries" >&2
-            return 0
-        fi
-        sleep 1
-    done
-}
-
-if [ -n "$NET_GW" ]; then
-    route_apply default "$NET_GW"
-fi
-if [ -n "$NET_ROUTE" ]; then
-    for r in $(echo "$NET_ROUTE" | tr ',' ' '); do
-        route_apply "${r%%=*}" "${r#*=}"
-    done
-fi
-# <<< route apply <<<
+# Loopback, each interface's address and the routes (net.ip, net.gw,
+# net.route), over rtnetlink; a route whose gateway is not reachable yet is
+# retried a while, then left out with a warning.
+/sbin/pontoon-agent net || boot_failed "cannot configure the network"
 
 # Match the usual distro default (the kernel ships "1 0", which disables it)
 echo "0 2147483647" > /proc/sys/net/ipv4/ping_group_range
@@ -116,7 +85,10 @@ seed_volume() {
     mkdir -p /run/pontoon-seed
     mount -t 9p -o trans=virtio,version=9p2000.L,rw "$tag" /run/pontoon-seed || return 1
     seeded=0
-    if [ -n "$(ls -A /run/pontoon-seed)" ] || cp -a "$dir/." /run/pontoon-seed/; then
+    # tar -o: the volume's files are the host user's whatever the guest
+    # asks, so ownership is not carried over; GNU cp -a would fail on it.
+    if [ -n "$(ls -A /run/pontoon-seed)" ] \
+        || tar -C "$dir" -cf - . | tar -C /run/pontoon-seed -xof -; then
         seeded=1
     fi
     umount /run/pontoon-seed
@@ -135,9 +107,7 @@ for entry in $(echo "$MOUNT_9P" | tr ',' ' '); do
     case ",$MOUNT_SEED," in
         *",$tag,"*)
             if ! seed_volume "$tag" "$dir"; then
-                echo "PONTOON_BOOT_FAILED_V1 cannot seed volume $tag from $dir" > /dev/console
-                poweroff -f
-                while :; do sleep 3600; done
+                boot_failed "cannot seed volume $tag from $dir"
             fi
             ;;
     esac
@@ -145,13 +115,10 @@ for entry in $(echo "$MOUNT_9P" | tr ',' ' '); do
     # writable mmap, so SQLite's WAL index (its -shm file) cannot work there.
     # This caches only mapped pages; reads and writes still go to the host.
     if ! { mkdir -p "$dir" && mount -t 9p -o "trans=virtio,version=9p2000.L,cache=mmap,$mode" "$tag" "$dir"; }; then
-        echo "PONTOON_BOOT_FAILED_V1 cannot mount $tag at $dir" > /dev/console
-        poweroff -f
-        while :; do sleep 3600; done
+        boot_failed "cannot mount $tag at $dir"
     fi
 done
 
-export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # The kernel starts init with HOME=/. Services run as root, so give them the
 # environment `pontoon exec -u root` gets, and both find the same ~/ paths.
 export HOME=/root USER=root LOGNAME=root SHELL=/bin/sh
@@ -282,7 +249,7 @@ exec < /dev/null
 # The console's user and directory (pontoon.yml console:). pontoon allows
 # only characters that need no quoting here, in them and in window names. A
 # user the image lacks leaves the console root's, said on the console, rather
-# than respawning a failing su forever.
+# than respawning a failing user switch forever.
 console_user=""
 if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != root ]; then
     if id "$CONSOLE_USER" >/dev/null 2>&1; then
@@ -291,11 +258,13 @@ if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != root ]; then
         echo "console: no user $CONSOLE_USER in this image; the shell is root's" > /dev/ttyS0
     fi
 fi
-# Run $1 as the console user. No -l: it keeps the service environment; su
-# sets HOME and USER.
+# Run $1 as the console user. No login shell: it keeps the service
+# environment, with the user's HOME, USER, LOGNAME and SHELL. The agent
+# switches user rather than su: util-linux su -c starts a new session, which
+# would leave the console shell without job control on its terminal.
 as_console() {
     if [ -n "$console_user" ]; then
-        su "$console_user" -s /bin/sh -c "$1"
+        /sbin/pontoon-agent as "$console_user" "$1"
     else
         sh -c "$1"
     fi
@@ -324,7 +293,7 @@ elif [ -d /run/pontoon-boot ]; then
     echo "console: no tmux in this image; boot commands not run" > /dev/ttyS0
 fi
 if [ -n "$console_user" ]; then
-    console_shell="exec su $console_user -s /bin/sh -c '$console_inner'"
+    console_shell="exec /sbin/pontoon-agent as $console_user '$console_inner'"
 else
     console_shell="$console_inner"
 fi
