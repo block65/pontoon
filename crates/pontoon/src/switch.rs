@@ -1088,9 +1088,11 @@ impl Gateway {
     }
 
     /// Deliver what the gateway sent, when `readable`, to the VM `ports`,
-    /// and write what is queued for it. The stream is always read in full:
-    /// passt drops a UDP reply it cannot write, so the ports queue instead. A stream that
-    /// closes or fails is dropped; passt exits with it and is started again.
+    /// and write what is queued for it. The caller leaves a TCP passt
+    /// unread while its VM is behind; the datagram passt is always read in
+    /// full, as passt drops a UDP reply it cannot write, so the ports queue
+    /// instead. A stream that closes or fails is dropped; passt exits with
+    /// it and is started again.
     fn exchange(
         &mut self,
         readable: bool,
@@ -1225,11 +1227,11 @@ impl Gateways {
         }
     }
 
-    /// Stop reading the TCP passt of each port past [`PAUSE`], or stuck,
-    /// and read again once under [`RESUME`].
+    /// Stop reading the TCP passt of each port with more than [`PAUSE`] of
+    /// TCP queued, or stuck, and read again once under [`RESUME`].
     fn pause_for(&mut self, ports: &[Port], drops: &mut Drops) {
         for ((_, paused), port) in self.tcp.iter_mut().zip(ports) {
-            let queued = port.queued();
+            let queued = port.tcp_queued();
             if port.is_stuck() || queued > PAUSE {
                 if !*paused {
                     drops.paused += 1;

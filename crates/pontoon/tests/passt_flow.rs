@@ -474,8 +474,10 @@ fn run_guest(
                         socket.send_to(&ack(guest_port, *next), &switch).ok();
                     }
                 }
-                Parsed::Udp { .. } => guest.answers += 1,
-                Parsed::Other => {}
+                Parsed::Udp {
+                    guest_port: 50_000, ..
+                } => guest.answers += 1,
+                Parsed::Udp { .. } | Parsed::Other => {}
             }
         }
         for (&port, &next) in &expected {
@@ -684,4 +686,64 @@ fn a_vm_that_stops_reading_holds_up_no_other() {
         guest.queries
     );
     assert_eq!(stuck.frames, 0);
+    assert!(
+        log.contains("TCP gateways paused") && !log.contains("TCP gateways paused 0 times"),
+        "b's TCP passt was never held back:\n{log}"
+    );
+}
+
+/// Traffic between VMs that a guest reads too slowly fills its port's queue
+/// too, but only its TCP from passt holds its passt back: a guest sent UDP
+/// by another VM at 1.5 times the rate it reads still downloads.
+#[test]
+fn udp_from_another_vm_past_what_a_guest_reads_does_not_hold_back_its_downloads() {
+    let dir = tempfile::Builder::new()
+        .prefix("pf")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let child = start_switch(dir.path(), &["a.sock", "b.sock"]);
+    let sender_dir = dir.path().to_owned();
+    let stop_sender = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopping = stop_sender.clone();
+    let sender = std::thread::spawn(move || {
+        let socket = UnixDatagram::bind(sender_dir.join("b.sock")).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let switch = sender_dir.join("wan.sock");
+        let frame = ipv4(
+            ([2, 0, 0, 0, 0, 3], [2, 0, 0, 0, 0, 2]),
+            ([10, 30, 0, 3], [10, 30, 0, 2]),
+            17,
+            &udp((7000, 60_000), 0),
+            PAYLOAD,
+        );
+        let mut sent = 0_u64;
+        while !stopping.load(std::sync::atomic::Ordering::Relaxed) {
+            // About 1.5 times what a takes.
+            for _ in 0..24 {
+                if socket.send_to(&frame, &switch).is_ok() {
+                    sent += 1;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        sent
+    });
+    let guest = run_guest(
+        dir.path(),
+        "a.sock",
+        [10, 30, 0, 2],
+        6,
+        512 << 10,
+        Some(16),
+        Duration::from_secs(60),
+    );
+    stop_sender.store(true, std::sync::atomic::Ordering::Relaxed);
+    let sent = sender.join().unwrap();
+    let log = stop(dir.path(), child);
+    eprintln!("{guest:?} udp sent {sent}\n{log}");
+    assert!(
+        guest.finished.is_some(),
+        "a's downloads never finished beside the UDP: {:?}",
+        guest.delivered
+    );
 }
