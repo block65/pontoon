@@ -3,10 +3,13 @@
 //! each bound to one destination, registered by pontoon under the consumer's
 //! address on the export network. It forwards every request; it guards the
 //! credentials, not where consumers may go, which is the network's concern.
+//! An attachment that names the hosts to intercept has every other tunnel
+//! passed through unread (see tunnel.rs).
 
 mod ca;
 mod capture;
 mod registry;
+mod tunnel;
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -310,9 +313,19 @@ impl State {
             port: authority.port_u16().unwrap_or(443),
         };
         // Every tunnel is intercepted, whatever its destination: a sentinel may
-        // be sent anywhere, and must be seen to be kept from leaving.
+        // be sent anywhere, and must be seen to be kept from leaving. An
+        // attachment without sentinels may name the hosts to intercept, and
+        // has its other tunnels passed through unread.
         match self.registration(&connection) {
             Err(denial) => {
+                return Self::deny(&connection, &method, Some(&destination), &denial);
+            }
+            Ok(registration) if !registration.intercepts(&destination.host) => {
+                if registration.credentials.is_empty() {
+                    return tunnel::pass(connection, request, destination);
+                }
+                let denial =
+                    Denial::forbidden("destination not intercepted, and sentinels must be seen");
                 return Self::deny(&connection, &method, Some(&destination), &denial);
             }
             // A sentinel in the tunnel's host would leave in its DNS lookup and SNI.

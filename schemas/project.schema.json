@@ -918,6 +918,16 @@
         },
         "start": {
           "const": "if-needed"
+        },
+        "intercept": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(\\*\\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"
+          },
+          "minItems": 1,
+          "uniqueItems": true,
+          "description": "The hosts whose HTTPS an http-proxy export decrypts and reads for this attachment, each a host or *.suffix; every other tunnel passes unread. Must cover each credential the attachment is granted; an attachment with credentials has no unread tunnel. Without it, every tunnel is read."
         }
       },
       "required": [

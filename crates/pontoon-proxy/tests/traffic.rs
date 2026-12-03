@@ -761,3 +761,113 @@ fn a_capture_limit_logs_only_the_first_bytes_and_forwards_them_all() -> Result<(
     }
     Ok(())
 }
+
+/// A plain TCP server on 127.0.0.1 that echoes each connection's bytes back.
+fn echo_server() -> Result<u16> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            std::thread::spawn(move || {
+                let mut buf = [0_u8; 4096];
+                while let Ok(n) = stream.read(&mut buf) {
+                    if n == 0 || stream.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    Ok(port)
+}
+
+/// CONNECT from `source` to `host:port`: the status, and the stream after it.
+fn connect_raw(proxy: &Proxy, source: Ipv4Addr, host: &str, port: u16) -> Result<(u16, TcpStream)> {
+    let mut stream = connect_from(source, proxy.address)?;
+    write!(
+        stream,
+        "CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n"
+    )?;
+    let (head, _) = read_message(&mut stream)?;
+    Ok((status(&head)?, stream))
+}
+
+#[test]
+fn an_attachment_naming_its_hosts_has_its_other_tunnels_passed_unread() -> Result<()> {
+    install_provider();
+    let dir = tempfile::tempdir()?;
+    let upstream = Upstream::start(dir.path())?;
+    let mut proxy = Proxy::start(dir.path(), Some(&upstream.ca_file))?;
+    let echo = echo_server()?;
+    let consumer = format!("c-{}", &token()?[..8]);
+    let mut scoped = registration(&consumer, &json!([]));
+    scoped["intercept"] = json!(["localhost", "*.example.test"]);
+    proxy.register(CONSUMER_A, &scoped, &BTreeMap::new())?;
+
+    // 127.0.0.1 is not among its hosts: the tunnel reaches the echo server
+    // as sent, no TLS from the proxy in between.
+    let (code, mut stream) = connect_raw(&proxy, CONSUMER_A, "127.0.0.1", echo)?;
+    ensure!(code == 200, "CONNECT outside the scope: {code}");
+    let payload = format!("raw {}\n", token()?);
+    stream.write_all(payload.as_bytes())?;
+    let mut back = vec![0_u8; payload.len()];
+    stream.read_exact(&mut back)?;
+    ensure!(
+        back == payload.as_bytes(),
+        "echoed {:?}",
+        String::from_utf8_lossy(&back)
+    );
+    drop(stream);
+    proxy.wait_for(|event| {
+        event["fields"]["message"] == "proxy passed tunnel"
+            && event["fields"]["consumer"] == consumer.as_str()
+            && event["fields"]["host"] == "127.0.0.1"
+            && event["fields"]["sent"] == payload.len()
+            && event["fields"]["received"] == payload.len()
+    })?;
+
+    // localhost is: intercepted as ever, its TLS the proxy's.
+    let mut a =
+        tunnel(&proxy, CONSUMER_A, upstream.port)?.map_err(|code| anyhow::anyhow!("{code}"))?;
+    let (code, body) = request(&mut a, upstream.port, "")?;
+    ensure!(
+        code == 200 && body == "authorization=",
+        "intercepted: {code} {body}"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_attachment_with_sentinels_gets_no_unread_tunnel() -> Result<()> {
+    install_provider();
+    let dir = tempfile::tempdir()?;
+    let upstream = Upstream::start(dir.path())?;
+    let mut proxy = Proxy::start(dir.path(), Some(&upstream.ca_file))?;
+    let echo = echo_server()?;
+    let (sentinel, secret) = (token()?, token()?);
+    let consumer = format!("c-{}", &token()?[..8]);
+    let mut scoped = registration(&consumer, &json!([bearer(upstream.port, &sentinel)]));
+    scoped["intercept"] = json!(["localhost"]);
+    proxy.register(
+        CONSUMER_A,
+        &scoped,
+        &BTreeMap::from([("api_token", secret.as_str())]),
+    )?;
+    let (code, _) = connect_raw(&proxy, CONSUMER_A, "127.0.0.1", echo)?;
+    ensure!(code == 403, "a tunnel the proxy could not read: {code}");
+    proxy.wait_for(|event| {
+        event["fields"]["message"] == "proxy denied"
+            && event["fields"]["reason"]
+                == "destination not intercepted, and sentinels must be seen"
+    })?;
+    // Its own host still swaps the sentinel.
+    let mut a =
+        tunnel(&proxy, CONSUMER_A, upstream.port)?.map_err(|code| anyhow::anyhow!("{code}"))?;
+    let (code, body) = request(&mut a, upstream.port, &format!("Bearer {sentinel}"))?;
+    ensure!(
+        code == 200 && body == format!("authorization=Bearer {secret}"),
+        "{code} {body}"
+    );
+    Ok(())
+}

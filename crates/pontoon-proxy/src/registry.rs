@@ -23,7 +23,14 @@ const SECRETS: &str = "secrets";
 /// Largest registration or credential read.
 const FILE_MAX: u64 = 64 * 1024;
 
-const ATTACHMENT_KEYS: [&str; 5] = ["id", "consumer", "service", "attachment", "credentials"];
+const ATTACHMENT_KEYS: [&str; 6] = [
+    "id",
+    "consumer",
+    "service",
+    "attachment",
+    "credentials",
+    "intercept",
+];
 const CREDENTIAL_KEYS: [&str; 6] = ["binding", "host", "port", "header", "scheme", "sentinel"];
 
 /// One consumer attachment's registration.
@@ -35,6 +42,9 @@ pub struct Registration {
     pub consumer: String,
     /// The credentials bound for it, each to its one destination.
     pub credentials: Vec<Credential>,
+    /// The hosts whose tunnels are intercepted, each lowercase or `*.suffix`;
+    /// `None` intercepts every tunnel.
+    pub intercept: Option<Vec<String>>,
     dir: PathBuf,
 }
 
@@ -67,16 +77,36 @@ pub enum Lookup {
     Invalid(anyhow::Error),
 }
 
+/// Whether `host` is `pattern`: the same host, or under the suffix of a `*.suffix` pattern.
+#[must_use]
+pub fn host_matches(pattern: &str, host: &str) -> bool {
+    pattern == host
+        || pattern.strip_prefix("*.").is_some_and(|suffix| {
+            host.strip_suffix(suffix)
+                .is_some_and(|prefix| prefix.len() > 1 && prefix.ends_with('.'))
+        })
+}
+
+/// Whether `host` can be a destination host or `*.suffix` pattern.
+fn valid_host_pattern(host: &str) -> bool {
+    !host.is_empty()
+        && host.bytes().all(|byte| {
+            byte.is_ascii_lowercase()
+                || byte.is_ascii_digit()
+                || byte == b'.'
+                || byte == b'-'
+                || byte == b'*'
+        })
+        && host
+            .rfind('*')
+            .is_none_or(|at| at == 0 && host.starts_with("*."))
+}
+
 impl Credential {
     /// Whether `host` on `port` is the destination this credential is bound to.
     #[must_use]
     pub fn bound_to(&self, host: &str, port: u16) -> bool {
-        port == self.port
-            && (self.host == host
-                || self.host.strip_prefix("*.").is_some_and(|suffix| {
-                    host.strip_suffix(suffix)
-                        .is_some_and(|prefix| prefix.len() > 1 && prefix.ends_with('.'))
-                }))
+        port == self.port && host_matches(&self.host, host)
     }
 
     /// The header value the consumer sends for the credential.
@@ -102,6 +132,15 @@ impl Credential {
 }
 
 impl Registration {
+    /// Whether a tunnel to `host` is intercepted: every one, unless the
+    /// attachment names which.
+    #[must_use]
+    pub fn intercepts(&self, host: &str) -> bool {
+        self.intercept
+            .as_ref()
+            .is_none_or(|patterns| patterns.iter().any(|pattern| host_matches(pattern, host)))
+    }
+
     /// Every sentinel this attachment was given.
     pub fn sentinels(&self) -> impl Iterator<Item = &str> {
         self.credentials
@@ -196,10 +235,28 @@ pub fn parse(bytes: &[u8], dir: PathBuf) -> Result<Registration> {
         .enumerate()
         .map(|(index, entry)| credential(entry, &format!("credentials[{index}]")))
         .collect::<Result<_>>()?;
+    let intercept = match root.get("intercept") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(hosts)) => Some(
+            hosts
+                .iter()
+                .map(|host| {
+                    host.as_str()
+                        .filter(|host| valid_host_pattern(host))
+                        .map(str::to_owned)
+                        .ok_or_else(|| {
+                            anyhow!("attachment.json: intercept holds lowercase hosts or *.suffix")
+                        })
+                })
+                .collect::<Result<_>>()?,
+        ),
+        Some(_) => bail!("attachment.json: intercept must be a list of hosts"),
+    };
     Ok(Registration {
         id,
         consumer,
         credentials,
+        intercept,
         dir,
     })
 }
@@ -209,19 +266,7 @@ fn credential(value: &Value, place: &str) -> Result<Credential> {
     let host = entry
         .get("host")
         .and_then(Value::as_str)
-        .filter(|host| {
-            !host.is_empty()
-                && host.bytes().all(|byte| {
-                    byte.is_ascii_lowercase()
-                        || byte.is_ascii_digit()
-                        || byte == b'.'
-                        || byte == b'-'
-                        || byte == b'*'
-                })
-                && host
-                    .rfind('*')
-                    .is_none_or(|at| at == 0 && host.starts_with("*."))
-        })
+        .filter(|host| valid_host_pattern(host))
         .ok_or_else(|| anyhow!("{place}.host must be a lowercase host or *.suffix"))?;
     let port = entry
         .get("port")
