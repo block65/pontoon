@@ -80,6 +80,10 @@ fn range() {
         assert_eq!(fs::read_to_string(seeded).unwrap().trim(), "debian seed");
     });
     range.check(
+        "the scratch disk holds more than RAM, returns space, and is empty each boot",
+        scratch_disk,
+    );
+    range.check(
         "a guest reset ends QEMU, and start brings it back",
         guest_reset,
     );
@@ -94,6 +98,65 @@ fn own_userland(r: &mut Range) {
          ls /bin/busybox /usr/bin/busybox /sbin/busybox 2>/dev/null; true",
     );
     assert_eq!(found, "", "the image has these");
+}
+
+const WORK: &str = "/home/pontoon/work";
+
+/// Host bytes the scratch disk's file holds.
+fn scratch_used(r: &Range) -> u64 {
+    use std::os::unix::fs::MetadataExt as _;
+    fs::metadata(r.state_dir.join(VM).join("scratch.img")).map_or(0, |meta| meta.blocks() * 512)
+}
+
+/// Wait up to 10s for `ok` on the scratch file's host usage.
+fn scratch_settles(r: &Range, ok: impl Fn(u64) -> bool) -> u64 {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut used = scratch_used(r);
+    while !ok(used) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(200));
+        used = scratch_used(r);
+    }
+    used
+}
+
+fn scratch_disk(r: &mut Range) {
+    let mounts = r.exec(VM, &format!("grep ' {WORK} ' /proc/mounts"));
+    assert!(
+        mounts.contains(" ext4 ") && mounts.contains("discard"),
+        "{mounts}"
+    );
+    assert_eq!(r.exec(VM, &format!("stat -c %U {WORK}")), "pontoon");
+    // 400 MB of incompressible data, past the VM's 256 MB of RAM.
+    r.exec_timed(
+        VM,
+        "pontoon",
+        &format!("head -c 400M /dev/urandom > {WORK}/big && sync && echo marker > {WORK}/marker"),
+        120,
+    );
+    assert_eq!(
+        r.exec(VM, &format!("stat -c %s {WORK}/big")),
+        (400_u64 << 20).to_string()
+    );
+    let used = scratch_settles(r, |used| used >= 400 << 20);
+    assert!(used >= 400 << 20, "the host file holds {used} bytes");
+    // Deleting hands the blocks back to the host file's holes.
+    r.exec(VM, &format!("rm {WORK}/big && sync"));
+    let used = scratch_settles(r, |used| used < 64 << 20);
+    assert!(used < 64 << 20, "the host file still holds {used} bytes");
+
+    r.pontoon_with(&["restart", VM], &[], Duration::from_mins(2));
+    r.wait_healthy(VM);
+    r.exec(VM, &format!("test ! -e {WORK}/marker"));
+    r.exec_as(VM, "pontoon", &format!("echo marker > {WORK}/marker"));
+
+    r.pontoon(&["down"]);
+    assert!(
+        !r.state_dir.join(VM).join("scratch.img").exists(),
+        "down left the disk"
+    );
+    r.pontoon_with(&["up"], &[], crate::harness::UP_TIMEOUT);
+    r.wait_healthy(VM);
+    r.exec(VM, &format!("test ! -e {WORK}/marker"));
 }
 
 fn guest_reset(r: &mut Range) {

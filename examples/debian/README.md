@@ -18,6 +18,11 @@ the init sources under dash, writes the service environment's `GREETING` to
 `/run/app-started`, which the healthcheck waits for. The console lands as
 `pontoon` in its home.
 
+`/home/pontoon/work` is a 2 GB scratch disk: a sparse file in the VM's state
+directory, formatted by pontoon at each boot and deleted at `down`, so the
+VM's working data need not fit in its 256 MB of RAM. Host space is taken as
+the guest writes and handed back as it deletes.
+
 A guest ends its own VM by resetting: pontoon runs QEMU with `-no-reboot`.
 
 ## Run

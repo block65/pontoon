@@ -43,6 +43,18 @@ fn range() {
         "exec streams 20 MB through the agent without OOM",
         exec_streams,
     );
+    range.check("the scratch disk is the pontoon user's and holds more than RAM", |r| {
+        let mounts = r.exec(VM, "grep ' /scratch ' /proc/mounts");
+        assert!(mounts.contains(" ext4 "), "{mounts}");
+        r.exec_timed(
+            VM,
+            "pontoon",
+            "dd if=/dev/urandom of=/scratch/big bs=1M count=96 2>/dev/null && sync && ls -l /scratch/big",
+            60,
+        );
+        assert_eq!(r.exec(VM, "stat -c '%U %s' /scratch/big"), format!("pontoon {}", 96 << 20));
+        r.exec(VM, "rm /scratch/big");
+    });
     range.check("restart returns healthy", restart_returns_healthy);
     range.check(
         "ps reports a killed QEMU exited and start brings it back",

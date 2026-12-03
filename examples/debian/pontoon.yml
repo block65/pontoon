@@ -30,6 +30,9 @@ services:
       - source: {volume: home}
         target: /home/pontoon
         read_only: false
+    # Working data on host storage, past what the VM's 256m of RAM could hold:
+    # empty at every boot, gone at down. Inside the home volume, mounted after it.
+    scratch: {size: 2g, target: /home/pontoon/work}
     environment:
       GREETING: hello from debian
     kernel_args:
