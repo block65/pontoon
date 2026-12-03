@@ -26,6 +26,16 @@ fn range() {
         "the init runs on dash, and the image has no busybox, ip or poweroff",
         own_userland,
     );
+    range.check(
+        "bash's process substitution works, and /dev/shm is a tmpfs",
+        |r| {
+            assert_eq!(
+                r.exec(VM, "bash -c 'cat <(echo substituted)'"),
+                "substituted"
+            );
+            assert_eq!(r.exec(VM, "stat -f -c %T /dev/shm"), "tmpfs");
+        },
+    );
     range.check("eth0 has the configured address and default route", |r| {
         assert_eq!(r.exec(VM, "hostname -I").trim(), "10.20.13.10");
         // /proc/net/route: the default route's gateway, little-endian hex.

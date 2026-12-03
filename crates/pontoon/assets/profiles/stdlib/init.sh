@@ -39,6 +39,14 @@ mount -t devtmpfs none /dev || true
 # Pseudo-terminals, for sshd sessions, script, tmux and the like.
 mkdir -p /dev/pts
 mount -t devpts -o gid=5,mode=620,ptmxmode=666 devpts /dev/pts || true
+# What udev or systemd would add: /dev/fd for bash's <(...) and /dev/stdin and
+# kin, and /dev/shm for POSIX shared memory and semaphores.
+[ -e /dev/fd ] || ln -s /proc/self/fd /dev/fd
+[ -e /dev/stdin ] || ln -s /proc/self/fd/0 /dev/stdin
+[ -e /dev/stdout ] || ln -s /proc/self/fd/1 /dev/stdout
+[ -e /dev/stderr ] || ln -s /proc/self/fd/2 /dev/stderr
+mkdir -p /dev/shm
+mount -t tmpfs -o mode=1777,nosuid,nodev shm /dev/shm || true
 
 NET_HOSTNAME=""
 SVC_PRE=""
