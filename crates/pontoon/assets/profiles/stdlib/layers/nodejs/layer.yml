@@ -1,0 +1,4 @@
+# Node.js from the VM's Alpine release, with npm.
+packages:
+  - nodejs
+  - npm

@@ -361,11 +361,11 @@ impl Compose {
             *kernel = Node::string(resolve(&written).to_string_lossy());
             self.kernel_written = Some(written);
         }
-        normalize_alpine(&mut self.defaults, "defaults.alpine")?;
+        normalize_base(&mut self.defaults, "defaults.")?;
         for (vm, svc) in self.services.iter_mut() {
-            let place = format!("{}: alpine", vm.to_text());
+            let place = format!("{}: ", vm.to_text());
             if let Some(svc) = svc.as_map_mut() {
-                normalize_alpine(svc, &place)?;
+                normalize_base(svc, &place)?;
             }
         }
         Ok(())
@@ -734,15 +734,31 @@ fn section(root: &mut Map, key: &str) -> Result<Map> {
     }
 }
 
-/// Hold `map`'s `alpine`, which YAML may have read as a number (`3.20`), as
-/// the text written, and check it names an Alpine release.
-fn normalize_alpine(map: &mut Map, place: &str) -> Result<()> {
-    if let Some(alpine) = map.get_mut("alpine") {
-        let Some(text) = alpine.scalar_text().filter(|_| !alpine.is_null()) else {
-            bail!("{place} must be an Alpine release, got {}", alpine.repr());
+/// Hold the release `map` names its base by (`alpine` or `debian`), which
+/// YAML may have read as a number (`3.20`, `13`), as the text written, and
+/// check it can name a release. `place` prefixes the key in errors.
+///
+/// # Errors
+/// A release that is not a scalar or cannot name one, or both keys at once.
+fn normalize_base(map: &mut Map, place: &str) -> Result<()> {
+    let mut named: Option<&str> = None;
+    for key in crate::initrd::BASE_KEYS {
+        let Some(node) = map.get_mut(key) else {
+            continue;
         };
-        crate::initrd::check_alpine(text).with_context(|| place.to_owned())?;
-        *alpine = Node::string(text);
+        let Some(text) = node.scalar_text().filter(|_| !node.is_null()) else {
+            bail!(
+                "{place}{key} must be {}, got {}",
+                crate::initrd::release_kind(key),
+                node.repr()
+            );
+        };
+        crate::initrd::Base::new(key, text).with_context(|| format!("{place}{key}"))?;
+        *node = Node::string(text);
+        if let Some(other) = named {
+            bail!("{place}{other} and {key} both name a base; a VM is built on one");
+        }
+        named = Some(key);
     }
     Ok(())
 }

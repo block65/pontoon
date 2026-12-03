@@ -38,6 +38,16 @@
             "means": "It is written into the image build that Docker runs on this machine.",
             "without": "images use pontoon's default Alpine version."
           }
+        },
+        "debian": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]+$",
+          "astru": {
+            "class": "execution",
+            "does": "build every VM on this Debian release",
+            "means": "It is written into the image build that Docker runs on this machine, from debian:<release>-slim.",
+            "without": "images build on Alpine."
+          }
         }
       },
       "required": [],
@@ -576,6 +586,16 @@
             "does": "build the VM \"{services}\" on this Alpine version",
             "means": "It is written into the image build that Docker runs on this machine, and a layer that names its own Alpine version must name the same one.",
             "without": "\"{services}\" is built on the Alpine version its layers name, else defaults.alpine, else pontoon's default."
+          }
+        },
+        "debian": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]+$",
+          "astru": {
+            "class": "execution",
+            "does": "build the VM \"{services}\" on this Debian release",
+            "means": "It is written into the image build that Docker runs on this machine, from debian:<release>-slim, and a layer that names its own base must name the same one.",
+            "without": "\"{services}\" is built on the base its layers name, else the one defaults names, else Alpine."
           }
         },
         "memory": {

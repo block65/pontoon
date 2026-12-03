@@ -628,6 +628,115 @@ fn an_alpine_whose_apk_needs_its_index_fetches_it_first() {
 }
 
 #[test]
+fn a_vm_builds_on_the_debian_its_layer_service_or_defaults_name() {
+    let cases = [
+        (
+            format!("defaults: {{debian: trixie}}\n{APP_VM}"),
+            "packages: [curl]\n",
+        ),
+        (
+            format!("defaults: {{alpine: 3.20}}\n{APP_VM}    debian: trixie\n"),
+            "packages: [curl]\n",
+        ),
+        (
+            format!("defaults: {{alpine: 3.20}}\n{APP_VM}"),
+            "debian: trixie\npackages: [curl]\n",
+        ),
+    ];
+    for (compose, layer) in cases {
+        let (output, dockerfile) = built_from(&compose, layer);
+        assert!(
+            output.status.success(),
+            "{compose}{layer}: {}",
+            stderr(&output)
+        );
+        assert!(
+            dockerfile.unwrap().starts_with(
+                "FROM debian:trixie-slim
+RUN mkdir -p /mnt/share /svc && useradd -m -u 1000 -U -s /bin/sh pontoon
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \\
+        --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \\
+        rm -f /etc/apt/apt.conf.d/docker-clean && apt-get update && \\
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\
+        busybox-static \\
+        curl
+"
+            ),
+            "{compose}{layer}"
+        );
+    }
+    // A release YAML reads as a number is the text written; busybox-static,
+    // which the stdlib init runs on, is installed with no packages named.
+    let (output, dockerfile) = built_from(&format!("{APP_VM}    debian: 13\n"), "{}\n");
+    assert!(output.status.success(), "{}", stderr(&output));
+    let dockerfile = dockerfile.unwrap();
+    assert!(
+        dockerfile.starts_with("FROM debian:13-slim\n"),
+        "{dockerfile}"
+    );
+    assert!(
+        dockerfile.contains("--no-install-recommends \\\n        busybox-static\n"),
+        "{dockerfile}"
+    );
+}
+
+#[test]
+fn a_vm_is_built_on_one_base() {
+    let fixture = Fixture::new("services:\n  vm:\n    layers: [app, deb]\n");
+    fixture.file("layers/app/layer.yml", "alpine: 3.21\n");
+    fixture.file("layers/deb/layer.yml", "debian: trixie\n");
+    let output = fixture.build(&["build"], &[]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains(
+            "vm: layer deb builds on Debian trixie, but layer app on Alpine 3.21; a VM is built \
+             on one base, so they need separate VMs"
+        ),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(fixture.docker_log(), "");
+
+    let cases = [
+        (
+            format!("{APP_VM}    alpine: 3.21\n"),
+            "debian: trixie\n",
+            "vm: alpine is 3.21, but its layer app builds on Debian trixie",
+        ),
+        (
+            format!("{APP_VM}    alpine: 3.21\n    debian: trixie\n"),
+            "{}\n",
+            "vm: alpine and debian both name a base; a VM is built on one",
+        ),
+        (
+            "defaults: {alpine: 3.21, debian: trixie}\nservices:\n  vm: {layers: [app]}\n"
+                .to_owned(),
+            "{}\n",
+            "defaults.alpine and debian both name a base",
+        ),
+        (
+            APP_VM.to_owned(),
+            "alpine: 3.21\ndebian: trixie\n",
+            "alpine and debian both name a base; a layer builds on one",
+        ),
+        (
+            format!("{APP_VM}    debian: \"trixie AS x\"\n"),
+            "{}\n",
+            "must be a Debian release such as trixie or 13, got 'trixie AS x'",
+        ),
+    ];
+    for (compose, layer, want) in cases {
+        let (output, _) = built_from(&compose, layer);
+        assert_eq!(output.status.code(), Some(1), "{compose}{layer}");
+        assert!(
+            stderr(&output).contains(want),
+            "{compose}{layer}: {}",
+            stderr(&output)
+        );
+    }
+}
+
+#[test]
 fn alpine_releases_that_disagree_or_cannot_be_one_are_refused() {
     let fixture = Fixture::new("services:\n  vm:\n    layers: [app, old]\n");
     fixture.file("layers/app/layer.yml", "alpine: 3.21\n");
@@ -637,7 +746,7 @@ fn alpine_releases_that_disagree_or_cannot_be_one_are_refused() {
     assert!(
         stderr(&output).contains(
             "vm: layer old builds on Alpine 3.1, but layer app on Alpine 3.21; a VM is built on \
-             one release, so they need separate VMs"
+             one base, so they need separate VMs"
         ),
         "{}",
         stderr(&output)

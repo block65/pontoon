@@ -1,0 +1,4 @@
+# Java: OpenJDK 21's headless runtime, the newest LTS Alpine 3.21 packages
+# (25 is newer, but not packaged there). For running anything on a JVM.
+packages:
+  - openjdk21-jre-headless

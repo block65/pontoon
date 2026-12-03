@@ -9,8 +9,9 @@ use crate::validate::parse_memory;
 use crate::yaml::{self, Map, Node, repr_str};
 
 /// The keys a layer.yml may hold.
-pub const LAYER_KEYS: [&str; 8] = [
+pub const LAYER_KEYS: [&str; 9] = [
     "alpine",
+    "debian",
     "packages",
     "run",
     "sources",
@@ -35,9 +36,10 @@ pub enum LayerSource {
 /// A layer as its layer.yml defines it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Layer {
-    /// The Alpine release the layer builds on, which every VM naming it is built on.
-    pub alpine: Option<String>,
-    /// Alpine packages to install.
+    /// The base (`alpine` or `debian`, and its release) the layer builds
+    /// on, which every VM naming it is built on.
+    pub base: Option<crate::initrd::Base>,
+    /// Packages to install, by the base distribution's names.
     pub packages: Vec<String>,
     /// Commands the image build runs after installing packages, in order.
     pub run: Vec<String>,
@@ -153,21 +155,29 @@ impl Layer {
                 )
             })?),
         };
-        let alpine = match root.get("alpine") {
-            None => None,
-            Some(node) => {
-                let text = node
-                    .scalar_text()
-                    .filter(|_| !node.is_null())
-                    .ok_or_else(|| {
-                        anyhow!("alpine must be an Alpine release, got {}", node.repr())
-                    })?;
-                crate::initrd::check_alpine(text).context("alpine")?;
-                Some(text.to_owned())
+        let mut base = None;
+        for key in crate::initrd::BASE_KEYS {
+            let Some(node) = root.get(key) else { continue };
+            let text = node
+                .scalar_text()
+                .filter(|_| !node.is_null())
+                .ok_or_else(|| {
+                    anyhow!(
+                        "{key} must be {}, got {}",
+                        crate::initrd::release_kind(key),
+                        node.repr()
+                    )
+                })?;
+            if let Some(other) = &base {
+                bail!(
+                    "{} and {key} both name a base; a layer builds on one",
+                    crate::initrd::Base::key(other)
+                );
             }
-        };
+            base = Some(crate::initrd::Base::new(key, text).context(key)?);
+        }
         Ok(Self {
-            alpine,
+            base,
             packages: strings(&root, "packages")?,
             run: strings(&root, "run")?,
             sources,
