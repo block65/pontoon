@@ -555,7 +555,7 @@ Commands follow `docker compose` conventions where applicable. Global options: `
 
 | Command | Description |
 |---|---|
-| `pontoon exec [-u USER] [--timeout N] VM COMMAND [ARG ...]` | Run a command inside a VM through its exec agent (default timeout 30s). Options go before `VM`; everything after it is the command. Several words reach the guest as separate arguments; a single word is run as a shell command line, so `pontoon exec web 'ls \| wc -l'` pipes. Exits with the command's exit status, 128+N if signal N ended it, or 255 if the agent could not be reached, the command did not start, or it outlived its timeout. Output to a terminal shows control characters as `\xNN`. |
+| `pontoon exec [-u USER] [--timeout N] VM COMMAND [ARG ...]` | Run a command inside a VM through its exec agent, as the `pontoon` user unless `-u` names another (`-u root` for root), with a default timeout of 30s. Options go before `VM`; everything after it is the command. Several words reach the guest as separate arguments; a single word is run as a shell command line, so `pontoon exec web 'ls \| wc -l'` pipes. Exits with the command's exit status, 128+N if signal N ended it, or 255 if the agent could not be reached, the command did not start, or it outlived its timeout. Output to a terminal shows control characters as `\xNN`. |
 | `pontoon console [VM]` | Attach to a VM's serial console (with no VM: the one named `default`, else the only VM); Ctrl-] detaches. Refused when the VM is not started. |
 | `pontoon cp SRC DEST` | Copy a file between the host and a VM through its 9p share; one side is `VM:PATH`. Copies into a directory keep the file's name. Runs as root in the guest; links the guest leaves in the share are refused, not followed. |
 
