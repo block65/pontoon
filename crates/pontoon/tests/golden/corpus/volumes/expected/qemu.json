@@ -47,7 +47,7 @@
     "-device",
     "virtio-9p-device,fsdev=mount1,mount_tag=m1",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=shell mount.9p=m0:/home/pontoon:rw,m1:/desk/cache:ro mount.seed=m0"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 reboot=t net.hostname=shell mount.9p=m0:/home/pontoon:rw,m1:/desk/cache:ro mount.seed=m0"
   ],
   "worker": [
     "qemu-system-x86_64",
@@ -93,6 +93,6 @@
     "-device",
     "virtio-9p-device,fsdev=mount0,mount_tag=m0",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=worker mount.9p=m0:/var/cache/app:rw mount.seed=m0"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 reboot=t net.hostname=worker mount.9p=m0:/var/cache/app:rw mount.seed=m0"
   ]
 }

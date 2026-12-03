@@ -53,7 +53,7 @@
     "-device",
     "virtio-net-device,netdev=net2,mac=52:54:00:00:00:02",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=edge-router-with-long-name net.ip=eth0:10.35.1.1/24,eth1:10.35.0.1/30,eth2:10.35.2.1/24 svc.pre=router net.route=10.35.9.0/24=10.35.0.2"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 reboot=t net.hostname=edge-router-with-long-name net.ip=eth0:10.35.1.1/24,eth1:10.35.0.1/30,eth2:10.35.2.1/24 svc.pre=router net.route=10.35.9.0/24=10.35.0.2"
   ],
   "far-router": [
     "qemu-system-x86_64",
@@ -101,7 +101,7 @@
     "-device",
     "vhost-vsock-device,guest-cid=4",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=far-router net.ip=eth0:10.35.0.2/30 net.gw=10.35.0.1"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 reboot=t net.hostname=far-router net.ip=eth0:10.35.0.2/30 net.gw=10.35.0.1"
   ],
   "host-1": [
     "qemu-system-x86_64",
@@ -147,6 +147,6 @@
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:02:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=host-1 net.ip=eth0:10.35.2.10/24 net.gw=10.35.2.1"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 reboot=t net.hostname=host-1 net.ip=eth0:10.35.2.10/24 net.gw=10.35.2.1"
   ]
 }

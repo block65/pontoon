@@ -23,7 +23,7 @@
           "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=db net.ip=eth0:10.20.2.10/24 svc.start=postgres",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 reboot=t net.hostname=db net.ip=eth0:10.20.2.10/24 svc.start=postgres",
       "env_sha256": "78d4e8c391aba38ba2747201657165f6b19725e53d8f8868a5b3c0393df36b93"
     },
     "web": {
@@ -36,7 +36,7 @@
           "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=web net.ip=eth0:10.20.2.20/24 svc.start=web",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 reboot=t net.hostname=web net.ip=eth0:10.20.2.20/24 svc.start=web",
       "env_sha256": "e70f1e2901f50437f97e1fae53d64d042100a048a07435842a72466a3e5c4524"
     }
   }

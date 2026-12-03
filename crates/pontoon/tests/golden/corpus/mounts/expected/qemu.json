@@ -51,6 +51,6 @@
     "-device",
     "virtio-9p-device,fsdev=mount2,mount_tag=m2",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=app mount.9p=m0:/shop/data:ro,m1:/shop/reports:rw,m2:/var/cache/app:rw"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 reboot=t net.hostname=app mount.9p=m0:/shop/data:ro,m1:/shop/reports:rw,m2:/var/cache/app:rw"
   ]
 }

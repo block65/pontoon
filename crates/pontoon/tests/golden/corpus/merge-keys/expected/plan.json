@@ -33,7 +33,7 @@
           "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=one net.ip=eth0:10.37.0.10/24 svc.start=web",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 reboot=t net.hostname=one net.ip=eth0:10.37.0.10/24 svc.start=web",
       "env_sha256": "66ba733e7417bf61c1f175be6099bdb2c7cdaec1c9699b66e045d2f396fa363a"
     },
     "two": {
@@ -46,7 +46,7 @@
           "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=two net.ip=eth0:10.37.0.11/24 svc.start=web",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 reboot=t net.hostname=two net.ip=eth0:10.37.0.11/24 svc.start=web",
       "env_sha256": "66ba733e7417bf61c1f175be6099bdb2c7cdaec1c9699b66e045d2f396fa363a"
     },
     "three": {
@@ -59,7 +59,7 @@
           "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=three net.ip=eth0:10.37.0.12/24 svc.start=web",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 reboot=t net.hostname=three net.ip=eth0:10.37.0.12/24 svc.start=web",
       "env_sha256": "66ba733e7417bf61c1f175be6099bdb2c7cdaec1c9699b66e045d2f396fa363a"
     }
   }

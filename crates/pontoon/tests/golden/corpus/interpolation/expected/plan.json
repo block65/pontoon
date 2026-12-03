@@ -20,7 +20,7 @@
           "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 net.hostname=vm net.ip=eth0:10.30.0.10/24",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 reboot=t net.hostname=vm net.ip=eth0:10.30.0.10/24",
       "env_sha256": "d6a82c597e5bc4acd3877be078914ac83bf4e0b0dae0d898a447d5087b502e1e"
     }
   }

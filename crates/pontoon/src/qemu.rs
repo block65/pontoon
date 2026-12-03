@@ -259,6 +259,11 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Option<String> {
         // a guest has 128 MB above its low watermark, which a small VM never
         // has; at order 5 (128 KB) it reports once about 4 MB is free.
         "page_reporting.page_reporting_order=5".to_owned(),
+        // A guest reboot (`reboot -f`, sysrq b, the init's boot failure)
+        // resets by triple fault, which QEMU's -no-reboot turns into an exit.
+        // The kernel's default falls through to the BIOS method, an indirect
+        // call into real-mode code that faults on hosts enforcing IBT.
+        "reboot=t".to_owned(),
         format!("net.hostname={vm}"),
     ];
     if !addresses.is_empty() {
