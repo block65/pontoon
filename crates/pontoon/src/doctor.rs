@@ -520,7 +520,7 @@ impl<W: Write> Report<'_, W> {
     /// Whether the egress gateway's passt is there, and at least
     /// [`crate::switch::MIN_PASST`]; reported either way.
     fn passt(&mut self) -> Result<bool> {
-        use crate::switch::{ENV_PASST, MIN_PASST, passt_program, passt_version};
+        use crate::switch::{ENV_PASST, FIN_PASST, MIN_PASST, passt_program, passt_version};
         let program = passt_program();
         let named = std::env::var_os(ENV_PASST).is_some_and(|path| !path.is_empty());
         let installed = if named {
@@ -547,16 +547,29 @@ impl<W: Write> Report<'_, W> {
         let output = passt_version_output(&program);
         let (year, month, day) = MIN_PASST;
         match passt_version(&output) {
-            Some((date, commit)) => self.check(
-                &format!(
-                    "passt {:04}-{:02}-{:02} ({commit}), {year:04}-{month:02}-{day:02} or later",
-                    date.0, date.1, date.2
-                ),
-                date >= MIN_PASST,
-                &format!(
-                    "install passt {year:04}-{month:02}-{day:02} or later (Debian 13 has it), or set {ENV_PASST} to one"
-                ),
-            )?,
+            Some((date, commit)) => {
+                self.check(
+                    &format!(
+                        "passt {:04}-{:02}-{:02} ({commit}), {year:04}-{month:02}-{day:02} or later",
+                        date.0, date.1, date.2
+                    ),
+                    date >= MIN_PASST,
+                    &format!(
+                        "install passt {year:04}-{month:02}-{day:02} or later (Debian 13 has it), or set {ENV_PASST} to one"
+                    ),
+                )?;
+                if date >= MIN_PASST && date < FIN_PASST {
+                    let (year, month, day) = FIN_PASST;
+                    self.note(
+                        "this passt does not resend a FIN it could not write, so while the switch \
+                         holds a VM's downloads back, one that ends at the connection's close can hang",
+                        &[format!(
+                            "set {ENV_PASST} to a passt {year:04}-{month:02}-{day:02} or later, or give \
+                             egress networks `host: true`"
+                        )],
+                    )?;
+                }
+            }
             None => self.note(
                 &format!(
                     "passt's version is unknown ({:?}): the gateway needs {year:04}-{month:02}-{day:02} or later",

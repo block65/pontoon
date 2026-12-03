@@ -73,6 +73,11 @@ pub const PASST: &str = "passt";
 pub const ENV_PASST: &str = "PONTOON_PASST";
 /// The oldest passt the gateway is known to work with: Debian trixie's.
 pub const MIN_PASST: (u32, u32, u32) = (2025, 5, 3);
+/// The first passt that resends a FIN it could not write (`e992b14`, "tcp:
+/// Retransmit FINs like data segments"). Before it, a FIN that meets a
+/// full stream while the switch holds the VM's TCP passt back is lost, so
+/// a download that ends at the connection's close can hang.
+pub const FIN_PASST: (u32, u32, u32) = (2026, 5, 7);
 
 /// The passt the gateway runs: `PONTOON_PASST` when set, else `passt` on `PATH`.
 #[must_use]
