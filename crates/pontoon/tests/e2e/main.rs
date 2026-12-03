@@ -11,6 +11,7 @@ mod app_db;
 mod cache_cluster;
 mod debian;
 mod egress;
+mod github_runner;
 mod nat_office;
 mod quickstart;
 mod shared_egress;

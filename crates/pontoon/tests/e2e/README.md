@@ -61,6 +61,18 @@ after `restart` and after `down`, which deletes it, and `up`; a guest's sysrq re
 `exited`, and `start` brings it back healthy. Needs the host to reach the
 internet.
 
+## github-runner
+
+The stdlib `github-runner` layer with its `run.sh` replaced by a stand-in.
+Without `GH_RUNNER_JIT` the VM stays up and says so on its console; its
+resolver is the uplink's `.254`; the runner's own `Runner.Listener --version`
+runs as `pontoon`, on its glibc dependencies, and `pontoon` owns the runner;
+after `down`, `up` with `GH_RUNNER_JIT` set starts the stand-in, which exits
+0 only when run as `pontoon` in its home and the runner's directory with the
+config as its argument and not in its environment, and the VM's reset then
+ends QEMU and its console log records the exit. Needs the host to reach the
+internet.
+
 ## quickstart
 
 - both VMs run and web is healthy;

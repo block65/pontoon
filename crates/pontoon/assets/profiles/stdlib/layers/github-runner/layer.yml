@@ -1,0 +1,73 @@
+# An ephemeral GitHub Actions runner: one job per boot, then the VM ends.
+#
+# The host mints a just-in-time runner config for each VM (the REST API's
+# generate-jitconfig, with whatever credential the host holds) and passes it
+# as GH_RUNNER_JIT in the service's environment, e.g. `GH_RUNNER_JIT:
+# ${GH_RUNNER_JIT:-}`, then runs `pontoon up`. The runner takes one job and
+# exits, and the VM resets, which ends its QEMU (pontoon runs it with
+# -no-reboot): the host waits for that, runs `pontoon down`, and starts the
+# next. The VM never holds the org's credential, only the single-use config.
+# Without GH_RUNNER_JIT the VM stays up, for debugging.
+#
+# The runner is glibc-only, so this layer builds on Debian. Job tooling
+# (compilers and the like) belongs in a project layer of its own; a scratch
+# disk at /home/pontoon gives jobs a hosted runner's disk without the RAM.
+#
+# The runner updates itself when GitHub asks, so a stale pin still runs jobs
+# (each VM downloads the update first). To bump: take the version and the
+# SHA-256 between `<!-- BEGIN SHA linux-x64 -->` and its END marker from
+# https://github.com/actions/runner/releases, and set V and SHA256 below.
+debian: trixie
+packages:
+  # The runner's own dependencies (its bin/installdependencies.sh), by trixie's names.
+  - libicu76
+  - libkrb5-3
+  - liblttng-ust1t64
+  - libssl3t64
+  - zlib1g
+  # Checkout over git, downloads over HTTPS.
+  - ca-certificates
+  - curl
+  - git
+run:
+  - >-
+    V=2.338.2 &&
+    SHA256=baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40 &&
+    curl -fsSLo /tmp/runner.tar.gz
+    https://github.com/actions/runner/releases/download/v$V/actions-runner-linux-x64-$V.tar.gz &&
+    echo "$SHA256  /tmp/runner.tar.gz" | sha256sum -c - &&
+    mkdir -p /opt/actions-runner &&
+    tar -xzf /tmp/runner.tar.gz -C /opt/actions-runner &&
+    rm /tmp/runner.tar.gz &&
+    chown -R pontoon:pontoon /opt/actions-runner
+# The runner and a job's processes, beyond the image.
+runtime_memory: 1g
+start: |
+  exec >>/var/log/github-runner.log 2>&1
+  # Status on the console too, which the host keeps in the VM's console log.
+  say() { echo "github-runner: $*" | tee /dev/console; }
+  # Resolve through the service's RUNNER_NAMESERVER, else the default
+  # gateway: an egress network's .254 forwards DNS to the host's resolver.
+  # With neither, a public resolver. /proc/net/route holds the gateway as
+  # little-endian hex.
+  gateway=""
+  while read -r iface dest gw rest; do
+      if [ "$dest" = 00000000 ]; then
+          set -- $(echo "$gw" | sed 's/\(..\)\(..\)\(..\)\(..\)/\4 \3 \2 \1/')
+          gateway=$(printf '%d.%d.%d.%d' "0x$1" "0x$2" "0x$3" "0x$4")
+          break
+      fi
+  done < /proc/net/route
+  echo "nameserver ${RUNNER_NAMESERVER:-${gateway:-1.1.1.1}}" > /etc/resolv.conf
+  if [ -z "${GH_RUNNER_JIT:-}" ]; then
+      say "no GH_RUNNER_JIT, so no runner; the VM stays up"
+      return 0
+  fi
+  # As pontoon, in the runner's directory; the config leaves the environment
+  # before the runner starts, so a job's steps do not inherit it.
+  cd /opt/actions-runner
+  /sbin/pontoon-agent as pontoon \
+      'jit=$GH_RUNNER_JIT; unset GH_RUNNER_JIT; exec ./run.sh --jitconfig "$jit"'
+  say "runner exited with $?; ending the VM"
+  sync
+  echo b > /proc/sysrq-trigger

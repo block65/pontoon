@@ -1,0 +1,4 @@
+# Replaces the runner's run.sh: exits 0, after a moment, only when started
+# as the runner would be, so the VM's end reports whether it was.
+configs:
+  - opt/actions-runner/run.sh

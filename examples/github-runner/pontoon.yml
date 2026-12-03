@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/project.schema.json
+build:
+  directory: ../../target/examples/github-runner
+
+# The stdlib github-runner layer, with its run.sh swapped for a stand-in so
+# the lifecycle can be tested without GitHub: a real deployment names only
+# github-runner and its own tooling layer.
+networks:
+  uplink:
+    subnet: 10.20.14.0/24
+    egress: true
+
+services:
+  runner:
+    memory: 2g
+    cpus: 2
+    layers:
+      - github-runner
+      - fake-run
+    networks:
+      uplink:
+        ipv4_address: 10.20.14.10
+        gateway: 10.20.14.254
+    # Jobs work on host storage rather than in RAM, as a hosted runner's disk.
+    scratch: {size: 4g, target: /home/pontoon}
+    environment:
+      # Minted per VM by the host; unset, the VM stays up for debugging.
+      GH_RUNNER_JIT: ${GH_RUNNER_JIT:-}
+    kernel_args:
+      svc.start: github-runner
