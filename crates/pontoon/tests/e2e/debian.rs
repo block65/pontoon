@@ -1,0 +1,119 @@
+//! One VM on a Debian base: the stdlib init on Debian's own userland, with no
+//! busybox in the image. Needs the host to reach the internet.
+
+use std::fs;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::harness::{Range, token};
+
+const VM: &str = "debian-app";
+
+#[test]
+fn range() {
+    let Some(mut range) = Range::up("debian") else {
+        return;
+    };
+    range.check("vm is running and healthy", |r| {
+        r.assert_running(&[VM]);
+        r.wait_healthy(VM);
+    });
+    range.check(
+        "ps shows the uplink's switch and its gateway",
+        Range::assert_wiring,
+    );
+    range.check(
+        "the init runs on dash, and the image has no busybox, ip or poweroff",
+        own_userland,
+    );
+    range.check("eth0 has the configured address and default route", |r| {
+        assert_eq!(r.exec(VM, "hostname -I").trim(), "10.20.13.10");
+        // /proc/net/route: the default route's gateway, little-endian hex.
+        let routes = r.exec(VM, "cat /proc/net/route");
+        assert!(
+            routes.lines().any(|line| line
+                .split_whitespace()
+                .take(3)
+                .eq(["eth0", "00000000", "FE0D140A"])),
+            "{routes}"
+        );
+    });
+    range.check("the start script ran with the service environment", |r| {
+        assert_eq!(r.exec(VM, "cat /run/app-started"), "hello from debian");
+    });
+    range.check("exec runs as root and as pontoon", |r| {
+        let token = token::<16>();
+        assert_eq!(
+            r.exec_as(VM, "root", &format!("echo {token}; id -un")),
+            format!("{token}\nroot")
+        );
+        assert_eq!(
+            r.exec_as(VM, "pontoon", "id -un; echo $HOME"),
+            "pontoon\n/home/pontoon"
+        );
+    });
+    range.check("names resolve through .254", |r| {
+        let (status, out) = r.rc(VM, "getent hosts example.com", 15);
+        assert_eq!(status, 0, "{out}");
+        assert!(!out.trim().is_empty(), "{out}");
+    });
+    range.check("public HTTPS goes out through passt", |r| {
+        let (status, out) = r.rc(
+            VM,
+            "curl -sS -o /dev/null -w '%{http_code}' --max-time 15 https://example.com/",
+            20,
+        );
+        assert_eq!(status, 0, "{out}");
+        assert!(out.starts_with('2') || out.starts_with('3'), "{out}");
+    });
+    // ttyS0 is its controlling terminal (tty_nr 4:64), so the console has job
+    // control: util-linux su -c would have started it a session without one.
+    range.check("the console shell runs as pontoon in its home, on its tty", |r| {
+        let script = "for p in /proc/[0-9]*; do \
+            [ \"$(readlink $p/fd/0)\" = /dev/ttyS0 ] && [ \"$(tr '\\0' ' ' < $p/cmdline)\" = 'sh -l ' ] \
+            && echo \"$(stat -c %U $p) $(readlink $p/cwd) $(cut -d' ' -f7 $p/stat)\"; done; true";
+        assert_eq!(r.exec(VM, script), "pontoon /home/pontoon 1088");
+    });
+    range.check("the home volume is seeded from the image", |r| {
+        assert_eq!(r.exec_as(VM, "pontoon", "cat ~/.seeded"), "debian seed");
+        let seeded = r.state_dir.join("volumes/home/.seeded");
+        assert_eq!(fs::read_to_string(seeded).unwrap().trim(), "debian seed");
+    });
+    range.check(
+        "a guest reset ends QEMU, and start brings it back",
+        guest_reset,
+    );
+    range.finish();
+}
+
+fn own_userland(r: &mut Range) {
+    assert_eq!(r.exec(VM, "readlink /proc/1/exe"), "/usr/bin/dash");
+    let found = r.exec(
+        VM,
+        "for t in busybox ip poweroff; do command -v $t; done; \
+         ls /bin/busybox /usr/bin/busybox /sbin/busybox 2>/dev/null; true",
+    );
+    assert_eq!(found, "", "the image has these");
+}
+
+fn guest_reset(r: &mut Range) {
+    let pid = r.pid(VM);
+    // Detached and a moment later, so exec reports before the agent goes
+    // with the guest.
+    r.exec(
+        VM,
+        "sync; setsid sh -c 'sleep 1; echo b > /proc/sysrq-trigger' </dev/null >/dev/null 2>&1 &",
+    );
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while r.ps_status(VM) != "exited" && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(r.ps_status(VM), "exited");
+    // SAFETY: kill(2) with signal 0 only asks whether the process exists.
+    assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "QEMU {pid} still runs");
+
+    r.pontoon(&["start", VM]);
+    assert_eq!(r.ps_status(VM), "running");
+    r.wait_healthy(VM);
+    assert_eq!(r.exec(VM, "cat /run/app-started"), "hello from debian");
+}

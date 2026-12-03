@@ -41,6 +41,19 @@ state directory, seeded with the image's `.ashrc`, keeps a file the guest
 writes, and its edit to `.ashrc`, across `restart` and `down`/`up` without
 being seeded again, and after `down --purge` is gone and seeded afresh.
 
+## debian
+
+The VM runs and is healthy; PID 1 is `/usr/bin/dash`, and the image has no
+`busybox`, `ip` or `poweroff`; `eth0` holds `10.20.13.10` with its default
+route via `.254`, both set by `pontoon-agent net`; the `start` script ran
+with the service environment; `pontoon exec` runs as root and as `pontoon`;
+names resolve through `.254` and public HTTPS goes out through passt; the
+console shell is `pontoon`'s, in its home, with ttyS0 as its controlling
+terminal; the `home` volume was seeded with
+the image's dotfile; a guest's sysrq reset ends QEMU, `ps` reports it
+`exited`, and `start` brings it back healthy. Needs the host to reach the
+internet.
+
 ## quickstart
 
 - both VMs run and web is healthy;
