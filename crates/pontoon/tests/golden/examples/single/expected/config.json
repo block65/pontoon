@@ -32,6 +32,10 @@
           "read_only": false
         }
       ],
+      "scratch": {
+        "size": "256m",
+        "target": "/scratch"
+      },
       "kernel_args": {
         "svc.start": "web"
       },

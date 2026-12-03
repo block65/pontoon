@@ -101,6 +101,20 @@ pub fn argv(
     ]
     .into();
     argv.extend(directories(vm, svc)?);
+    if crate::scratch::of(svc).is_some() {
+        // Disposable data: no host flush (cache=unsafe), and blocks the guest
+        // frees or zeroes go back to the host file's holes.
+        let image = state.join(crate::scratch::IMAGE).display().to_string();
+        argv.extend([
+            "-drive".to_owned(),
+            format!(
+                "file={},format=raw,if=none,id=scratch,cache=unsafe,discard=unmap,detect-zeroes=unmap",
+                image.replace(',', ",,")
+            ),
+            "-device".to_owned(),
+            format!("virtio-blk-device,drive=scratch,serial={}", crate::scratch::SERIAL),
+        ]);
+    }
     argv.extend(netdevs);
     if svc.get("vsock").is_some_and(Node::truthy) {
         let cid = project.cid(vm).unwrap_or_default();
@@ -289,6 +303,9 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Option<String> {
         .collect();
     if !seeded.is_empty() {
         parts.push(format!("mount.seed={}", seeded.join(",")));
+    }
+    if let Some((_, target)) = crate::scratch::of(svc) {
+        parts.push(format!("{}={target}", crate::scratch::ARG));
     }
     let published: Vec<String> = crate::publish::ports(svc)
         .iter()

@@ -48,6 +48,7 @@ pub mod qemu;
 pub mod random;
 pub mod readiness;
 pub mod runtime;
+pub mod scratch;
 pub mod secret;
 pub mod share;
 pub mod shell;

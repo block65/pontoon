@@ -930,11 +930,11 @@ fn a_service_fits_the_microvm_virtio_transports() {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let load = |count: usize| {
+    let load = |count: usize, extra: &str| {
         fs::write(
             dir.path().join("pontoon.yml"),
             format!(
-                "networks: {{lan: {{}}}}\nservices:\n  vm:\n    layers: [base]\n    networks: {{lan: {{}}}}\n    mounts: [{}]\n",
+                "networks: {{lan: {{}}}}\nservices:\n  vm:\n    layers: [base]\n    networks: {{lan: {{}}}}\n    mounts: [{}]\n{extra}",
                 mounts(count)
             ),
         )
@@ -945,13 +945,99 @@ fn a_service_fits_the_microvm_virtio_transports() {
             &mut Vec::new(),
         )
     };
-    load(5).unwrap();
-    let out = error(load(6));
+    // Serial, the 9p share and the balloon are pontoon's own: 3 + 1 + 4 = 8.
+    load(4, "").unwrap();
+    let out = error(load(5, ""));
     assert!(
-        out.contains("needs 9 virtio devices (1 networks and attachments, 6 mounts")
+        out.contains("needs 9 virtio devices (1 networks and attachments, 5 mounts, 0 vsock, 0 scratch and 3 of pontoon's own)")
             && out.contains("has 8"),
         "{out}"
     );
+    // A scratch disk takes one too.
+    let scratch = "    scratch: {size: 1g, target: /work}\n";
+    load(3, scratch).unwrap();
+    let out = error(load(4, scratch));
+    assert!(
+        out.contains(
+            "needs 9 virtio devices (1 networks and attachments, 4 mounts, 0 vsock, 1 scratch"
+        ),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_scratch_disk_is_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let load = |scratch: &str| {
+        fs::write(
+            dir.path().join("pontoon.yml"),
+            format!(
+                "services:\n  vm:\n    layers: [base]\n    mounts: [{{source: /, target: /data, read_only: true}}]\n    scratch: {scratch}\n"
+            ),
+        )
+        .unwrap();
+        Compose::load(
+            &dir.path().join("pontoon.yml"),
+            &Environ::default(),
+            &mut Vec::new(),
+        )
+    };
+    let compose = load("{size: 30g, target: /home/pontoon/work}").unwrap();
+    // Inside a writable mount is fine: the init mounts the disk after it.
+    fs::write(
+        dir.path().join("pontoon.yml"),
+        "services:\n  vm:\n    layers: [base]\n    mounts: [{source: /tmp, target: /home/pontoon, read_only: false}]\n    scratch: {size: 1g, target: /home/pontoon/work}\n",
+    )
+    .unwrap();
+    Compose::load(
+        &dir.path().join("pontoon.yml"),
+        &Environ::default(),
+        &mut Vec::new(),
+    )
+    .unwrap();
+    let svc = compose
+        .services
+        .get("vm")
+        .and_then(|svc| svc.as_map())
+        .unwrap();
+    assert_eq!(
+        pontoon::scratch::of(svc),
+        Some((30 << 30, "/home/pontoon/work"))
+    );
+    for (scratch, want) in [
+        ("20g", "vm: scratch must be a mapping of size and target"),
+        ("{target: /w}", "vm: scratch needs a size"),
+        ("{size: 1g}", "vm: scratch needs a target"),
+        (
+            "{size: lots, target: /w}",
+            "vm: scratch.size must be a size such as 512m or 20g, got 'lots'",
+        ),
+        (
+            "{size: 32m, target: /w}",
+            "vm: scratch.size 32m must be from 64m to 16t",
+        ),
+        ("{size: 1g, target: /w, mode: rw}", "unknown key 'mode'"),
+        (
+            "{size: 1g, target: w}",
+            "vm: scratch.target 'w' must be an absolute guest directory",
+        ),
+        ("{size: 1g, target: /svc/x}", "overlaps /svc"),
+        (
+            "{size: 1g, target: /data/x}",
+            "vm: scratch.target /data/x is inside the read-only mount at /data",
+        ),
+        (
+            "{size: 1g, target: /data}",
+            "vm: scratch.target /data would cover the mount at /data",
+        ),
+        (
+            "{size: 1g, target: /}",
+            "must be an absolute guest directory other than /",
+        ),
+    ] {
+        let out = error(load(scratch));
+        assert!(out.contains(want), "{scratch}: {out}");
+    }
 }
 
 #[test]

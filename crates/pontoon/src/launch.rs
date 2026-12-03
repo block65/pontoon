@@ -834,6 +834,21 @@ fn launch_vm(
         None => remove_tree(&dir.join("share").join(SHARE_DIR))?,
     }
     booted::write(project, vm, owner)?;
+    // Every boot's scratch disk is new and empty.
+    let image = state.join(crate::scratch::IMAGE);
+    if let Some((bytes, _)) = project
+        .compose
+        .services
+        .get(vm)
+        .and_then(Node::as_map)
+        .and_then(crate::scratch::of)
+    {
+        crate::scratch::format(&image, bytes, crate::scratch::OWNER, crate::scratch::OWNER)
+            .with_context(|| format!("{vm}: cannot create its scratch disk {}", image.display()))?;
+        give_to_owner(&image, owner)?;
+    } else {
+        crate::scratch::remove(&image)?;
+    }
     let argv = qemu::argv(project, vm, &|net| {
         links
             .iter()

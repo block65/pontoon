@@ -10,6 +10,7 @@
 #   svc.start=a,b                          /svc/<name>/start.sh, backgrounded
 #   mount.9p=TAG:/DIR:ro,TAG:/DIR:rw       9p shares to mount (pontoon.yml mounts:)
 #   mount.seed=TAG,TAG                     of those, volumes to seed from the image while empty
+#   mount.scratch=/DIR                     where the scratch disk (pontoon.yml scratch:) goes
 #   console.user=NAME                      who the console shell runs as (default root)
 #   console.dir=/DIR                       where the console shell starts
 # and the service environment from /mnt/share/.pontoon-env and the boot
@@ -46,6 +47,7 @@ CONSOLE_USER=""
 CONSOLE_DIR=""
 MOUNT_9P=""
 MOUNT_SEED=""
+MOUNT_SCRATCH=""
 
 for arg in $(cat /proc/cmdline); do
     case "$arg" in
@@ -54,6 +56,7 @@ for arg in $(cat /proc/cmdline); do
         svc.start=*)      SVC_START="${arg#*=}" ;;
         mount.9p=*)       MOUNT_9P="${arg#*=}" ;;
         mount.seed=*)     MOUNT_SEED="${arg#*=}" ;;
+        mount.scratch=*)  MOUNT_SCRATCH="${arg#*=}" ;;
         console.user=*)   CONSOLE_USER="${arg#*=}" ;;
         console.dir=*)    CONSOLE_DIR="${arg#*=}" ;;
     esac
@@ -118,6 +121,20 @@ for entry in $(echo "$MOUNT_9P" | tr ',' ' '); do
         boot_failed "cannot mount $tag at $dir"
     fi
 done
+
+# The scratch disk: a virtio disk pontoon formatted empty for this boot, found
+# by its serial rather than its name, which probe order decides. Its root is
+# the pontoon user's. discard hands blocks the guest frees back to the host.
+if [ -n "$MOUNT_SCRATCH" ]; then
+    scratch_dev=""
+    for disk in /sys/block/vd*; do
+        [ "$(cat "$disk/serial" 2>/dev/null)" = pontoon-scratch ] && scratch_dev="/dev/${disk##*/}"
+    done
+    if [ -z "$scratch_dev" ] || ! { mkdir -p "$MOUNT_SCRATCH" \
+        && mount -t ext4 -o discard,noatime "$scratch_dev" "$MOUNT_SCRATCH"; }; then
+        boot_failed "cannot mount the scratch disk at $MOUNT_SCRATCH"
+    fi
+fi
 
 # The kernel starts init with HOME=/. Services run as root, so give them the
 # environment `pontoon exec -u root` gets, and both find the same ~/ paths.

@@ -857,6 +857,33 @@
             "$ref": "#/$defs/mount"
           }
         },
+        "scratch": {
+          "type": "object",
+          "properties": {
+            "size": {
+              "type": "string",
+              "pattern": "^[0-9]+[mMgG]?$",
+              "description": "Up to this many bytes (512m, 30g), 64m to 16t. Host space is taken only as the VM writes."
+            },
+            "target": {
+              "type": "string",
+              "pattern": "^/[A-Za-z0-9._+@/-]+$",
+              "description": "The guest directory it is mounted at, owned by the pontoon user."
+            }
+          },
+          "required": [
+            "size",
+            "target"
+          ],
+          "additionalProperties": false,
+          "description": "A disk on this machine's storage for the VM's working data, empty at every boot and deleted at down, so data need not fit in the VM's RAM.",
+          "astru": {
+            "class": "filesystem",
+            "does": "give the VM \"{services}\" an empty disk on this machine at every boot",
+            "means": "pontoon creates a file of up to this size in its state directory, which grows as the VM writes, and deletes it at down.",
+            "without": "\"{services}\" keeps all its files in its RAM."
+          }
+        },
         "attachments": {
           "type": "array",
           "items": {

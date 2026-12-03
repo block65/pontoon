@@ -202,6 +202,10 @@ impl<W: Write> Report<'_, W> {
     }
 }
 
+/// `statfs`'s `f_type` for a tmpfs (`linux/magic.h`); glibc's field is
+/// signed and musl's unsigned, so it is compared as an `i128`.
+const TMPFS_MAGIC: i128 = 0x0102_1994;
+
 /// Check every prerequisite and write the report to `out`.
 ///
 /// # Errors
@@ -211,6 +215,7 @@ pub fn doctor(project: &Project, out: &mut impl Write) -> Result<()> {
     report.system()?;
     report.build(&project.compose)?;
     report.memory(&project.compose)?;
+    report.scratch(project)?;
     report.memlock(project.compose.services().count() as u64)?;
     report.network(project)?;
     if report.ok {
@@ -313,6 +318,75 @@ impl<W: Write> Report<'_, W> {
                  their free figures leave out data their services write once running",
                 undeclared.join(", ")
             )?;
+        }
+        Ok(())
+    }
+
+    /// Scratch disks are sparse files in the state directory: a warning says
+    /// when it is a tmpfs, where they fill host RAM, and when their sizes together pass its free
+    /// space, which a guest writing them full would meet as I/O errors.
+    fn scratch(&mut self, project: &Project) -> Result<()> {
+        let disks: Vec<(&str, u64)> = project
+            .compose
+            .services()
+            .filter_map(|(vm, svc)| Some((vm, crate::scratch::of(svc)?.0)))
+            .collect();
+        if disks.is_empty() {
+            return Ok(());
+        }
+        self.heading("doctor: scratch")?;
+        let mut dir = project.state_dir()?.to_path_buf();
+        while !dir.exists() && dir.pop() {}
+        let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()) else {
+            return Ok(());
+        };
+        // SAFETY: zeroed statfs/statvfs are valid outputs; path is NUL-terminated.
+        let (fs, vfs) = unsafe {
+            let mut fs: libc::statfs = std::mem::zeroed();
+            let mut vfs: libc::statvfs = std::mem::zeroed();
+            if libc::statfs(path.as_ptr(), &raw mut fs) != 0
+                || libc::statvfs(path.as_ptr(), &raw mut vfs) != 0
+            {
+                return Ok(());
+            }
+            (fs, vfs)
+        };
+        let label = format!("state directory {} is on disk", dir.display());
+        if i128::from(fs.f_type) == TMPFS_MAGIC {
+            // They still work there, but take host RAM as the guests write.
+            self.note(
+                &format!("state directory {} is a tmpfs", dir.display()),
+                &[
+                    "point XDG_STATE_HOME at a disk, or scratch disks take host RAM as they fill"
+                        .to_owned(),
+                ],
+            )?;
+        } else {
+            self.check(&label, true, "")?;
+        }
+        let total: u64 = disks.iter().map(|(_, bytes)| bytes).sum();
+        let free = vfs.f_bavail.saturating_mul(vfs.f_frsize);
+        let gib = |bytes: u64| format!("{}.{}", bytes >> 30, ((bytes >> 20) % 1024) * 10 / 1024);
+        let label = format!(
+            "{} scratch disks: {}g if written full, {}g free",
+            disks
+                .iter()
+                .map(|(vm, _)| *vm)
+                .collect::<Vec<_>>()
+                .join(", "),
+            gib(total),
+            gib(free)
+        );
+        if total > free {
+            self.note(
+                &label,
+                &[
+                    "they are sparse, so they boot; a guest filling them meets I/O errors"
+                        .to_owned(),
+                ],
+            )?;
+        } else {
+            self.check(&label, true, "")?;
         }
         Ok(())
     }

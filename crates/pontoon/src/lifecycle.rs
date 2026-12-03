@@ -234,6 +234,10 @@ pub fn down(
     stop_running(&to_kill, "down", status)?;
     crate::attach::revoke(project, &targets, status)?;
 
+    // Scratch disks go with their VMs; the state directory keeps the rest.
+    for vm in &targets {
+        crate::scratch::remove(&project.vm_state_dir(vm)?.join(crate::scratch::IMAGE))?;
+    }
     if !vms.is_empty() {
         project.stop_idle_switches("down", status)?;
         for vm in &targets {
