@@ -7,7 +7,7 @@ QEMU microVM orchestrator. Define VMs, networks, and layers in a `pontoon.yml` f
 - Linux with KVM (`/dev/kvm`)
 - QEMU (`qemu-system-x86_64`)
 - Docker (for building VM images and the kernel); pontoon runs the `docker` CLI, so rootless Docker works through `DOCKER_HOST` or a context
-- [passt](https://passt.top), for networks with `egress: true`, and unprivileged user namespaces, which it sandboxes itself in
+- [passt](https://passt.top) 2025-05-03 (Debian 13's) or later, for networks with `egress: true`, and unprivileged user namespaces, which it sandboxes itself in. `PONTOON_PASST=/path/to/passt` runs that one instead of `PATH`'s; distribution packages keep their AppArmor profile, which applies by path, and their security updates
 
 Pontoon is one static binary with no runtime dependencies beyond these. Networks need no privilege and leave nothing on the host; the bridges and TAPs of a `host: true` network are configured over netlink, so `iproute2` is not needed. Each CI run publishes the x86_64 build as the `pontoon-x86_64-linux-musl` artifact. To build it from source, with Rust and the `x86_64-unknown-linux-musl` target installed:
 
@@ -398,7 +398,7 @@ Each VM interface is a Unix datagram socket its QEMU binds, `net<index>.sock` in
 
 A network is a plain Layer 2 segment, as an unmanaged switch is: a VM on it can send frames from any MAC and answer ARP for any address, so it can impersonate or intercept another VM on the same network, and nothing breaks loops, so a guest that bridges two of its interfaces floods both networks. Isolation is between networks: a VM reaches another network only through a VM routing between them.
 
-A Unix datagram socket queues at most `net.unix.max_dgram_qlen` frames for its reader; past that, frames for a busy VM are dropped and TCP retransmits them. systemd hosts set it to 512; the kernel's own default, which busybox and OpenWrt hosts keep, is 10, enough to slow bulk transfers. `pontoon doctor` warns below 512; `sysctl -w net.unix.max_dgram_qlen=512` raises it.
+A switch sends to each VM from a socket of its own. A Unix datagram is charged to its sender until the VM reads it, which lets about 93 full-size frames be in flight, fewer when `net.unix.max_dgram_qlen` is lower. What does not fit waits in the switch, up to 8 MiB per VM, served fairly across connections, and goes out as the VM reads. Past that bound the switch drops from the VM's busiest connection, which TCP resends, so a DNS reply behind a download still arrives. A VM that takes nothing for a second has what waits for it, and what arrives, dropped until it reads again, so it holds up no other VM. Every drop is counted by cause in the switch's log. systemd hosts set `max_dgram_qlen` to 512; the kernel's own default, which busybox and OpenWrt hosts keep, is 10, enough to slow bulk transfers. `pontoon doctor` warns below 512; `sysctl -w net.unix.max_dgram_qlen=512` raises it.
 
 A running VM keeps the wiring it was launched with. A VM added to a two-VM network, `host` set or cleared on a network, or VMs launched by a pontoon older than socket networks, leave running VMs wired otherwise than the configuration says; `up`, `start` and `restart` then refuse to launch a VM beside them and name the `pontoon restart` that relaunches them together.
 

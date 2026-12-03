@@ -69,6 +69,61 @@ pub const COMMAND: &str = "__switch";
 
 /// The program an egress network's gateway runs, found on `PATH`.
 pub const PASST: &str = "passt";
+/// The environment variable naming the passt to run instead of `PATH`'s.
+pub const ENV_PASST: &str = "PONTOON_PASST";
+/// The oldest passt the gateway is known to work with: Debian trixie's.
+pub const MIN_PASST: (u32, u32, u32) = (2025, 5, 3);
+
+/// The passt the gateway runs: `PONTOON_PASST` when set, else `passt` on `PATH`.
+#[must_use]
+pub fn passt_program() -> OsString {
+    std::env::var_os(ENV_PASST)
+        .filter(|path| !path.is_empty())
+        .unwrap_or_else(|| PASST.into())
+}
+
+/// The snapshot date and commit in `passt --version`'s first line, which
+/// upstream writes `passt 2026_10_02.cba3570`, Debian `passt
+/// 0.0~git20250503.587980c-2+deb13u1` and Fedora `passt 0^20250503.g587980c-1`.
+#[must_use]
+pub fn passt_version(output: &str) -> Option<((u32, u32, u32), String)> {
+    let line = output.lines().next()?;
+    let version = line.strip_prefix("passt ")?.trim();
+    let bytes = version.as_bytes();
+    (0..bytes.len()).find_map(|start| {
+        let rest = &version[start..];
+        let digits = |text: &str, n: usize| -> Option<u32> {
+            let part = text.get(..n)?;
+            part.bytes()
+                .all(|b| b.is_ascii_digit())
+                .then(|| part.parse().ok())?
+        };
+        if start > 0 && bytes[start - 1].is_ascii_digit() {
+            return None;
+        }
+        let year = digits(rest, 4)?;
+        let mut at = 4;
+        let skip = |at: &mut usize| {
+            if rest.as_bytes().get(*at) == Some(&b'_') {
+                *at += 1;
+            }
+        };
+        skip(&mut at);
+        let month = digits(&rest[at..], 2)?;
+        at += 2;
+        skip(&mut at);
+        let day = digits(&rest[at..], 2)?;
+        at += 2;
+        let tail = rest[at..].strip_prefix('.')?;
+        let tail = tail.strip_prefix('g').unwrap_or(tail);
+        let commit: String = tail.chars().take_while(char::is_ascii_hexdigit).collect();
+        ((2000..3000).contains(&year)
+            && (1..=12).contains(&month)
+            && (1..=31).contains(&day)
+            && commit.len() >= 7)
+            .then_some(((year, month, day), commit))
+    })
+}
 /// The gateway's MAC, which passt answers ARP and sends from (passt's own default).
 pub const GATEWAY_MAC: [u8; 6] = [0x9a, 0x55, 0x9a, 0x55, 0x9a, 0x55];
 /// The descriptor passt is given its end of the socketpair on.
@@ -959,7 +1014,7 @@ fn host_addresses() -> Vec<(String, Cidr)> {
 }
 
 /// What a gateway that cannot start needs, for the errors that say so.
-const GATEWAY_HELP: &str = "egress needs passt (`passt` on PATH) and unprivileged user namespaces, \
+const GATEWAY_HELP: &str = "egress needs passt (`passt` on PATH, or PONTOON_PASST) and unprivileged user namespaces, \
      which it sandboxes itself in; or give the network `host: true`";
 
 /// An egress network's gateway, a passt process on one end of a stream
@@ -1077,7 +1132,7 @@ impl Gateway {
         self.started = Instant::now();
         let (ours, theirs) = stream_pair()?;
         let theirs_fd = theirs.as_raw_fd();
-        let mut command = Command::new(PASST);
+        let mut command = Command::new(passt_program());
         command
             .args(&self.args)
             .stdin(Stdio::null())
@@ -1108,9 +1163,12 @@ impl Gateway {
                 Ok(())
             });
         }
-        let child = command
-            .spawn()
-            .with_context(|| format!("cannot start the gateway {PASST}: {GATEWAY_HELP}"))?;
+        let child = command.spawn().with_context(|| {
+            format!(
+                "cannot start the gateway {}: {GATEWAY_HELP}",
+                passt_program().to_string_lossy()
+            )
+        })?;
         drop(theirs);
         eprintln!("switch: gateway started (pid={})", child.id());
         self.child = Some(child);
@@ -1745,6 +1803,27 @@ mod tests {
             !policy.allows(&frame(B, A, [0x08, 0x00], &[0x45; 10])),
             "short IPv4"
         );
+    }
+
+    #[test]
+    fn passt_versions_parse_as_upstream_debian_and_fedora_write_them() {
+        let parsed = |text: &str| passt_version(text);
+        assert_eq!(
+            parsed("passt 2026_10_02.cba3570\nCopyright Red Hat\n"),
+            Some(((2026, 10, 2), "cba3570".to_owned()))
+        );
+        assert_eq!(
+            parsed("passt 0.0~git20250503.587980c-2+deb13u1\n"),
+            Some(((2025, 5, 3), "587980c".to_owned()))
+        );
+        assert_eq!(
+            parsed("passt 0^20250503.g587980c-1.fc43\n"),
+            Some(((2025, 5, 3), "587980c".to_owned()))
+        );
+        assert_eq!(parsed("passt unknown version\n"), None);
+        assert_eq!(parsed("pasta 2026_10_02.cba3570\n"), None);
+        assert_eq!(parsed(""), None);
+        assert!(parsed("passt 0.0~git20230625.32660ce-1").unwrap().0 < MIN_PASST);
     }
 
     /// Two VM ports, 0 and 1, and the gateway on 2.

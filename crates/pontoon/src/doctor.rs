@@ -458,6 +458,65 @@ impl<W: Write> Report<'_, W> {
         Ok(())
     }
 
+    /// Whether the egress gateway's passt is there, and at least
+    /// [`crate::switch::MIN_PASST`]; reported either way.
+    fn passt(&mut self) -> Result<bool> {
+        use crate::switch::{ENV_PASST, MIN_PASST, passt_program, passt_version};
+        let program = passt_program();
+        let named = std::env::var_os(ENV_PASST).is_some_and(|path| !path.is_empty());
+        let installed = if named {
+            std::path::Path::new(&program).is_file()
+        } else {
+            on_path(crate::switch::PASST)
+        };
+        let label = if named {
+            format!(
+                "passt at {} ({ENV_PASST}), the egress gateway",
+                program.to_string_lossy()
+            )
+        } else {
+            "passt in PATH (the egress gateway)".to_owned()
+        };
+        self.check(
+            &label,
+            installed,
+            &format!("install passt, set {ENV_PASST}, or give egress networks `host: true`"),
+        )?;
+        if !installed {
+            return Ok(false);
+        }
+        let output = std::process::Command::new(&program)
+            .arg("--version")
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .map_or_else(
+                |_| String::new(),
+                |output| String::from_utf8_lossy(&output.stdout).into_owned(),
+            );
+        let (year, month, day) = MIN_PASST;
+        match passt_version(&output) {
+            Some((date, commit)) => self.check(
+                &format!(
+                    "passt {:04}-{:02}-{:02} ({commit}), {year:04}-{month:02}-{day:02} or later",
+                    date.0, date.1, date.2
+                ),
+                date >= MIN_PASST,
+                &format!(
+                    "install passt {year:04}-{month:02}-{day:02} or later (Debian 13 has it), or set {ENV_PASST} to one"
+                ),
+            )?,
+            None => self.note(
+                &format!(
+                    "passt's version is unknown ({:?}): the gateway needs {year:04}-{month:02}-{day:02} or later",
+                    output.lines().next().unwrap_or("")
+                ),
+                &[],
+            )?,
+        }
+        Ok(true)
+    }
+
     fn network(&mut self, project: &Project) -> Result<()> {
         self.heading("doctor: network")?;
         let compose = &project.compose;
@@ -472,12 +531,7 @@ impl<W: Write> Report<'_, W> {
                 .socket_networks()
                 .any(|net| compose.network_flag(net, "egress"))
             {
-                let installed = on_path(crate::switch::PASST);
-                self.check(
-                    "passt in PATH (the egress gateway)",
-                    installed,
-                    "install passt, or give egress networks `host: true`",
-                )?;
+                let installed = self.passt()?;
                 if installed {
                     self.check(
                         "passt starts (it sandboxes itself in unprivileged user namespaces)",
@@ -493,7 +547,7 @@ impl<W: Write> Report<'_, W> {
             match queue {
                 Some(length) if length < RECOMMENDED_DGRAM_QLEN => self.note(
                     &format!(
-                        "net.unix.max_dgram_qlen is {length}: a burst of more frames than that waiting for one VM is dropped"
+                        "net.unix.max_dgram_qlen is {length}: frames toward a VM wait in the switch past that many, which slows bulk transfers"
                     ),
                     &[format!(
                         "sudo sysctl -w net.unix.max_dgram_qlen={RECOMMENDED_DGRAM_QLEN}, and set it in /etc/sysctl.conf to keep it"
