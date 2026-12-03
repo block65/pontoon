@@ -145,6 +145,8 @@ struct FakePasst {
     eagain: u64,
     udp_lost: u64,
     rewinds: u64,
+    /// Frames split by a short write and finished blocking.
+    partial: u64,
 }
 
 impl FakePasst {
@@ -229,32 +231,78 @@ impl FakePasst {
                 self.rewinds += 1;
             }
         }
-        for _ in 0..self.order.len() {
-            let Some(port) = self.order.pop_front() else {
-                return;
-            };
-            self.order.push_back(port);
-            loop {
-                let flow = &self.flows[&port];
-                if flow.sent >= FLOW_BYTES || flow.sent >= flow.acked.saturating_add(flow.window) {
+        // As passt's tap_send_frames: up to 128 frames in one non-blocking
+        // write; a frame it splits is finished blocking (`tap.c:477-488`,
+        // `util.c:650-666`), and the frames after it, only peeked from
+        // their sockets, are taken back (`tcp_buf.c:141-144`).
+        loop {
+            let mut bytes = Vec::new();
+            // Each frame's flow, sequence number, and end in `bytes`.
+            let mut batch: Vec<(u16, u32, usize)> = Vec::new();
+            'fill: for _ in 0..self.order.len() {
+                let Some(port) = self.order.pop_front() else {
                     break;
+                };
+                self.order.push_back(port);
+                loop {
+                    let flow = self.flows.get_mut(&port).unwrap();
+                    if flow.sent >= FLOW_BYTES
+                        || flow.sent >= flow.acked.saturating_add(flow.window)
+                    {
+                        break;
+                    }
+                    if batch.len() >= 128 {
+                        break 'fill;
+                    }
+                    let len = PAYLOAD.min(usize::try_from(FLOW_BYTES - flow.sent).unwrap());
+                    let frame = ipv4(
+                        (GATEWAY_MAC, flow.guest_mac),
+                        (SERVER_IP, flow.guest_ip),
+                        6,
+                        &tcp((443, port), flow.sent, 0, 0),
+                        len,
+                    );
+                    bytes.extend(u32::try_from(frame.len()).unwrap().to_be_bytes());
+                    bytes.extend(&frame);
+                    batch.push((port, flow.sent, bytes.len()));
+                    flow.sent += u32::try_from(len).unwrap();
+                    flow.acked_at = Some(Instant::now());
                 }
-                let len = PAYLOAD.min(usize::try_from(FLOW_BYTES - flow.sent).unwrap());
-                let frame = ipv4(
-                    (GATEWAY_MAC, flow.guest_mac),
-                    (SERVER_IP, flow.guest_ip),
-                    6,
-                    &tcp((443, port), flow.sent, 0, 0),
-                    len,
-                );
-                if !self.send(&frame) {
-                    // Only peeked: it stays in the host socket for later.
-                    return;
-                }
-                let flow = self.flows.get_mut(&port).unwrap();
-                flow.sent += u32::try_from(len).unwrap();
-                flow.acked_at = Some(Instant::now());
             }
+            if batch.is_empty() {
+                return;
+            }
+            let written = self.write_some(&bytes);
+            let mut sent = batch.iter().take_while(|(.., end)| *end <= written).count();
+            if let Some(&(.., end)) = batch.get(sent)
+                && written > 0
+                && batch.get(sent.wrapping_sub(1)).map_or(0, |(.., end)| *end) < written
+            {
+                self.partial += 1;
+                self.stream.set_nonblocking(false).unwrap();
+                if self.stream.write_all(&bytes[written..end]).is_err() {
+                    std::process::exit(0);
+                }
+                sent += 1;
+            }
+            for &(port, seq, _) in &batch[sent..] {
+                let flow = self.flows.get_mut(&port).unwrap();
+                flow.sent = flow.sent.min(seq);
+            }
+            if sent < batch.len() {
+                self.eagain += 1;
+                return;
+            }
+        }
+    }
+
+    /// Write what the stream takes of `bytes` without blocking.
+    fn write_some(&mut self, bytes: &[u8]) -> usize {
+        self.stream.set_nonblocking(true).unwrap();
+        match self.stream.write(bytes) {
+            Ok(written) => written,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => 0,
+            Err(_) => std::process::exit(0),
         }
     }
 
@@ -282,8 +330,8 @@ impl FakePasst {
             std::fs::write(
                 report,
                 format!(
-                    "eagain {} udp_lost {} rewinds {}\n",
-                    self.eagain, self.udp_lost, self.rewinds
+                    "eagain {} udp_lost {} rewinds {} partial {}\n",
+                    self.eagain, self.udp_lost, self.rewinds, self.partial
                 ),
             )
             .unwrap();
@@ -318,6 +366,7 @@ fn fake_passt() {
         eagain: 0,
         udp_lost: 0,
         rewinds: 0,
+        partial: 0,
     };
     let report = Path::new(&dir).join(format!("passt-{}", std::process::id()));
     passt.run(&report);
@@ -577,6 +626,12 @@ fn a_bulk_download_toward_a_slow_guest_drops_nothing_and_answers_every_lookup() 
         guest.frames <= needed * 101 / 100 + u64::from(guest.answers),
         "the guest took {} frames for {needed}",
         guest.frames
+    );
+    // The switch met frames split across reads, with passt blocked
+    // finishing them, while it held passt back.
+    assert!(
+        passt.get("partial").copied().unwrap_or(0) > 0,
+        "passt never split a frame: {passt:?}"
     );
 }
 
