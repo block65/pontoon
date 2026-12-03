@@ -85,31 +85,44 @@ fn valid_digest(digest: &str) -> bool {
         .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// The digest `image` resolves to in its registry now.
+/// The digest `image` resolves to in its registry now: the `Digest:` line
+/// `docker buildx imagetools inspect` prints first, the image index's.
+/// Its plain output, not `--format`, whose fields older buildx releases
+/// print empty.
 ///
 /// # Errors
 /// Docker cannot ask the registry, or answers with no digest.
 pub fn resolve(image: &str) -> Result<String> {
     let output = Command::new("docker")
-        .args([
-            "buildx",
-            "imagetools",
-            "inspect",
-            "--format",
-            "{{.Manifest.Digest}}",
-        ])
+        .args(["buildx", "imagetools", "inspect"])
         .arg(image)
         .stdin(Stdio::null())
         .output()
-        .context("cannot run docker buildx imagetools")?;
-    let digest = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    if !output.status.success() || !valid_digest(&digest) {
-        bail!(
-            "cannot resolve {image}'s digest: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
+        .context("cannot run docker buildx imagetools inspect")?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if output.status.success()
+        && let Some(digest) = inspected_digest(&stdout)
+    {
+        return Ok(digest);
     }
-    Ok(digest)
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let said = [stderr.trim(), stdout.trim()]
+        .into_iter()
+        .find(|text| !text.is_empty())
+        .unwrap_or("no output");
+    bail!(
+        "cannot resolve {image}'s digest: `docker buildx imagetools inspect {image}` exited {} \
+         and printed no digest: {said}",
+        output.status
+    )
+}
+
+/// The first `Digest:` of `imagetools inspect`'s plain output.
+fn inspected_digest(output: &str) -> Option<String> {
+    output.lines().find_map(|line| {
+        let digest = line.trim_start().strip_prefix("Digest:")?.trim();
+        valid_digest(digest).then(|| digest.to_owned())
+    })
 }
 
 /// Seconds since the epoch.
@@ -255,6 +268,19 @@ mod tests {
             record.describe(1_000 + 3 * 86_400),
             "debian:trixie-slim@8aa5a7bf0e2d packages 3d old"
         );
+    }
+
+    #[test]
+    fn the_index_digest_is_read_from_plain_inspect_output() {
+        let output = format!(
+            "Name:      docker.io/library/debian:trixie-slim\n\
+             MediaType: application/vnd.oci.image.index.v1+json\n\
+             Digest:    {DIGEST}\n           \n\
+             Manifests: \n  Name:        docker.io/library/debian@sha256:{}\n",
+            "cd".repeat(32)
+        );
+        assert_eq!(inspected_digest(&output).as_deref(), Some(DIGEST));
+        assert_eq!(inspected_digest("Digest: <no value>\n"), None);
     }
 
     #[test]

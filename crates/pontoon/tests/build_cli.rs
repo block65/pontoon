@@ -13,7 +13,8 @@ const FAKE_DOCKER: &str = r#"#!/bin/sh
 if [ "$1 $2 $3" = "buildx imagetools inspect" ]; then
   eval "image=\${$#}"
   echo "$image" >> "$FAKE_DOCKER_DIR/resolved"
-  echo "${FAKE_DIGEST:-sha256:abababababababababababababababababababababababababababababababab}"
+  echo "Name:      docker.io/library/$image"
+  echo "Digest:    ${FAKE_DIGEST:-sha256:abababababababababababababababababababababababababababababababab}"
   exit
 fi
 echo "$*" >> "$FAKE_DOCKER_DIR/log"

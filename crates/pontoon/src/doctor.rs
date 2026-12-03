@@ -172,6 +172,45 @@ struct Report<'a, W: Write> {
     ok: bool,
 }
 
+/// What `passt --version` prints, written to a file rather than a pipe:
+/// Debian's passt prints nothing into a pipe (likely its `AppArmor`
+/// profile, which revalidates inherited descriptors at exec), though it
+/// does into a file or a terminal. Where even that gives nothing, dpkg's
+/// record of the package, in passt's own words.
+fn passt_version_output(program: &std::ffi::OsStr) -> String {
+    let path = std::env::temp_dir().join(format!(".pontoon-passt-version-{}", std::process::id()));
+    let printed = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .ok()
+        .and_then(|file| {
+            std::process::Command::new(program)
+                .arg("--version")
+                .stdin(std::process::Stdio::null())
+                .stdout(file)
+                .stderr(std::process::Stdio::null())
+                .status()
+                .ok()
+        })
+        .and_then(|_| std::fs::read_to_string(&path).ok())
+        .unwrap_or_default();
+    let _ = std::fs::remove_file(&path);
+    if !printed.trim().is_empty() {
+        return printed;
+    }
+    std::process::Command::new("dpkg-query")
+        .args(["-W", "-f", "passt ${Version}\n", "passt"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map_or_else(String::new, |output| {
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        })
+}
+
 /// How many datagrams a Unix socket may have queued; a socket network's frames wait there.
 const MAX_DGRAM_QLEN: &str = "/proc/sys/net/unix/max_dgram_qlen";
 /// The queue length socket networks are sized for, systemd's default; the kernel's own is 10.
@@ -505,15 +544,7 @@ impl<W: Write> Report<'_, W> {
         if !installed {
             return Ok(false);
         }
-        let output = std::process::Command::new(&program)
-            .arg("--version")
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .map_or_else(
-                |_| String::new(),
-                |output| String::from_utf8_lossy(&output.stdout).into_owned(),
-            );
+        let output = passt_version_output(&program);
         let (year, month, day) = MIN_PASST;
         match passt_version(&output) {
             Some((date, commit)) => self.check(
