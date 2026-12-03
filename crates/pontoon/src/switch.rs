@@ -95,6 +95,8 @@ const BACKOFF_MAX: Duration = Duration::from_secs(30);
 const SUN_PATH: usize = crate::project::UNIX_PATH_MAX + 1;
 /// Most frames forwarded before the switch looks at its socket and gateway again.
 const BATCH: usize = 1024;
+/// How often the switch logs its drop counts, when they changed.
+const REPORT: Duration = Duration::from_secs(10);
 
 /// A network's switch files in `dir`, the project's [`crate::socknet::NET_DIR`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -606,6 +608,8 @@ pub struct Switch {
     ports: usize,
     egress: Option<Egress>,
     table: HashMap<[u8; 6], (usize, Instant)>,
+    /// Frames for the gateway the egress policy refused.
+    pub denied: u64,
 }
 
 /// An egress network's gateway port: what may reach it, and where each VM
@@ -629,6 +633,7 @@ impl Switch {
                 addresses: HashMap::new(),
             }),
             table: HashMap::new(),
+            denied: 0,
         }
     }
 
@@ -678,9 +683,12 @@ impl Switch {
         // ARP requests, may reach it, and only what the policy allows.
         if let Some(egress) = &self.egress
             && (to_gateway || (destination == BROADCAST && frame.get(12..14) == Some(&ARP)))
-            && egress.policy.allows(frame)
         {
-            out.push(egress.port);
+            if egress.policy.allows(frame) {
+                out.push(egress.port);
+            } else {
+                self.denied += 1;
+            }
         }
         out
     }
@@ -827,6 +835,9 @@ fn run(args: &[OsString]) -> Result<()> {
     );
     let mut refreshed = Instant::now();
     let mut buffer = vec![0_u8; FRAME_MAX];
+    let mut drops = Drops::default();
+    let mut reported = Drops::default();
+    let mut reported_at = Instant::now();
     loop {
         if let Some(gateway) = &mut gateway {
             gateway.keep_running();
@@ -834,26 +845,23 @@ fn run(args: &[OsString]) -> Result<()> {
         let stream = gateway.as_ref().and_then(|gateway| gateway.stream.as_ref());
         let ready = wait(&socket, stream, TICK)?;
         if ready.socket {
-            for _ in 0..BATCH {
-                let Some((length, from)) = receive(&socket, &mut buffer)? else {
-                    break;
-                };
-                let Some(port) = ports.iter().position(|port| port.matches(&from)) else {
-                    continue;
-                };
-                let frame = &buffer[..length];
-                match &isolation {
-                    Some(isolation) => {
-                        if let Some(out) = isolation.route(port, frame) {
-                            ports[out].send(&socket, frame);
-                        }
-                    }
-                    None => forward(&mut switch, port, frame, &ports, gateway.as_mut(), &socket),
-                }
-            }
+            switch_batch(
+                &socket,
+                &mut buffer,
+                &ports,
+                isolation.as_ref(),
+                &mut switch,
+                gateway.as_mut(),
+                &mut drops,
+            )?;
         }
         if let Some(gateway) = &mut gateway {
-            gateway.exchange(ready.stream, &mut switch, &ports, &socket);
+            gateway.exchange(ready.stream, &mut switch, &ports, &socket, &mut drops);
+        }
+        drops.denied = switch.denied;
+        if reported_at.elapsed() >= REPORT {
+            drops.report(&mut reported);
+            reported_at = Instant::now();
         }
         if let Some(segment) = &options.segment
             && (RELOAD.swap(false, Ordering::SeqCst) || registry_modified(segment) != modified)
@@ -878,6 +886,45 @@ fn run(args: &[OsString]) -> Result<()> {
     }
 }
 
+/// Take up to `BATCH` frames from the VMs' `socket` and send each where
+/// `isolation`, or else `switch`, routes it.
+fn switch_batch(
+    socket: &OwnedFd,
+    buffer: &mut [u8],
+    ports: &[Address],
+    isolation: Option<&Isolation>,
+    switch: &mut Switch,
+    mut gateway: Option<&mut Gateway>,
+    drops: &mut Drops,
+) -> Result<()> {
+    for _ in 0..BATCH {
+        let Some((length, from)) = receive(socket, buffer)? else {
+            break;
+        };
+        let Some(port) = ports.iter().position(|port| port.matches(&from)) else {
+            continue;
+        };
+        let frame = &buffer[..length];
+        match isolation {
+            Some(isolation) => {
+                if let Some(out) = isolation.route(port, frame) {
+                    ports[out].send(socket, frame, drops);
+                }
+            }
+            None => forward(
+                switch,
+                port,
+                frame,
+                ports,
+                gateway.as_deref_mut(),
+                socket,
+                drops,
+            ),
+        }
+    }
+    Ok(())
+}
+
 /// Send `frame`, from VM port `from`, wherever `switch` routes it: to VM
 /// `ports` through `socket`, or to the `gateway`.
 fn forward(
@@ -887,13 +934,16 @@ fn forward(
     ports: &[Address],
     mut gateway: Option<&mut Gateway>,
     socket: &OwnedFd,
+    drops: &mut Drops,
 ) {
     for out in switch.route(from, frame, Instant::now()) {
         match ports.get(out) {
-            Some(port) => port.send(socket, frame),
+            Some(port) => port.send(socket, frame, drops),
             None => {
-                if let Some(gateway) = gateway.as_deref_mut() {
-                    gateway.send(frame);
+                if let Some(gateway) = gateway.as_deref_mut()
+                    && !gateway.send(frame)
+                {
+                    drops.gateway_full += 1;
                 }
             }
         }
@@ -977,11 +1027,11 @@ impl Gateway {
         }
     }
 
-    /// Send `frame` to the gateway, if it is running.
-    fn send(&mut self, frame: &[u8]) {
-        if let Some(stream) = &mut self.stream {
-            stream.queue(frame);
-        }
+    /// Send `frame` to the gateway, if it is running; false when its queue is full.
+    fn send(&mut self, frame: &[u8]) -> bool {
+        self.stream
+            .as_mut()
+            .is_none_or(|stream| stream.queue(frame))
     }
 
     /// Deliver what the gateway sent, when `readable`, to the VM `ports`
@@ -993,6 +1043,7 @@ impl Gateway {
         switch: &mut Switch,
         ports: &[Address],
         socket: &OwnedFd,
+        drops: &mut Drops,
     ) {
         let Some(stream) = &mut self.stream else {
             return;
@@ -1004,7 +1055,7 @@ impl Gateway {
                         if let Some(out) = switch.from_gateway(&mut frame, Instant::now())
                             && let Some(port) = ports.get(out)
                         {
-                            port.send(socket, &frame);
+                            port.send(socket, &frame, drops);
                         }
                     }
                 }
@@ -1130,17 +1181,18 @@ impl Stream {
         }
     }
 
-    /// Queue `frame`; dropped when it is too long for the framing or the
-    /// queue is full.
-    fn queue(&mut self, frame: &[u8]) {
+    /// Queue `frame`; false, and dropped, when it is too long for the
+    /// framing or the queue is full.
+    fn queue(&mut self, frame: &[u8]) -> bool {
         let Ok(length) = u32::try_from(frame.len()) else {
-            return;
+            return false;
         };
         if frame.len() > STREAM_FRAME_MAX || self.queued.len() + frame.len() > STREAM_QUEUE_MAX {
-            return;
+            return false;
         }
         self.queued.extend(length.to_be_bytes());
         self.queued.extend(frame);
+        true
     }
 
     fn wants_to_write(&self) -> bool {
@@ -1240,6 +1292,43 @@ pub fn passt_starts() -> Result<()> {
     result
 }
 
+/// Frames the switch could not deliver, by why, reported as they change.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Drops {
+    /// Toward a VM whose socket, or the switch's send budget, was full.
+    vm_full: u64,
+    /// Toward a VM that is not running.
+    vm_gone: u64,
+    /// Toward a VM, for another reason.
+    vm_other: u64,
+    /// Toward the gateway, its queue full.
+    gateway_full: u64,
+    /// For the gateway, refused by the egress policy.
+    denied: u64,
+}
+
+impl Drops {
+    fn count_vm_failure(&mut self, error: &io::Error) {
+        match error.raw_os_error() {
+            Some(libc::EAGAIN | libc::ENOBUFS) => self.vm_full += 1,
+            Some(libc::ECONNREFUSED | libc::ENOENT) => self.vm_gone += 1,
+            _ => self.vm_other += 1,
+        }
+    }
+
+    /// Log the counts if they changed since `reported`, which then holds them.
+    fn report(&self, reported: &mut Self) {
+        if self != reported {
+            eprintln!(
+                "switch: dropped toward VMs {} (queue full), {} (not running), {} (other); \
+                 toward the gateway {} (queue full), {} (denied by policy)",
+                self.vm_full, self.vm_gone, self.vm_other, self.gateway_full, self.denied
+            );
+            *reported = *self;
+        }
+    }
+}
+
 /// A port's socket address.
 struct Address {
     raw: libc::sockaddr_un,
@@ -1278,10 +1367,11 @@ impl Address {
     }
 
     /// Send `frame` here without waiting: a peer that is not running, or
-    /// whose queue is full, loses it, as a congested switch port would.
-    fn send(&self, socket: &OwnedFd, frame: &[u8]) {
+    /// whose queue is full, loses it, as a congested switch port would, and
+    /// `drops` counts it.
+    fn send(&self, socket: &OwnedFd, frame: &[u8], drops: &mut Drops) {
         // SAFETY: frame and raw are valid for the lengths given.
-        unsafe {
+        let sent = unsafe {
             libc::sendto(
                 socket.as_raw_fd(),
                 frame.as_ptr().cast(),
@@ -1289,7 +1379,10 @@ impl Address {
                 libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
                 (&raw const self.raw).cast(),
                 self.length,
-            );
+            )
+        };
+        if sent < 0 {
+            drops.count_vm_failure(&io::Error::last_os_error());
         }
     }
 }
