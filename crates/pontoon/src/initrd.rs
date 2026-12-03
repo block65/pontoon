@@ -1,6 +1,7 @@
 //! `pontoon build`: compose each VM's layers into a Docker build, export its rootfs, and pack it as an initrd.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -11,6 +12,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use crate::assets::{self, AGENT_CONTEXT, Asset, PROXY_CONTEXT, STDLIB_INIT};
 use crate::compose::Compose;
 use crate::environ::Environ;
+use crate::imagelock::{Pin, Record};
 use crate::interpolate::interpolate;
 use crate::layers::{Layer, LayerSource, SOURCES_MOUNT};
 use crate::yaml::{Map, Node, repr_str};
@@ -94,6 +96,15 @@ impl Base {
             Self::Alpine(release) | Self::Debian(release) => release,
         }
     }
+
+    /// The image reference the Dockerfile starts from.
+    #[must_use]
+    pub fn image(&self) -> String {
+        match self {
+            Self::Alpine(release) => format!("alpine:{release}"),
+            Self::Debian(release) => format!("debian:{release}-slim"),
+        }
+    }
 }
 
 impl std::fmt::Display for Base {
@@ -102,18 +113,6 @@ impl std::fmt::Display for Base {
             Self::Alpine(release) => write!(f, "Alpine {release}"),
             Self::Debian(release) => write!(f, "Debian {release}"),
         }
-    }
-}
-
-/// Whether the apk of Alpine `release` installs only from indexes already
-/// fetched, as apk before 2.10 (Alpine 3.6 and older) does: its image ships
-/// none, so the build fetches them first.
-fn fetches_index_first(release: &str) -> bool {
-    let mut parts = release.split('.').map(str::parse::<u32>);
-    match (parts.next(), parts.next()) {
-        (Some(Ok(major)), Some(Ok(minor))) => major < 3 || (major == 3 && minor < 7),
-        (Some(Ok(major)), None) => major < 3,
-        _ => false,
     }
 }
 
@@ -155,6 +154,8 @@ pub struct BuildContext {
     pub dockerfile: String,
     /// The programs pontoon builds from embedded source that the context copies in.
     pub programs: Vec<&'static Program>,
+    /// The base image it starts from.
+    pub base: Base,
 }
 
 /// A program pontoon builds from source it embeds, which a stdlib layer's
@@ -201,66 +202,96 @@ fn stdlib_init() -> &'static Asset {
     assets::get(STDLIB_INIT).expect("the stdlib init is embedded")
 }
 
-/// The Dockerfile for these packages, run commands and copies.
-///
+/// The `FROM` line for `base`, at its locked digest when `pin` gives one.
+fn from_line(base: &Base, pin: Option<&Pin>) -> String {
+    match pin {
+        Some(pin) => format!("FROM {}@{}", base.image(), pin.digest),
+        None => format!("FROM {}", base.image()),
+    }
+}
+
+/// The end of the package step: it records when the base was refreshed,
+/// so a refresh, changing that, runs the step again rather than reuse it
+/// from Docker's cache.
+fn refreshed_suffix(pin: Option<&Pin>) -> String {
+    pin.map_or_else(String::new, |pin| {
+        format!(
+            " && \\\n        echo {} > /etc/pontoon-refreshed",
+            pin.refreshed
+        )
+    })
+}
+
 /// An Alpine image's first instructions: its release, the `pontoon` user,
-/// and `packages`.
-fn alpine_head(release: &str, packages: &BTreeSet<String>) -> Vec<String> {
-    let mut lines = vec![
-        format!("FROM alpine:{release}"),
-        "RUN mkdir -p /mnt/share /svc && adduser -D pontoon".to_owned(),
-    ];
+/// and the package step, which upgrades the base's packages and adds
+/// `packages`.
+fn alpine_head(base: &Base, pin: Option<&Pin>, packages: &BTreeSet<String>) -> Vec<String> {
+    // A BuildKit cache mount rather than --no-cache: apk otherwise fetches
+    // both APKINDEX files for every VM. The cache stays out of the image.
+    // -U fetches current indexes, which apk before 2.10 needs for add too.
+    let mut step = "RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\\n        \
+                    apk -U upgrade --cache-dir=/var/cache/apk"
+        .to_owned();
     if !packages.is_empty() {
         let names: Vec<&str> = packages.iter().map(String::as_str).collect();
-        // A BuildKit cache mount rather than --no-cache: apk otherwise fetches
-        // both APKINDEX files for every VM. The cache stays out of the image.
-        let update = if fetches_index_first(release) {
-            "apk update --cache-dir=/var/cache/apk && \\\n        "
-        } else {
-            ""
-        };
-        lines.push(format!(
-            "RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\\n        \
-             {update}apk add --cache-dir=/var/cache/apk \\\n        {}",
+        let _ = write!(
+            step,
+            " && \\\n        apk add --cache-dir=/var/cache/apk \\\n        {}",
             names.join(" \\\n        ")
-        ));
+        );
     }
-    lines
+    step.push_str(&refreshed_suffix(pin));
+    vec![
+        from_line(base, pin),
+        "RUN mkdir -p /mnt/share /svc && adduser -D pontoon".to_owned(),
+        step,
+    ]
 }
 
 /// A Debian image's first instructions: its slim release, the `pontoon`
-/// user (uid 1000, as Alpine's first user is), and `packages`. The stdlib
-/// init runs on the image's own dash, coreutils and util-linux, so nothing
-/// is added for it.
+/// user (uid 1000, as Alpine's first user is), and the package step, which
+/// upgrades the base's packages and installs `packages`. The stdlib init
+/// runs on the image's own dash, coreutils and util-linux, so nothing is
+/// added for it.
 ///
 /// apt's package cache and lists are `BuildKit` cache mounts, kept out of the
 /// image; the image's own `docker-clean` hook would empty the cache after
 /// every install, so it goes. A layer's `run` that installs more runs
 /// `apt-get update` first.
-fn debian_head(release: &str, packages: &BTreeSet<String>) -> Vec<String> {
-    let mut lines = vec![
-        format!("FROM debian:{release}-slim"),
-        "RUN mkdir -p /mnt/share /svc && useradd -m -u 1000 -U -s /bin/sh pontoon".to_owned(),
-    ];
+fn debian_head(base: &Base, pin: Option<&Pin>, packages: &BTreeSet<String>) -> Vec<String> {
+    let mut step = "RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \\\n        \
+                    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \\\n        \
+                    rm -f /etc/apt/apt.conf.d/docker-clean && apt-get update && \\\n        \
+                    DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y --no-install-recommends"
+        .to_owned();
     if !packages.is_empty() {
         let names: Vec<&str> = packages.iter().map(String::as_str).collect();
-        lines.push(format!(
-            "RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \\\n        \
-             --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \\\n        \
-             rm -f /etc/apt/apt.conf.d/docker-clean && apt-get update && \\\n        \
-             DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\\n        {}",
+        let _ = write!(
+            step,
+            " && \\\n        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\\n        {}",
             names.join(" \\\n        ")
-        ));
+        );
     }
-    lines
+    step.push_str(&refreshed_suffix(pin));
+    vec![
+        from_line(base, pin),
+        "RUN mkdir -p /mnt/share /svc && useradd -m -u 1000 -U -s /bin/sh pontoon".to_owned(),
+        step,
+    ]
 }
 
 /// Stable instructions come first for Docker's cache: packages, then run
 /// commands, then configs, start scripts, and the rest (init, agent, binaries).
-fn dockerfile(base: &Base, packages: &BTreeSet<String>, run: &[String], copies: &[Copy]) -> String {
+fn dockerfile(
+    base: &Base,
+    pin: Option<&Pin>,
+    packages: &BTreeSet<String>,
+    run: &[String],
+    copies: &[Copy],
+) -> String {
     let mut lines = match base {
-        Base::Alpine(release) => alpine_head(release, packages),
-        Base::Debian(release) => debian_head(release, packages),
+        Base::Alpine(_) => alpine_head(base, pin, packages),
+        Base::Debian(_) => debian_head(base, pin, packages),
     };
     lines.extend(run.iter().map(|cmd| format!("RUN {cmd}")));
     let group = |copy: &Copy| {
@@ -445,6 +476,14 @@ fn base_of(compose: &Compose, vm: &str, svc: &Map, pins: &[(Base, String)]) -> R
         .unwrap_or_else(|| Base::Alpine(DEFAULT_ALPINE.to_owned())))
 }
 
+/// The layers `svc` names, in order.
+fn layer_names(svc: &Map) -> Vec<String> {
+    match svc.get("layers") {
+        Some(Node::Seq(layers)) => layers.iter().map(Node::to_text).collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Plan `vm`'s build context: every layer resolved, every file it copies found.
 ///
 /// `agent` is the guest agent binary the context will copy in.
@@ -457,10 +496,7 @@ pub fn plan(compose: &Compose, vm: &str, env: &Environ, agent: &Path) -> Result<
         .get(vm)
         .and_then(Node::as_map)
         .ok_or_else(|| anyhow!("unknown VM {}", repr_str(vm)))?;
-    let names: Vec<String> = match svc.get("layers") {
-        Some(Node::Seq(layers)) => layers.iter().map(Node::to_text).collect(),
-        _ => Vec::new(),
-    };
+    let names = layer_names(svc);
     let build_env = compose
         .build
         .as_map()
@@ -550,10 +586,12 @@ pub fn plan(compose: &Compose, vm: &str, env: &Environ, agent: &Path) -> Result<
         executable,
     }));
     let base = base_of(compose, vm, svc, &pins)?;
+    let locked = crate::imagelock::read(build_dir);
     Ok(BuildContext {
-        dockerfile: dockerfile(&base, &packages, &run, &copies),
+        dockerfile: dockerfile(&base, locked.get(&base.image()), &packages, &run, &copies),
         files,
         programs,
+        base,
     })
 }
 
@@ -793,7 +831,78 @@ pub fn pack_initrd(rootfs: &Path, initrd: &Path) -> Result<()> {
     written.with_context(|| format!("packing {} into {}", rootfs.display(), initrd.display()))
 }
 
-/// Build the initrds of `vms` (every VM when empty), writing status to `status`.
+/// Pin the base images of `contexts` in the build directory's lock: those
+/// not yet pinned, or, with `refresh`, every one, to the digest each
+/// resolves to now. Whether the lock changed.
+///
+/// # Errors
+/// With `refresh`, a base whose digest cannot be resolved; without, an
+/// unpinned base stays unpinned, with a warning.
+fn pin_bases(
+    build_dir: &Path,
+    contexts: &[(&str, BuildContext)],
+    refresh: bool,
+    status: &mut impl Write,
+) -> Result<bool> {
+    let mut pins = crate::imagelock::read(build_dir);
+    let images: BTreeSet<String> = contexts
+        .iter()
+        .map(|(_, context)| context.base.image())
+        .collect();
+    let now = crate::imagelock::now();
+    let mut changed = false;
+    for image in images {
+        if !refresh && pins.contains_key(&image) {
+            continue;
+        }
+        match crate::imagelock::resolve(&image) {
+            Ok(digest) => {
+                let short = digest.trim_start_matches("sha256:").get(..12).unwrap_or("");
+                writeln!(status, "build: {image} is {short}, packages refreshed now")?;
+                pins.insert(
+                    image,
+                    Pin {
+                        digest,
+                        refreshed: now,
+                    },
+                );
+                changed = true;
+            }
+            Err(error) if refresh => return Err(error),
+            Err(error) => writeln!(
+                status,
+                "build: warning: {error:#}; building from the unpinned {image}"
+            )?,
+        }
+    }
+    if changed {
+        crate::imagelock::write(build_dir, &pins)?;
+    }
+    Ok(changed)
+}
+
+/// A digest of the installed-package database in the rootfs tar at `rootfs`:
+/// dpkg's on Debian, apk's on Alpine.
+fn packages_digest(rootfs: &Path) -> Option<String> {
+    use sha2::Digest as _;
+    let mut tar = std::io::BufReader::new(File::open(rootfs).ok()?);
+    let data = ["var/lib/dpkg/status", "lib/apk/db/installed"]
+        .iter()
+        .find_map(|path| {
+            std::io::Seek::rewind(&mut tar).ok()?;
+            crate::newc::read_file(&mut tar, path).ok().flatten()
+        })?;
+    let hash = sha2::Sha256::digest(&data);
+    Some(hash.iter().fold(String::new(), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    }))
+}
+
+/// Build the initrds of `vms` (every VM when empty), writing status to
+/// `status`. With `refresh`, their base images are resolved again and
+/// their packages upgraded against current indexes, rather than reused
+/// from the lock and Docker's cache.
 ///
 /// Every VM's layers and files are checked before anything is built.
 ///
@@ -803,6 +912,7 @@ pub fn build(
     compose: &Compose,
     vms: &[String],
     env: &Environ,
+    refresh: bool,
     status: &mut impl Write,
 ) -> Result<()> {
     let build_dir = build_dir(compose);
@@ -812,15 +922,21 @@ pub fn build(
     } else {
         vms.to_vec()
     };
-    let contexts = targets
-        .iter()
-        .map(|vm| Ok((vm.as_str(), plan(compose, vm, env, &agent)?)))
-        .collect::<Result<Vec<_>>>()?;
+    let plan_all = || {
+        targets
+            .iter()
+            .map(|vm| Ok((vm.as_str(), plan(compose, vm, env, &agent)?)))
+            .collect::<Result<Vec<_>>>()
+    };
+    let mut contexts = plan_all()?;
     if contexts.is_empty() {
         return Ok(());
     }
     std::fs::create_dir_all(&build_dir)
         .with_context(|| format!("cannot create {}", build_dir.display()))?;
+    if pin_bases(&build_dir, &contexts, refresh, status)? {
+        contexts = plan_all()?;
+    }
     writeln!(status, "build: guest agent")?;
     build_agent(&build_dir)?;
     let mut programs: Vec<&Program> = Vec::new();
@@ -838,16 +954,11 @@ pub fn build(
     }
 
     for (vm, context) in &contexts {
-        let names: Vec<String> = compose
+        let names = compose
             .services
             .get(vm)
             .and_then(Node::as_map)
-            .and_then(|svc| svc.get("layers"))
-            .and_then(|layers| match layers {
-                Node::Seq(items) => Some(items.iter().map(Node::to_text).collect()),
-                _ => None,
-            })
-            .unwrap_or_default();
+            .map_or_else(Vec::new, layer_names);
         writeln!(status, "build: [{vm}] layers {}", names.join(", "))?;
         let ctx_dir = build_dir.join(format!("ctx-{vm}"));
         context.write(&ctx_dir)?;
@@ -870,8 +981,26 @@ pub fn build(
             let _ = std::fs::remove_file(&partial);
         }
         packed?;
+        let image = context.base.image();
+        let record = Record {
+            pin: crate::imagelock::read(&build_dir).remove(&image),
+            base: image,
+            built: crate::imagelock::now(),
+            packages: packages_digest(&rootfs),
+        };
+        let previous = Record::read(&build_dir, vm).and_then(|record| record.packages);
+        record.write(&build_dir, vm)?;
         let size_kb = std::fs::metadata(&initrd).map_or(0, |meta| meta.len() / 1024);
-        writeln!(status, "  [{vm}] → {} ({size_kb} KB)", initrd.display())?;
+        let packages = match (&previous, &record.packages) {
+            (Some(before), Some(after)) if before == after => ", packages unchanged",
+            (Some(_), Some(_)) => ", packages changed",
+            _ => "",
+        };
+        writeln!(
+            status,
+            "  [{vm}] → {} ({size_kb} KB{packages})",
+            initrd.display()
+        )?;
     }
     writeln!(status, "build: done")?;
     Ok(())

@@ -223,6 +223,26 @@ fn pad(out: &mut impl Write, len: u64) -> Result<()> {
     Ok(())
 }
 
+/// The contents of the regular file at `path` (no leading `/`) in `tar`;
+/// none when it holds no such file.
+///
+/// # Errors
+/// The tar cannot be read.
+pub fn read_file(tar: &mut (impl Read + Seek), path: &str) -> Result<Option<Vec<u8>>> {
+    let entries = read_entries(tar)?;
+    let Some(entry) = entries
+        .iter()
+        .rev()
+        .find(|entry| entry.kind == Kind::File && entry.name == path.as_bytes())
+    else {
+        return Ok(None);
+    };
+    tar.seek(SeekFrom::Start(entry.offset))?;
+    let mut data = vec![0; usize::try_from(entry.size)?];
+    tar.read_exact(&mut data)?;
+    Ok(Some(data))
+}
+
 /// Every entry's header, PAX and GNU long-name records applied, with where its data lies.
 fn read_entries(tar: &mut (impl Read + Seek)) -> Result<Vec<Entry>> {
     let mut entries = Vec::new();

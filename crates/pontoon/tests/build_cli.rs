@@ -10,6 +10,12 @@ use std::process::{Command, Output};
 /// An image exports as a PAX tar of its context, owned by root but for
 /// /home/pontoon (1000:1000), with a hard link, a symlink and a long name.
 const FAKE_DOCKER: &str = r#"#!/bin/sh
+if [ "$1 $2 $3" = "buildx imagetools inspect" ]; then
+  eval "image=\${$#}"
+  echo "$image" >> "$FAKE_DOCKER_DIR/resolved"
+  echo "${FAKE_DIGEST:-sha256:abababababababababababababababababababababababababababababababab}"
+  exit
+fi
 echo "$*" >> "$FAKE_DOCKER_DIR/log"
 [ -n "$FAKE_DOCKER_FAIL" ] && exit 1
 for arg; do
@@ -113,6 +119,26 @@ impl Fixture {
     }
 }
 
+/// The digest the fake docker resolves every base image to.
+const DIGEST: &str = "sha256:abababababababababababababababababababababababababababababababab";
+
+/// `dockerfile` with the refresh time its package step records as `N`.
+fn timeless(dockerfile: &str) -> String {
+    let mut out = String::new();
+    let mut rest = dockerfile;
+    while let Some(at) = rest.find("echo ") {
+        out.push_str(&rest[..at + 5]);
+        rest = &rest[at + 5..];
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0 && rest[digits..].starts_with(" > /etc/pontoon-refreshed") {
+            out.push('N');
+            rest = &rest[digits..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 fn write_exec(path: &Path, text: &str) {
     fs::write(path, text).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
@@ -174,14 +200,17 @@ fn build_packs_every_layer_into_an_initrd() {
 
     let dockerfile = fs::read_to_string(fixture.build_dir().join("ctx-vm/Dockerfile")).unwrap();
     assert_eq!(
-        dockerfile,
-        "FROM alpine:3.21
+        timeless(&dockerfile),
+        format!(
+            "FROM alpine:3.21@{DIGEST}
 RUN mkdir -p /mnt/share /svc && adduser -D pontoon
 RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\
+        apk -U upgrade --cache-dir=/var/cache/apk && \\
         apk add --cache-dir=/var/cache/apk \\
         curl \\
         openssh \\
-        zsh
+        zsh && \\
+        echo N > /etc/pontoon-refreshed
 RUN echo built
 COPY configs/app/etc/app.conf /etc/app.conf
 COPY configs/ssh-hardened/etc/ssh/sshd_config /etc/ssh/sshd_config
@@ -191,6 +220,7 @@ COPY --chmod=755 init /init
 COPY --chmod=755 pontoon-agent /sbin/pontoon-agent
 COPY --chmod=755 binaries/app/tool /usr/local/bin/tool
 "
+        )
     );
     let listing = initrd_listing(&fixture.build_dir().join("initrd-vm.gz"));
     for entry in [
@@ -573,30 +603,26 @@ services:
 #[test]
 fn a_vm_builds_on_the_alpine_its_layer_service_or_defaults_name() {
     let cases = [
-        (
-            APP_VM.to_owned(),
-            "packages: [curl]\n",
-            "FROM alpine:3.21\n",
-        ),
+        (APP_VM.to_owned(), "packages: [curl]\n", "FROM alpine:3.21@"),
         (
             format!("defaults: {{alpine: 3.20}}\n{APP_VM}"),
             "packages: [curl]\n",
-            "FROM alpine:3.20\n",
+            "FROM alpine:3.20@",
         ),
         (
             format!("defaults: {{alpine: 3.20}}\n{APP_VM}    alpine: 3.10\n"),
             "packages: [curl]\n",
-            "FROM alpine:3.10\n",
+            "FROM alpine:3.10@",
         ),
         (
             format!("defaults: {{alpine: 3.20}}\n{APP_VM}"),
             "alpine: 3.15\npackages: [curl]\n",
-            "FROM alpine:3.15\n",
+            "FROM alpine:3.15@",
         ),
         (
             format!("{APP_VM}    alpine: \"3.15\"\n"),
             "alpine: 3.15\n",
-            "FROM alpine:3.15\n",
+            "FROM alpine:3.15@",
         ),
     ];
     for (compose, layer, want) in cases {
@@ -614,17 +640,23 @@ fn a_vm_builds_on_the_alpine_its_layer_service_or_defaults_name() {
     }
 }
 
+/// Every Alpine fetches current indexes and upgrades the base's packages
+/// before adding its own, the old apk that installs only from fetched
+/// indexes among them; with nothing named, it still upgrades.
 #[test]
-fn an_alpine_whose_apk_needs_its_index_fetches_it_first() {
+fn an_alpine_upgrades_from_fresh_indexes_before_it_adds() {
     let (output, dockerfile) = built_from(APP_VM, "alpine: 3.6\npackages: [curl]\n");
     assert!(output.status.success(), "{}", stderr(&output));
-    assert!(dockerfile.unwrap().contains(
+    assert!(timeless(&dockerfile.unwrap()).contains(
         "RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\\n        \
-             apk update --cache-dir=/var/cache/apk && \\\n        \
-             apk add --cache-dir=/var/cache/apk \\\n        curl\n"
+             apk -U upgrade --cache-dir=/var/cache/apk && \\\n        \
+             apk add --cache-dir=/var/cache/apk \\\n        curl && \\\n        \
+             echo N > /etc/pontoon-refreshed\n"
     ));
-    let (_, dockerfile) = built_from(APP_VM, "alpine: 3.7\npackages: [curl]\n");
-    assert!(!dockerfile.unwrap().contains("apk update"));
+    let (_, dockerfile) = built_from(APP_VM, "{}\n");
+    let dockerfile = dockerfile.unwrap();
+    assert!(dockerfile.contains("apk -U upgrade"), "{dockerfile}");
+    assert!(!dockerfile.contains("apk add"), "{dockerfile}");
 }
 
 #[test]
@@ -651,30 +683,33 @@ fn a_vm_builds_on_the_debian_its_layer_service_or_defaults_name() {
             stderr(&output)
         );
         assert!(
-            dockerfile.unwrap().starts_with(
-                "FROM debian:trixie-slim
+            timeless(&dockerfile.unwrap()).starts_with(&format!(
+                "FROM debian:trixie-slim@{DIGEST}
 RUN mkdir -p /mnt/share /svc && useradd -m -u 1000 -U -s /bin/sh pontoon
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \\
         --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \\
         rm -f /etc/apt/apt.conf.d/docker-clean && apt-get update && \\
+        DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y --no-install-recommends && \\
         DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\
-        curl
+        curl && \\
+        echo N > /etc/pontoon-refreshed
 "
-            ),
+            )),
             "{compose}{layer}"
         );
     }
     // A release YAML reads as a number is the text written. With no
-    // packages named nothing is installed: the stdlib init runs on the
-    // image's own userland, and no busybox comes with it.
+    // packages named the base is upgraded and nothing installed: the stdlib
+    // init runs on the image's own userland, and no busybox comes with it.
     let (output, dockerfile) = built_from(&format!("{APP_VM}    debian: 13\n"), "{}\n");
     assert!(output.status.success(), "{}", stderr(&output));
     let dockerfile = dockerfile.unwrap();
     assert!(
-        dockerfile.starts_with("FROM debian:13-slim\n"),
+        dockerfile.starts_with(&format!("FROM debian:13-slim@{DIGEST}\n")),
         "{dockerfile}"
     );
-    assert!(!dockerfile.contains("apt-get"), "{dockerfile}");
+    assert!(dockerfile.contains("apt-get dist-upgrade"), "{dockerfile}");
+    assert!(!dockerfile.contains("apt-get install"), "{dockerfile}");
     assert!(!dockerfile.contains("busybox"), "{dockerfile}");
 }
 
@@ -864,4 +899,83 @@ fn an_initrd_is_out_of_date_once_its_context_changes() {
     fs::remove_dir_all(fixture.build_dir().join("ctx-vm")).unwrap();
     fixture.file("layers/app/etc/app.conf", "setting=3\n");
     assert_eq!(unbuilt(), Vec::<String>::new());
+}
+
+/// A build pins each base image to the digest it resolves and reuses the
+/// pin; `--refresh` resolves it again with a new time, which changes the
+/// package step, and each VM's record says what it was built from.
+#[test]
+fn build_pins_base_images_and_refresh_moves_the_pin() {
+    let fixture = one_vm();
+    let output = fixture.build(&["build"], &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let lock = fixture.build_dir().join("bases.lock.json");
+    let pinned: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&lock).unwrap()).unwrap();
+    assert_eq!(pinned["alpine:3.21"]["digest"], DIGEST);
+    let refreshed = pinned["alpine:3.21"]["refreshed"].as_u64().unwrap();
+    let record: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(fixture.build_dir().join("image-vm.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(record["base"], "alpine:3.21");
+    assert_eq!(record["digest"], DIGEST);
+    let dockerfile = || fs::read_to_string(fixture.build_dir().join("ctx-vm/Dockerfile")).unwrap();
+    let first = dockerfile();
+
+    // A plain build asks the registry nothing and writes the same context.
+    fs::remove_file(fixture.dir.path().join("docker/resolved")).unwrap();
+    let output = fixture.build(&["build"], &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!fixture.dir.path().join("docker/resolved").exists());
+    assert_eq!(dockerfile(), first);
+
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let newer = "sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+    let output = fixture.build(&["build", "--refresh"], &[("FAKE_DIGEST", newer)]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("build: alpine:3.21 is cdcdcdcdcdcd"),
+        "{}",
+        stderr(&output)
+    );
+    let pinned: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&lock).unwrap()).unwrap();
+    assert_eq!(pinned["alpine:3.21"]["digest"], newer);
+    assert!(pinned["alpine:3.21"]["refreshed"].as_u64().unwrap() > refreshed);
+    let after = dockerfile();
+    assert!(
+        after.starts_with(&format!("FROM alpine:3.21@{newer}\n")),
+        "{after}"
+    );
+    assert_eq!(timeless(&after).replace(newer, DIGEST), timeless(&first));
+    assert_ne!(
+        after.replace(newer, DIGEST),
+        first,
+        "the package step's time moved"
+    );
+}
+
+/// A base whose digest cannot be resolved builds unpinned with a warning,
+/// but a refresh that cannot resolve fails.
+#[test]
+fn an_unresolvable_base_builds_unpinned_but_fails_a_refresh() {
+    let fixture = one_vm();
+    let output = fixture.build(&["build"], &[("FAKE_DIGEST", "none")]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("building from the unpinned alpine:3.21"),
+        "{}",
+        stderr(&output)
+    );
+    let dockerfile = fs::read_to_string(fixture.build_dir().join("ctx-vm/Dockerfile")).unwrap();
+    assert!(dockerfile.starts_with("FROM alpine:3.21\n"), "{dockerfile}");
+    assert!(!dockerfile.contains("pontoon-refreshed"), "{dockerfile}");
+    let output = fixture.build(&["build", "--refresh"], &[("FAKE_DIGEST", "none")]);
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("cannot resolve alpine:3.21"),
+        "{}",
+        stderr(&output)
+    );
 }

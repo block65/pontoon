@@ -385,7 +385,7 @@ pub fn ensure_built(
             "{verb}: initrd missing or out of date for {}; building",
             unbuilt.join(" ")
         )?;
-        crate::initrd::build(&project.compose, &unbuilt, env, status)?;
+        crate::initrd::build(&project.compose, &unbuilt, env, false, status)?;
     }
     Ok(())
 }

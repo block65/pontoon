@@ -38,7 +38,8 @@ options:
 commands:
   config                       validate and show the resolved configuration
   doctor                       check prerequisites, build state and memory sizing
-  build [VM...]                build VMs' initrds from their layers
+  build [--refresh] [VM...]    build VMs' initrds from their layers (--refresh: current base image
+                               and packages, not the pinned ones)
   build-kernel [--no-cache]    build the guest kernel (kept while it exists; --no-cache rebuilds)
   up [VM...]                   launch VMs and what they depend on; report running ones that are out of date
   start [VM...]                launch VMs that are not running

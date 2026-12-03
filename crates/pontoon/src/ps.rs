@@ -101,8 +101,9 @@ pub fn ps(project: &Project, vms: &[String], uid: u32, out: &mut impl Write) -> 
                 let booted = crate::logfile::log_contains(&project.vm_log(vm)?, BOOT_TOKEN);
                 writeln!(
                     out,
-                    "    {} running pid={pid} console={console}{}",
+                    "    {} running pid={pid} console={console}{}{}",
                     Colour::Good.paint(&label),
+                    image_age(compose, vm),
                     if booted {
                         ""
                     } else {
@@ -129,6 +130,22 @@ pub fn ps(project: &Project, vms: &[String], uid: u32, out: &mut impl Write) -> 
         }
     }
     write_other_projects(&others, out)
+}
+
+/// ` image=<age>` for a VM whose build recorded its packages' age, flagged
+/// past [`crate::imagelock::MAX_AGE`]; empty otherwise.
+fn image_age(compose: &crate::compose::Compose, vm: &str) -> String {
+    let build_dir = crate::initrd::build_dir(compose);
+    let Some(record) = crate::imagelock::Record::read(&build_dir, vm) else {
+        return String::new();
+    };
+    let age = record.age(crate::imagelock::now());
+    let text = format!("image={}", crate::imagelock::short_age(age));
+    if age > crate::imagelock::MAX_AGE {
+        format!(" {} (pontoon build --refresh)", Colour::Warn.paint(&text))
+    } else {
+        format!(" {text}")
+    }
 }
 
 /// The project's networks, each with how it is carried and whether that runs.

@@ -287,6 +287,26 @@ impl<W: Write> Report<'_, W> {
             built == with_layers.len(),
             "pontoon build",
         )?;
+        let build_dir = crate::initrd::build_dir(compose);
+        let now = crate::imagelock::now();
+        for vm in with_layers {
+            if !initrd_path(compose, vm).exists() {
+                continue;
+            }
+            match crate::imagelock::Record::read(&build_dir, vm) {
+                Some(record) if record.age(now) > crate::imagelock::MAX_AGE => self.note(
+                    &format!("{vm}: {}", record.describe(now)),
+                    &[format!(
+                        "pontoon build --refresh {vm}, for its base image's and packages' security updates"
+                    )],
+                )?,
+                Some(record) => self.check(&format!("{vm}: {}", record.describe(now)), true, "")?,
+                None => self.note(
+                    &format!("{vm}: built before pontoon recorded its base image and packages"),
+                    &[format!("pontoon build --refresh {vm}")],
+                )?,
+            }
+        }
         Ok(())
     }
 

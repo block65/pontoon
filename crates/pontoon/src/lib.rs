@@ -27,6 +27,7 @@ pub mod global;
 pub mod guest;
 pub mod healthcheck;
 pub mod hostnet;
+pub mod imagelock;
 pub mod initrd;
 pub mod interpolate;
 pub mod kernel;

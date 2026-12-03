@@ -69,6 +69,7 @@ struct Options {
     stop: bool,
     down: crate::lifecycle::DownOptions,
     no_cache: bool,
+    refresh: bool,
 }
 
 fn parse(command: &str, args: Vec<OsString>) -> Result<Options, UsageError> {
@@ -88,6 +89,7 @@ fn parse(command: &str, args: Vec<OsString>) -> Result<Options, UsageError> {
             ("down", Long("purge")) => options.down.purge = true,
             ("down" | "stop", Long("force")) => options.down.force = true,
             ("build-kernel", Long("no-cache")) => options.no_cache = true,
+            ("build", Long("refresh")) => options.refresh = true,
             ("doctor" | "build-kernel", Value(value)) => {
                 return Err(UsageError(format!(
                     "unrecognized arguments: {}",
@@ -149,7 +151,13 @@ pub fn run(project: &Project, command: &str, args: Vec<OsString>, env: &Environ)
         ),
         "rm" => crate::lifecycle::rm(project, &options.vms, options.stop, &mut stderr),
         "down" => crate::lifecycle::down(project, &options.vms, &options.down, uid, &mut stderr),
-        "build" => crate::initrd::build(&project.compose, &options.vms, env, &mut stderr),
+        "build" => crate::initrd::build(
+            &project.compose,
+            &options.vms,
+            env,
+            options.refresh,
+            &mut stderr,
+        ),
         "build-kernel" => {
             crate::kernel::build_kernel(&project.compose, env, options.no_cache, &mut stderr)
         }
