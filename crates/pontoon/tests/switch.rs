@@ -157,6 +157,31 @@ fn children(parent: u32) -> Vec<u32> {
         .collect()
 }
 
+/// Of `gateways`, one passt for the network's UDP and ICMP, and one for
+/// each of `vms` VMs' TCP.
+fn assert_gateway_roles(gateways: &[u32], vms: usize) {
+    let roles: Vec<String> = gateways
+        .iter()
+        .map(|pid| std::fs::read_to_string(format!("/proc/{pid}/cmdline")).unwrap_or_default())
+        .collect();
+    assert_eq!(
+        roles
+            .iter()
+            .filter(|args| args.contains("--no-tcp"))
+            .count(),
+        1,
+        "one passt for the network's UDP and ICMP: {roles:?}"
+    );
+    assert_eq!(
+        roles
+            .iter()
+            .filter(|args| args.contains("--no-udp") && args.contains("--no-icmp"))
+            .count(),
+        vms,
+        "a passt for each VM's TCP: {roles:?}"
+    );
+}
+
 #[test]
 fn an_egress_switch_puts_passt_behind_it_as_254_and_keeps_its_quirks_from_the_vms() {
     let passt_present = Command::new("passt")
@@ -199,7 +224,7 @@ fn an_egress_switch_puts_passt_behind_it_as_254_and_keeps_its_quirks_from_the_vm
     }
     let switch = dir.path().join("wan.sock");
     let gateways = children(child.id());
-    assert_eq!(gateways.len(), 1, "one passt under the switch");
+    assert_gateway_roles(&gateways, 2);
     let (mac_a, ip_a) = ([2, 0, 0, 0, 0, 0xa], [10, 30, 0, 2]);
     let ip_b = [10, 30, 0, 3];
 
@@ -251,8 +276,11 @@ fn an_egress_switch_puts_passt_behind_it_as_254_and_keeps_its_quirks_from_the_vm
     child.kill().unwrap();
     child.wait().unwrap();
     let deadline = Instant::now() + WAIT;
-    while std::path::Path::new(&format!("/proc/{}", gateways[0])).exists() {
-        assert!(Instant::now() < deadline, "passt outlived its switch");
+    while gateways
+        .iter()
+        .any(|pid| std::path::Path::new(&format!("/proc/{pid}")).exists())
+    {
+        assert!(Instant::now() < deadline, "a passt outlived its switch");
         std::thread::sleep(Duration::from_millis(20));
     }
 }

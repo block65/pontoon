@@ -105,7 +105,7 @@
     "-device",
     "virtio-net-device,netdev=net2,mac=52:54:00:00:01:02",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=b net.ip=eth0:10.41.1.2/24,eth1:10.41.2.2/24,eth2:10.41.3.2/24 net.gw=10.41.3.254"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=b net.ip=eth0:10.41.1.2/24,eth1:10.41.2.2/24,eth2:10.41.3.2/24 net.gw=10.41.3.254 sysctl.net.ipv4.tcp_rmem=\"4096 131072 524288\""
   ],
   "c": [
     "qemu-system-x86_64",

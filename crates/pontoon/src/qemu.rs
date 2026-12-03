@@ -268,10 +268,22 @@ fn root_args(project: &Project, vm: &str, svc: &Map) -> Vec<String> {
     ]
 }
 
+/// The kernel argument that sets the guest's TCP receive buffer sizes.
+const TCP_RMEM_ARG: &str = "sysctl.net.ipv4.tcp_rmem";
+/// A VM whose default route is passt's gets a TCP receive window of at most
+/// 512 KiB. passt ends each connection there, and sends the guest as much
+/// as its window allows as fast as it can; a window larger than the switch
+/// queues for a VM makes the switch stop reading passt, which delays the
+/// VM's connections. The hop is local, so the smaller window costs no
+/// throughput: passt's own socket keeps the host's full window toward the
+/// server. A service's `kernel_args` may set it otherwise.
+const TCP_RMEM: &str = "4096 131072 524288";
+
 pub fn kernel_cmdline(project: &Project, vm: &str) -> Option<String> {
     let svc = project.compose.services.get(vm)?.as_map()?;
     let mut addresses = Vec::new();
     let mut gateway = None;
+    let mut gateway_net = None;
     for (iface, (net, attachment)) in attachments(svc).enumerate() {
         let attachment = attachment.as_map();
         let field = |key: &str| attachment.and_then(|cfg| cfg.get(key));
@@ -288,6 +300,7 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Option<String> {
         }
         if let Some(gw) = field("gateway") {
             gateway = Some(gw);
+            gateway_net = Some(net);
         }
     }
     for (iface, record) in crate::attach::interfaces(project, vm).unwrap_or_default() {
@@ -314,6 +327,17 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Option<String> {
     }
     if let Some(gateway) = gateway.filter(|gw| gw.truthy()) {
         parts.push(format!("net.gw={}", gateway.to_text()));
+        let user_set = svc
+            .get("kernel_args")
+            .and_then(Node::as_map)
+            .is_some_and(|args| args.str_keys().any(|key| key == TCP_RMEM_ARG));
+        let through_passt = gateway_net.is_some_and(|net| {
+            project.compose.network_flag(net, "egress")
+                && !project.compose.network_flag(net, "host")
+        });
+        if through_passt && !user_set {
+            parts.push(format!("{TCP_RMEM_ARG}=\"{TCP_RMEM}\""));
+        }
     }
     let mounted: Vec<String> = mounts(svc)
         .enumerate()

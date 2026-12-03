@@ -36,8 +36,21 @@ const QUANTUM: usize = 1514;
 /// How long a port whose peer is not running waits before connecting again.
 const RECONNECT: Duration = Duration::from_millis(200);
 
-/// A flow: an IPv4 protocol, addresses and ports; `None` for the rest.
+/// A queue's class: an IPv4 protocol, addresses and ports; all TCP in one,
+/// with zeroes; `None` for the rest.
 type Flow = Option<(u8, Ipv4Addr, Ipv4Addr, u16, u16)>;
+
+/// The class `frame` queues in. TCP is one class, in the order it came:
+/// passt sends a connection's window in a burst and resends it after 2 s
+/// without an ACK, so a burst served a share at a time behind other
+/// connections would be resent though nothing was lost. Each UDP flow,
+/// a DNS lookup among them, is a class of its own, served beside it.
+fn class(frame: &[u8]) -> Flow {
+    match transport(frame) {
+        Some((6, ..)) => Some((6, Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED, 0, 0)),
+        other => other,
+    }
+}
 
 #[derive(Default)]
 struct Queue {
@@ -92,7 +105,7 @@ impl Port {
                 Sent::Full => self.progress = now,
             }
         }
-        let flow = transport(frame);
+        let flow = class(frame);
         let queue = self.flows.entry(flow).or_default();
         if queue.frames.is_empty() {
             self.round.push_back(flow);
@@ -103,6 +116,16 @@ impl Port {
         while self.bytes > QUEUE_MAX {
             self.drop_from_longest(drops);
         }
+    }
+
+    /// The bytes queued here.
+    pub fn queued(&self) -> usize {
+        self.bytes
+    }
+
+    /// Whether the port took nothing for [`STALL`] and has not had room since.
+    pub fn is_stuck(&self) -> bool {
+        self.stuck
     }
 
     /// Whether the port waits for room in its socket.

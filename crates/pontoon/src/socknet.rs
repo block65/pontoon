@@ -106,19 +106,30 @@ impl Project {
             .join(format!("{network}.log")))
     }
 
-    /// The pid of the gateway of `network`'s switch: its child passt (which
-    /// may run as `passt.avx2` and the like, the binary passt picks for the CPU).
+    /// The pid of the gateway of `network`'s switch: its child passt for the
+    /// network's UDP, ICMP and ARP (which may run as `passt.avx2` and the
+    /// like, the binary passt picks for the CPU).
     #[must_use]
     pub fn gateway_pid(&self, network: &str) -> Option<i32> {
         let switch = self.switch_pid(network)?;
-        std::fs::read_dir("/proc")
+        let passts: Vec<i32> = std::fs::read_dir("/proc")
             .ok()?
             .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<i32>().ok())
-            .find(|&pid| {
+            .filter(|&pid| {
                 parent_pid(pid) == Some(switch)
                     && std::fs::read_to_string(format!("/proc/{pid}/comm"))
                         .is_ok_and(|comm| comm.starts_with(crate::switch::PASST))
             })
+            .collect();
+        // The network's own passt, for UDP, ICMP and ARP, before a VM's TCP one.
+        passts
+            .iter()
+            .copied()
+            .find(|pid| {
+                std::fs::read(format!("/proc/{pid}/cmdline"))
+                    .is_ok_and(|args| args.split(|&b| b == 0).any(|arg| arg == b"--no-tcp"))
+            })
+            .or_else(|| passts.first().copied())
     }
 
     /// What `network`'s switch runs with, as the configuration stands.
