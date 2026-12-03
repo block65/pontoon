@@ -46,19 +46,17 @@ start: |
   exec >>/var/log/github-runner.log 2>&1
   # Status on the console too, which the host keeps in the VM's console log.
   say() { echo "github-runner: $*" | tee /dev/console; }
-  # Resolve through the service's RUNNER_NAMESERVER, else the default
-  # gateway: an egress network's .254 forwards DNS to the host's resolver.
-  # With neither, a public resolver. /proc/net/route holds the gateway as
-  # little-endian hex.
-  gateway=""
-  while read -r iface dest gw rest; do
-      if [ "$dest" = 00000000 ]; then
-          set -- $(echo "$gw" | sed 's/\(..\)\(..\)\(..\)\(..\)/\4 \3 \2 \1/')
-          gateway=$(printf '%d.%d.%d.%d' "0x$1" "0x$2" "0x$3" "0x$4")
-          break
-      fi
-  done < /proc/net/route
-  echo "nameserver ${RUNNER_NAMESERVER:-${gateway:-1.1.1.1}}" > /etc/resolv.conf
+  # Resolve through the service's RUNNER_NAMESERVER, else the resolver
+  # pontoon names on the kernel cmdline (net.dns: an egress network's .254,
+  # which forwards DNS to the host's resolver), else a public resolver, as on
+  # a host network, whose egress rules shut the host.
+  nameserver=1.1.1.1
+  for arg in $(cat /proc/cmdline); do
+      case "$arg" in net.dns=*) nameserver="${arg#*=}" ;; esac
+  done
+  nameserver="${RUNNER_NAMESERVER:-$nameserver}"
+  echo "nameserver $nameserver" > /etc/resolv.conf
+  say "resolving through $nameserver"
   if [ -z "${GH_RUNNER_JIT:-}" ]; then
       say "no GH_RUNNER_JIT, so no runner; the VM stays up"
       return 0

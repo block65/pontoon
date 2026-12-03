@@ -6,6 +6,8 @@
 #   net.ip=eth0:ADDR/CIDR,eth1:ADDR/CIDR   interface addresses
 #   net.gw=GW                              default route
 #   net.route=DEST=GW,DEST=GW              static next-hop routes
+#   net.dns=ADDR                           the resolver the network provides, if any;
+#                                          not used here, the stdlib layers read it
 #   svc.pre=a,b                            /svc/<name>/start.sh, run to completion
 #   svc.start=a,b                          /svc/<name>/start.sh, backgrounded
 #   mount.9p=TAG:/DIR:ro,TAG:/DIR:rw       9p shares to mount (pontoon.yml mounts:)

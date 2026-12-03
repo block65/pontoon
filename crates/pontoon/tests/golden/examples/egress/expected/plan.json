@@ -31,7 +31,7 @@
           "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=32m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=egress-client net.ip=eth0:10.20.12.10/24 net.gw=10.20.12.254 sysctl.net.ipv4.tcp_rmem=\"4096 131072 524288\"",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=32m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=egress-client net.ip=eth0:10.20.12.10/24 net.gw=10.20.12.254 sysctl.net.ipv4.tcp_rmem=\"4096 131072 524288\" net.dns=10.20.12.254",
       "env_sha256": "030a56902f33aff3930fd05df5c0c856f0ecf8c3025871356f60e572443d1e73"
     }
   }

@@ -9,11 +9,17 @@ start: |
   mkdir -p /run/pontoon-proxy
   mount -t ramfs -o mode=0700,nodev,nosuid,noexec pontoon-proxy /run/pontoon-proxy
   mkdir -m 700 /run/pontoon-proxy/attachments
-  # Resolve through the service's PROXY_NAMESERVER, else the default
-  # gateway: an egress network's .254 forwards DNS to the host's resolver.
-  # With neither, a public resolver.
-  gateway=$(ip route show default | awk '{ print $3; exit }')
-  echo "nameserver ${PROXY_NAMESERVER:-${gateway:-1.1.1.1}}" > /etc/resolv.conf
+  # Resolve through the service's PROXY_NAMESERVER, else the resolver
+  # pontoon names on the kernel cmdline (net.dns: an egress network's .254,
+  # which forwards DNS to the host's resolver), else a public resolver, as on
+  # a host network, whose egress rules shut the host.
+  nameserver=1.1.1.1
+  for arg in $(cat /proc/cmdline); do
+      case "$arg" in net.dns=*) nameserver="${arg#*=}" ;; esac
+  done
+  nameserver="${PROXY_NAMESERVER:-$nameserver}"
+  echo "nameserver $nameserver" > /etc/resolv.conf
+  echo "pontoon-proxy: resolving through $nameserver" >&2
   # Restarted if it exits; its registrations outlast it.
   while :; do
     /usr/local/bin/pontoon-proxy || echo "pontoon-proxy exited with $?" >&2

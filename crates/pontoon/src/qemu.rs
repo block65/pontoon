@@ -3,6 +3,7 @@
 use anyhow::{Context as _, Result, anyhow, bail};
 
 use crate::compose::attachments;
+use crate::hostnet::Cidr;
 use crate::initrd::initrd_path;
 use crate::kernel::kernel_path;
 use crate::project::Project;
@@ -279,6 +280,41 @@ const TCP_RMEM_ARG: &str = "sysctl.net.ipv4.tcp_rmem";
 /// server. A service's `kernel_args` may set it otherwise.
 const TCP_RMEM: &str = "4096 131072 524288";
 
+/// The default route through `gateway` on `gateway_net`, and what a route
+/// through passt brings: a smaller TCP window and passt's resolver.
+fn gateway_args(
+    project: &Project,
+    svc: &Map,
+    gateway: &Node,
+    gateway_net: Option<&str>,
+) -> Vec<String> {
+    let mut args = vec![format!("net.gw={}", gateway.to_text())];
+    let user_set = svc
+        .get("kernel_args")
+        .and_then(Node::as_map)
+        .is_some_and(|args| args.str_keys().any(|key| key == TCP_RMEM_ARG));
+    let through_passt = gateway_net.is_some_and(|net| {
+        project.compose.network_flag(net, "egress") && !project.compose.network_flag(net, "host")
+    });
+    if through_passt && !user_set {
+        args.push(format!("{TCP_RMEM_ARG}=\"{TCP_RMEM}\""));
+    }
+    // passt answers DNS at .254, forwarding it to the host's resolver; a
+    // host network's .254 is the host, which its egress rules shut, and
+    // another gateway, a router VM, may serve no DNS. So `net.dns` names
+    // a resolver only where pontoon provides one.
+    let passt_address = gateway_net
+        .and_then(|net| project.compose.networks.get(net))
+        .and_then(Node::as_map)
+        .and_then(|cfg| cfg.get("subnet"))
+        .and_then(|subnet| Cidr::parse(&subnet.to_text()))
+        .map(crate::switch::gateway_address);
+    if through_passt && passt_address.is_some_and(|at| at.to_string() == gateway.to_text()) {
+        args.push(format!("net.dns={}", gateway.to_text()));
+    }
+    args
+}
+
 pub fn kernel_cmdline(project: &Project, vm: &str) -> Option<String> {
     let svc = project.compose.services.get(vm)?.as_map()?;
     let mut addresses = Vec::new();
@@ -326,18 +362,7 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Option<String> {
         parts.push(format!("net.ip={}", addresses.join(",")));
     }
     if let Some(gateway) = gateway.filter(|gw| gw.truthy()) {
-        parts.push(format!("net.gw={}", gateway.to_text()));
-        let user_set = svc
-            .get("kernel_args")
-            .and_then(Node::as_map)
-            .is_some_and(|args| args.str_keys().any(|key| key == TCP_RMEM_ARG));
-        let through_passt = gateway_net.is_some_and(|net| {
-            project.compose.network_flag(net, "egress")
-                && !project.compose.network_flag(net, "host")
-        });
-        if through_passt && !user_set {
-            parts.push(format!("{TCP_RMEM_ARG}=\"{TCP_RMEM}\""));
-        }
+        parts.extend(gateway_args(project, svc, gateway, gateway_net));
     }
     let mounted: Vec<String> = mounts(svc)
         .enumerate()

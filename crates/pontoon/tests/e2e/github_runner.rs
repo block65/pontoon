@@ -25,12 +25,24 @@ fn range() {
             "{log}"
         );
     });
-    range.check("the resolver is the uplink's gateway", |r| {
-        assert_eq!(
-            r.exec(VM, "cat /etc/resolv.conf"),
-            "nameserver 10.20.14.254"
-        );
-    });
+    range.check(
+        "the resolver is the one pontoon names, the uplink's .254",
+        |r| {
+            assert!(
+                r.exec(VM, "cat /proc/cmdline")
+                    .contains(" net.dns=10.20.14.254")
+            );
+            assert_eq!(
+                r.exec(VM, "cat /etc/resolv.conf"),
+                "nameserver 10.20.14.254"
+            );
+            let log = fs::read_to_string(r.vm_log(VM)).unwrap_or_default();
+            assert!(
+                log.contains("github-runner: resolving through 10.20.14.254"),
+                "{log}"
+            );
+        },
+    );
     range.check("the runner's own binary runs, as pontoon", |r| {
         let version = r.exec_as(
             VM,

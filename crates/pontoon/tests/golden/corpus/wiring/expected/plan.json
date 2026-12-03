@@ -55,7 +55,7 @@
           "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=a net.ip=eth0:10.41.0.1/24,eth1:10.41.1.1/24,eth2:10.41.2.1/24",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=a net.ip=eth0:10.41.0.1/24,eth1:10.41.1.1/24,eth2:10.41.2.1/24 net.gw=10.41.2.3",
       "env_sha256": "05a107fb51cef5ab88b00f9d806a6804bd80540bace3c84db8a0af0c455ff9ff"
     },
     "b": {
@@ -78,7 +78,7 @@
           "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=b net.ip=eth0:10.41.1.2/24,eth1:10.41.2.2/24,eth2:10.41.3.2/24 net.gw=10.41.3.254 sysctl.net.ipv4.tcp_rmem=\"4096 131072 524288\"",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=b net.ip=eth0:10.41.1.2/24,eth1:10.41.2.2/24,eth2:10.41.3.2/24 net.gw=10.41.3.254 sysctl.net.ipv4.tcp_rmem=\"4096 131072 524288\" net.dns=10.41.3.254",
       "env_sha256": "05a107fb51cef5ab88b00f9d806a6804bd80540bace3c84db8a0af0c455ff9ff"
     },
     "c": {
@@ -96,7 +96,7 @@
           "tap": "t21a9c-2e1"
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=c net.ip=eth0:10.41.2.3/24,eth1:10.41.4.3/24",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=c net.ip=eth0:10.41.2.3/24,eth1:10.41.4.3/24 net.gw=10.41.4.254",
       "env_sha256": "05a107fb51cef5ab88b00f9d806a6804bd80540bace3c84db8a0af0c455ff9ff"
     }
   }
