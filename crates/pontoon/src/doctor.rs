@@ -211,6 +211,12 @@ fn passt_version_output(program: &std::ffi::OsStr) -> String {
         })
 }
 
+/// Whether `network up` writes host egress rules here.
+fn manages_iptables() -> bool {
+    let value = std::env::var(crate::egress::ENV_IPTABLES).ok();
+    crate::egress::enabled(value.as_deref()).unwrap_or(true)
+}
+
 /// How many datagrams a Unix socket may have queued; a socket network's frames wait there.
 const MAX_DGRAM_QLEN: &str = "/proc/sys/net/unix/max_dgram_qlen";
 /// The queue length socket networks are sized for, systemd's default; the kernel's own is 10.
@@ -635,7 +641,34 @@ impl<W: Write> Report<'_, W> {
                 Path::new("/sys/class/net").join(&bridge).exists(),
                 "sudo pontoon network up",
             )?;
+            if project.compose.network_flag(net, "egress") && manages_iptables() {
+                self.host_uplink(net)?;
+            }
         }
         Ok(())
+    }
+
+    /// Host egress leaves by the host's default routes, which `network up`
+    /// reads when it writes the rules: with none, the network's egress is
+    /// blocked, as after a boot whose `network up` ran before DHCP.
+    fn host_uplink(&mut self, net: &str) -> std::io::Result<()> {
+        use crate::egress::{ROUTES, made_by_pontoon, uplinks};
+        let routes = std::fs::read_to_string(ROUTES).unwrap_or_default();
+        let found = uplinks(&routes, &|iface| {
+            made_by_pontoon(Path::new(crate::hostnet::SYS_CLASS_NET), iface)
+        });
+        self.check(
+            &format!(
+                "host egress on {net} leaves by the host's default route ({})",
+                if found.is_empty() {
+                    "none".to_owned()
+                } else {
+                    found.join(", ")
+                }
+            ),
+            !found.is_empty(),
+            "give the host a default route, and make its boot wait for one before `network up` \
+             (ifupdown: `auto`, not `allow-hotplug`); then run `sudo pontoon network up` again",
+        )
     }
 }
