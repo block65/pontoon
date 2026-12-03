@@ -414,7 +414,12 @@ The socket is one end of a Unix socketpair pontoon makes as it launches the two 
 
 #### Internet egress
 
-A network with `egress: true` reaches public IPv4 addresses, NATed, as a Docker network does. It needs a `subnet`, and its VMs route through the subnet's `.254` address:
+A network with `egress: true` reaches public IPv4 addresses, NATed, as a Docker network does. It needs a `subnet`. It comes in two forms, with different trades:
+
+- **Host egress** (`host: true` as well; see [Host networks](#host-networks)): a bridge with the kernel's NAT, so a VM's TCP runs end to end with the kernel's own flow control. It needs `CAP_NET_ADMIN`, gives the VMs no host resolver, and denies private space. Where you have root, use it; it is the one to run in production.
+- **passt** (the default): needs no privilege at all, and has the limits described below, among them that a download ending at the connection's close can hang on a passt older than 2026-05-07.
+
+Either way the VMs route through the subnet's `.254` address:
 
 ```yaml
 networks:
