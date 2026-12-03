@@ -2,8 +2,13 @@
 //! connection at a time on the `pontoon.agent` virtio-serial port, running each
 //! requested command and streaming its output as frames (see proto.rs), and
 //! relays the VM's published ports to the host over vsock (see forward.rs).
+//! `pontoon-agent net`, run once by the init before any of that, configures
+//! the guest's network from the kernel cmdline (see net.rs), and
+//! `pontoon-agent as USER COMMAND` runs a command as a user in the caller's
+//! session (see session.rs).
 
 mod forward;
+mod net;
 mod port;
 mod proto;
 mod session;
@@ -76,6 +81,16 @@ fn serve(port: &Port) -> std::io::Result<()> {
 }
 
 fn main() -> ExitCode {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    match args.first().and_then(|arg| arg.to_str()) {
+        Some("net") => return net::main(),
+        Some("as") if args.len() == 3 => return session::exec_as(&args[1], &args[2]),
+        Some("as") => {
+            eprintln!("usage: pontoon-agent as USER COMMAND");
+            return ExitCode::from(2);
+        }
+        _ => {}
+    }
     // The port exists from boot when QEMU was given it; a VM launched without it never gets one.
     let mut path = None;
     for _ in 0..5 {
