@@ -85,23 +85,30 @@ fn valid_digest(digest: &str) -> bool {
         .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// The digest `image` resolves to in its registry now: the `Digest:` line
-/// `docker buildx imagetools inspect` prints first, the image index's.
-/// Its plain output, not `--format`, whose fields older buildx releases
-/// print empty.
+/// The digest `image` resolves to in its registry now: the top-level
+/// `digest` of the manifest, the image index's, that `docker buildx
+/// imagetools inspect --format '{{json .Manifest}}'` prints. buildx 0.13
+/// (Debian 13's) ignores a template naming a field, such as
+/// `{{.Manifest.Digest}}`, and prints its listing instead, but honours this.
 ///
 /// # Errors
 /// Docker cannot ask the registry, or answers with no digest.
 pub fn resolve(image: &str) -> Result<String> {
     let output = Command::new("docker")
-        .args(["buildx", "imagetools", "inspect"])
+        .args([
+            "buildx",
+            "imagetools",
+            "inspect",
+            "--format",
+            "{{json .Manifest}}",
+        ])
         .arg(image)
         .stdin(Stdio::null())
         .output()
         .context("cannot run docker buildx imagetools inspect")?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     if output.status.success()
-        && let Some(digest) = inspected_digest(&stdout)
+        && let Some(digest) = manifest_digest(&stdout)
     {
         return Ok(digest);
     }
@@ -111,18 +118,17 @@ pub fn resolve(image: &str) -> Result<String> {
         .find(|text| !text.is_empty())
         .unwrap_or("no output");
     bail!(
-        "cannot resolve {image}'s digest: `docker buildx imagetools inspect {image}` exited {} \
-         and printed no digest: {said}",
+        "cannot resolve {image}'s digest: `docker buildx imagetools inspect --format \
+         '{{{{json .Manifest}}}}' {image}` ended with {} and printed no manifest digest: {said}",
         output.status
     )
 }
 
-/// The first `Digest:` of `imagetools inspect`'s plain output.
-fn inspected_digest(output: &str) -> Option<String> {
-    output.lines().find_map(|line| {
-        let digest = line.trim_start().strip_prefix("Digest:")?.trim();
-        valid_digest(digest).then(|| digest.to_owned())
-    })
+/// The top-level sha256 `digest` of a manifest printed as JSON.
+fn manifest_digest(output: &str) -> Option<String> {
+    let manifest: Value = serde_json::from_str(output.trim()).ok()?;
+    let digest = manifest.get("digest")?.as_str()?;
+    valid_digest(digest).then(|| digest.to_owned())
 }
 
 /// Seconds since the epoch.
@@ -271,16 +277,23 @@ mod tests {
     }
 
     #[test]
-    fn the_index_digest_is_read_from_plain_inspect_output() {
-        let output = format!(
-            "Name:      docker.io/library/debian:trixie-slim\n\
-             MediaType: application/vnd.oci.image.index.v1+json\n\
-             Digest:    {DIGEST}\n           \n\
-             Manifests: \n  Name:        docker.io/library/debian@sha256:{}\n",
+    fn the_index_digest_is_the_json_manifests_top_level_one() {
+        let manifest = format!(
+            r#"{{
+  "schemaVersion": 2,
+  "mediaType": "application/vnd.oci.image.index.v1+json",
+  "digest": "{DIGEST}",
+  "size": 8973,
+  "manifests": [{{"digest": "sha256:{}", "platform": {{"architecture": "amd64"}}}}]
+}}"#,
             "cd".repeat(32)
         );
-        assert_eq!(inspected_digest(&output).as_deref(), Some(DIGEST));
-        assert_eq!(inspected_digest("Digest: <no value>\n"), None);
+        assert_eq!(manifest_digest(&manifest).as_deref(), Some(DIGEST));
+        // buildx 0.13 given a field template prints its listing, which is no digest.
+        let listing =
+            format!("Name:      docker.io/library/debian:trixie-slim\nDigest:    {DIGEST}\n");
+        assert_eq!(manifest_digest(&listing), None);
+        assert_eq!(manifest_digest(r#"{"digest": "latest"}"#), None);
     }
 
     #[test]
