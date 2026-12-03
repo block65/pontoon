@@ -43,7 +43,7 @@
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:00:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 reboot=t net.hostname=map-form net.ip=eth0:10.32.0.10/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=map-form net.ip=eth0:10.32.0.10/24"
   ],
   "list-form": [
     "qemu-system-x86_64",
@@ -89,7 +89,7 @@
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:01:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 reboot=t net.hostname=list-form net.ip=eth0:10.32.0.11/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=list-form net.ip=eth0:10.32.0.11/24"
   ],
   "single-file": [
     "qemu-system-x86_64",
@@ -135,7 +135,7 @@
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:02:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 reboot=t net.hostname=single-file net.ip=eth0:10.32.0.12/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=single-file net.ip=eth0:10.32.0.12/24"
   ],
   "unset-overrides-file": [
     "qemu-system-x86_64",
@@ -181,7 +181,7 @@
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:03:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 reboot=t net.hostname=unset-overrides-file net.ip=eth0:10.32.0.13/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=unset-overrides-file net.ip=eth0:10.32.0.13/24"
   ],
   "no-env": [
     "qemu-system-x86_64",
@@ -227,6 +227,6 @@
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:04:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 reboot=t net.hostname=no-env net.ip=eth0:10.32.0.14/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=no-env net.ip=eth0:10.32.0.14/24"
   ]
 }

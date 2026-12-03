@@ -53,6 +53,6 @@
     "-device",
     "vhost-vsock-device,guest-cid=3",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 reboot=t net.hostname=single-web net.ip=eth0:10.20.1.10/24 mount.9p=m0:/home/pontoon:rw mount.seed=m0 mount.scratch=/scratch pontoon.ports=80 console.user=pontoon console.dir=/home/pontoon svc.start=web"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=27m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=single-web net.ip=eth0:10.20.1.10/24 mount.9p=m0:/home/pontoon:rw mount.seed=m0 mount.scratch=/scratch pontoon.ports=80 console.user=pontoon console.dir=/home/pontoon svc.start=web"
   ]
 }

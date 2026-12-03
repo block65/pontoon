@@ -64,6 +64,27 @@ pub const MIN_HEADROOM_MB: f64 = 15.0;
 /// Ratio of rootfs to compressed initrd, for an initrd whose gzip trailer gives no size.
 pub const DECOMPRESS_RATIO: f64 = 2.3;
 
+/// The size, in MB, pontoon caps a VM's tmpfs root at: what is left of
+/// `mem_mb` once the kernel and [`MIN_HEADROOM_MB`] are set aside, so a full
+/// root fails with ENOSPC before the guest runs out of memory; but never less
+/// than the unpacked image with a quarter and 8 MB to spare, as tmpfs charges
+/// whole pages per file and an image that does not fit cannot boot. Layers'
+/// `runtime_memory` is not set aside: it counts the data their services
+/// write, which is on the root. A cap reserves nothing.
+#[must_use]
+// REASON: sizes in MB are far below f64's exact integer range.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+pub fn root_cap_mb(mem_mb: u64, rootfs_mb: Option<f64>) -> u64 {
+    let usable = mem_mb as f64 - KERNEL_FIXED_MB;
+    let room = usable - MIN_HEADROOM_MB;
+    let floor = rootfs_mb.map_or(16.0, |rootfs| rootfs * 1.25 + 8.0);
+    room.max(floor).min(usable).max(1.0).ceil() as u64
+}
+
 /// Memory left in a VM at its boot peak and once its services run.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MemoryEstimate {
@@ -294,9 +315,13 @@ impl<W: Write> Report<'_, W> {
                 let _ = write!(text, " + {mb}m {name}");
                 text
             });
+            let cap = root_cap_mb(mem_mb, Some(estimate.rootfs_mb));
             let label = format!(
-                "{vm}: {mem_mb}m ram, {:.1}m rootfs → ~{:.0}m free at boot, ~{:.0}m once serving (kernel + rootfs{declared})",
-                estimate.rootfs_mb, estimate.boot_free_mb, estimate.serving_free_mb
+                "{vm}: {mem_mb}m ram, {:.1}m rootfs → ~{:.0}m free at boot, ~{:.0}m once serving (kernel + rootfs{declared}); root capped at {cap}m, ~{:.0}m of it free",
+                estimate.rootfs_mb,
+                estimate.boot_free_mb,
+                estimate.serving_free_mb,
+                f64::from(u32::try_from(cap).unwrap_or(u32::MAX)) - estimate.rootfs_mb
             );
             self.check(
                 &label,

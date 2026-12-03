@@ -14,7 +14,7 @@
       "index": 0,
       "cid": 3,
       "interfaces": [],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 reboot=t net.hostname=vm",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=vm",
       "env_sha256": "59c1b8bf9eca79149fe0dc8c687e1e866ebf4cb9078bbd9ff4f5b2574851c78a"
     }
   }

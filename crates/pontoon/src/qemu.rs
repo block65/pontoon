@@ -237,6 +237,37 @@ pub fn netdev(project: &Project, vm: &str, iface: usize, net: &str) -> Result<Op
 /// Each interface is `ethN` in attachment order and takes its network's
 /// prefix length (24 when the network gives no subnet).
 #[must_use]
+/// The root filesystem's arguments. A tmpfs capped by
+/// [`crate::doctor::root_cap_mb`], so a full root fails with ENOSPC and `df /`
+/// reports it; the cap goes in `initramfs_options`, which kernels before 6.18
+/// ignore, leaving tmpfs's default of half the RAM, which a small VM's image
+/// overflows. Those, and a kernel whose version cannot be read, get ramfs,
+/// which has no cap. Unlimited inodes: tmpfs's default, one per two pages of
+/// RAM, is fewer than a Debian image's files on a small VM.
+fn root_args(project: &Project, vm: &str, svc: &Map) -> Vec<String> {
+    let compose = &project.compose;
+    let tmpfs = compose.kernel_written.is_none()
+        || crate::kernel::version(&kernel_path(compose)).is_some_and(|version| version >= (6, 18));
+    if !tmpfs {
+        return vec!["rootfstype=ramfs".to_owned()];
+    }
+    let mem_mb = svc
+        .get("memory")
+        .and_then(|memory| parse_memory(&memory.to_text()))
+        .unwrap_or(256);
+    let initrd = initrd_path(compose, vm);
+    // REASON: sizes in MB are far below f64's exact integer range.
+    #[allow(clippy::cast_precision_loss)]
+    let rootfs_mb = crate::doctor::gzip_isize(&initrd)
+        .filter(|bytes| *bytes > 0)
+        .map(|bytes| bytes as f64 / f64::from(1 << 20));
+    let cap = crate::doctor::root_cap_mb(mem_mb, rootfs_mb);
+    vec![
+        "rootfstype=tmpfs".to_owned(),
+        format!("initramfs_options=size={cap}m,nr_inodes=0"),
+    ]
+}
+
 pub fn kernel_cmdline(project: &Project, vm: &str) -> Option<String> {
     let svc = project.compose.services.get(vm)?.as_map()?;
     let mut addresses = Vec::new();
@@ -266,9 +297,6 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Option<String> {
         "console=ttyS0".to_owned(),
         "net.ifnames=0".to_owned(),
         "rdinit=/init".to_owned(),
-        // With SHMEM, rootfs defaults to tmpfs capped at half of RAM, which a
-        // small VM's initramfs overflows; ramfs has no cap.
-        "rootfstype=ramfs".to_owned(),
         // Free page reporting's default order (a 4 MB block) holds back until
         // a guest has 128 MB above its low watermark, which a small VM never
         // has; at order 5 (128 KB) it reports once about 4 MB is free.
@@ -280,6 +308,7 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Option<String> {
         "reboot=t".to_owned(),
         format!("net.hostname={vm}"),
     ];
+    parts.splice(3..3, root_args(project, vm, svc));
     if !addresses.is_empty() {
         parts.push(format!("net.ip={}", addresses.join(",")));
     }

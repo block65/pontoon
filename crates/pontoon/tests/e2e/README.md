@@ -52,7 +52,9 @@ with the service environment; `pontoon exec` runs as root and as `pontoon`;
 names resolve through `.254` and public HTTPS goes out through passt; the
 console shell is `pontoon`'s, in its home, with ttyS0 as its controlling
 terminal; the `home` volume was seeded with
-the image's dotfile; the 2 GB scratch disk at `/home/pontoon/work` is ext4
+the image's dotfile; the root is a tmpfs whose `df` size is under the VM's
+256 MB, and a write past it fails with ENOSPC, leaving the VM healthy; the
+2 GB scratch disk at `/home/pontoon/work` is ext4
 mounted with `discard`, owned by `pontoon`, takes 400 MB past the VM's RAM,
 which its host file then holds and gives back once deleted, and is empty
 after `restart` and after `down`, which deletes it, and `up`; a guest's sysrq reset ends QEMU, `ps` reports it

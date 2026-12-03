@@ -65,6 +65,6 @@
     "-device",
     "virtio-net-device,netdev=net4,mac=52:54:00:00:00:04",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 reboot=t net.hostname=vm net.ip=eth0:10.36.0.10/24,eth1:10.36.1.10/16"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=vm net.ip=eth0:10.36.0.10/24,eth1:10.36.1.10/16"
   ]
 }

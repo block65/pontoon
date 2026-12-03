@@ -43,7 +43,7 @@
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:00:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 reboot=t net.hostname=string-test net.ip=eth0:10.33.0.10/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=string-test net.ip=eth0:10.33.0.10/24"
   ],
   "cmd-list": [
     "qemu-system-x86_64",
@@ -89,7 +89,7 @@
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:01:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 reboot=t net.hostname=cmd-list net.ip=eth0:10.33.0.11/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=cmd-list net.ip=eth0:10.33.0.11/24"
   ],
   "plain-list": [
     "qemu-system-x86_64",
@@ -135,7 +135,7 @@
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:02:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 reboot=t net.hostname=plain-list net.ip=eth0:10.33.0.12/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=plain-list net.ip=eth0:10.33.0.12/24"
   ],
   "upper-units": [
     "qemu-system-x86_64",
@@ -181,7 +181,7 @@
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:03:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 reboot=t net.hostname=upper-units net.ip=eth0:10.33.0.13/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=upper-units net.ip=eth0:10.33.0.13/24"
   ],
   "quoted-argv": [
     "qemu-system-x86_64",
@@ -227,7 +227,7 @@
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:04:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 reboot=t net.hostname=quoted-argv net.ip=eth0:10.33.0.14/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=quoted-argv net.ip=eth0:10.33.0.14/24"
   ],
   "shell-list": [
     "qemu-system-x86_64",
@@ -273,7 +273,7 @@
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:05:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 reboot=t net.hostname=shell-list net.ip=eth0:10.33.0.15/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=shell-list net.ip=eth0:10.33.0.15/24"
   ],
   "disabled": [
     "qemu-system-x86_64",
@@ -319,6 +319,6 @@
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:06:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 reboot=t net.hostname=disabled net.ip=eth0:10.33.0.16/24"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=disabled net.ip=eth0:10.33.0.16/24"
   ]
 }

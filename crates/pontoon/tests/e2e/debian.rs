@@ -80,6 +80,10 @@ fn range() {
         assert_eq!(fs::read_to_string(seeded).unwrap().trim(), "debian seed");
     });
     range.check(
+        "the root is a capped tmpfs: df reports it, and filling it fails with ENOSPC",
+        capped_root,
+    );
+    range.check(
         "the scratch disk holds more than RAM, returns space, and is empty each boot",
         scratch_disk,
     );
@@ -98,6 +102,31 @@ fn own_userland(r: &mut Range) {
          ls /bin/busybox /usr/bin/busybox /sbin/busybox 2>/dev/null; true",
     );
     assert_eq!(found, "", "the image has these");
+}
+
+fn capped_root(r: &mut Range) {
+    // The kernel names the initramfs root's type rootfs whichever it is; a
+    // tmpfs root has a size, a ramfs one none.
+    let mount = r.exec(VM, "grep '^rootfs / ' /proc/mounts");
+    assert!(
+        mount.contains(",size=") && mount.contains("nr_inodes=0"),
+        "{mount}"
+    );
+    // `df -k /`: its size in KiB, under the VM's 256 MB and well above the image.
+    let size: u64 = r
+        .exec(VM, "df -k / | tail -n 1")
+        .split_whitespace()
+        .nth(1)
+        .and_then(|kb| kb.parse().ok())
+        .expect("df's size");
+    assert!((150_000..256 * 1024).contains(&size), "root is {size} KiB");
+    // Past the cap, a write fails with ENOSPC rather than the guest running out of memory.
+    let (status, out) = r.rc(VM, "dd if=/dev/zero of=/fill bs=1M count=400", 60);
+    assert_ne!(status, 0, "{out}");
+    assert!(out.contains("No space left on device"), "{out}");
+    r.exec(VM, "rm /fill");
+    assert_eq!(r.exec(VM, "echo alive"), "alive");
+    r.wait_healthy(VM);
 }
 
 const WORK: &str = "/home/pontoon/work";

@@ -43,6 +43,6 @@
     "-device",
     "virtio-blk-device,drive=scratch,serial=pontoon-scratch",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs page_reporting.page_reporting_order=5 reboot=t net.hostname=runner mount.scratch=/home/pontoon/_work"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=4059m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=runner mount.scratch=/home/pontoon/_work"
   ]
 }
