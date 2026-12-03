@@ -57,8 +57,11 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{Context as _, Result, anyhow, bail};
 
 use crate::egress;
+
+mod port;
 use crate::hostnet::{self, Cidr};
 use crate::netlink::Netlink;
+use port::Port;
 
 /// The hidden command a switch runs as:
 /// `pontoon __switch PROJECT NETWORK DIR [--egress SUBNET] [--segment REGISTRY EXPORT PROXY:PORT MAC] -- PORT...`.
@@ -585,7 +588,7 @@ fn registry_modified(segment: &Segment) -> Option<SystemTime> {
 
 /// Read an export segment's consumers from its registry: replace the ports
 /// after the first `fixed` with theirs, and return how frames may pass.
-fn load_segment(segment: &Segment, ports: &mut Vec<Address>, fixed: usize) -> Isolation {
+fn load_segment(segment: &Segment, ports: &mut Vec<Port>, fixed: usize) -> Isolation {
     let mut consumers = Vec::new();
     ports.truncate(fixed);
     for (_, record) in crate::attach::read_registry(&segment.registry) {
@@ -596,7 +599,7 @@ fn load_segment(segment: &Segment, ports: &mut Vec<Address>, fixed: usize) -> Is
         else {
             continue;
         };
-        ports.push(address);
+        ports.push(Port::new(address));
         consumers.push((mac, record.address));
     }
     Isolation::new(segment, consumers)
@@ -796,10 +799,10 @@ fn run(args: &[OsString]) -> Result<()> {
     let inode = std::fs::symlink_metadata(&files.socket)
         .with_context(|| format!("cannot stat {}", files.socket.display()))?
         .ino();
-    let mut ports: Vec<Address> = options
+    let mut ports: Vec<Port> = options
         .ports
         .iter()
-        .map(|port| Address::new(port))
+        .map(|port| Address::new(port).map(Port::new))
         .collect::<Result<_>>()?;
     let mut gateway = match options.egress {
         Some(subnet) => {
@@ -843,12 +846,12 @@ fn run(args: &[OsString]) -> Result<()> {
             gateway.keep_running();
         }
         let stream = gateway.as_ref().and_then(|gateway| gateway.stream.as_ref());
-        let ready = wait(&socket, stream, TICK)?;
+        let ready = wait(&socket, stream, &ports)?;
         if ready.socket {
             switch_batch(
                 &socket,
                 &mut buffer,
-                &ports,
+                &mut ports,
                 isolation.as_ref(),
                 &mut switch,
                 gateway.as_mut(),
@@ -856,7 +859,11 @@ fn run(args: &[OsString]) -> Result<()> {
             )?;
         }
         if let Some(gateway) = &mut gateway {
-            gateway.exchange(ready.stream, &mut switch, &ports, &socket, &mut drops);
+            gateway.exchange(ready.stream, &mut switch, &mut ports, &mut drops);
+        }
+        let now = Instant::now();
+        for (index, port) in ports.iter_mut().enumerate() {
+            port.flush(ready.writable.contains(&index), now, &mut drops);
         }
         drops.denied = switch.denied;
         if reported_at.elapsed() >= REPORT {
@@ -873,6 +880,7 @@ fn run(args: &[OsString]) -> Result<()> {
         match std::fs::symlink_metadata(&files.socket) {
             Ok(meta) if meta.ino() == inode => {}
             _ => {
+                drops.report(&mut reported);
                 eprintln!("switch: {} is gone; exiting", files.socket.display());
                 return Ok(());
             }
@@ -891,7 +899,7 @@ fn run(args: &[OsString]) -> Result<()> {
 fn switch_batch(
     socket: &OwnedFd,
     buffer: &mut [u8],
-    ports: &[Address],
+    ports: &mut [Port],
     isolation: Option<&Isolation>,
     switch: &mut Switch,
     mut gateway: Option<&mut Gateway>,
@@ -901,44 +909,36 @@ fn switch_batch(
         let Some((length, from)) = receive(socket, buffer)? else {
             break;
         };
-        let Some(port) = ports.iter().position(|port| port.matches(&from)) else {
+        let Some(port) = ports.iter().position(|port| port.address.matches(&from)) else {
             continue;
         };
         let frame = &buffer[..length];
         match isolation {
             Some(isolation) => {
                 if let Some(out) = isolation.route(port, frame) {
-                    ports[out].send(socket, frame, drops);
+                    ports[out].push(frame, Instant::now(), drops);
                 }
             }
-            None => forward(
-                switch,
-                port,
-                frame,
-                ports,
-                gateway.as_deref_mut(),
-                socket,
-                drops,
-            ),
+            None => forward(switch, port, frame, ports, gateway.as_deref_mut(), drops),
         }
     }
     Ok(())
 }
 
 /// Send `frame`, from VM port `from`, wherever `switch` routes it: to VM
-/// `ports` through `socket`, or to the `gateway`.
+/// `ports`, or to the `gateway`.
 fn forward(
     switch: &mut Switch,
     from: usize,
     frame: &[u8],
-    ports: &[Address],
+    ports: &mut [Port],
     mut gateway: Option<&mut Gateway>,
-    socket: &OwnedFd,
     drops: &mut Drops,
 ) {
-    for out in switch.route(from, frame, Instant::now()) {
-        match ports.get(out) {
-            Some(port) => port.send(socket, frame, drops),
+    let now = Instant::now();
+    for out in switch.route(from, frame, now) {
+        match ports.get_mut(out) {
+            Some(port) => port.push(frame, now, drops),
             None => {
                 if let Some(gateway) = gateway.as_deref_mut()
                     && !gateway.send(frame)
@@ -1034,15 +1034,15 @@ impl Gateway {
             .is_none_or(|stream| stream.queue(frame))
     }
 
-    /// Deliver what the gateway sent, when `readable`, to the VM `ports`
-    /// through `socket`, and write what is queued for it. A stream that
+    /// Deliver what the gateway sent, when `readable`, to the VM `ports`,
+    /// and write what is queued for it. The stream is always read in full:
+    /// passt drops a UDP reply it cannot write, so the ports queue instead. A stream that
     /// closes or fails is dropped; passt exits with it and is started again.
     fn exchange(
         &mut self,
         readable: bool,
         switch: &mut Switch,
-        ports: &[Address],
-        socket: &OwnedFd,
+        ports: &mut [Port],
         drops: &mut Drops,
     ) {
         let Some(stream) = &mut self.stream else {
@@ -1052,10 +1052,11 @@ impl Gateway {
             match stream.read() {
                 Read::Frames(frames) => {
                     for mut frame in frames {
-                        if let Some(out) = switch.from_gateway(&mut frame, Instant::now())
-                            && let Some(port) = ports.get(out)
+                        let now = Instant::now();
+                        if let Some(out) = switch.from_gateway(&mut frame, now)
+                            && let Some(port) = ports.get_mut(out)
                         {
-                            port.send(socket, &frame, drops);
+                            port.push(&frame, now, drops);
                         }
                     }
                 }
@@ -1295,8 +1296,10 @@ pub fn passt_starts() -> Result<()> {
 /// Frames the switch could not deliver, by why, reported as they change.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct Drops {
-    /// Toward a VM whose socket, or the switch's send budget, was full.
-    vm_full: u64,
+    /// Toward a VM whose queue was over [`port::QUEUE_MAX`], from its longest flow.
+    vm_overflow: u64,
+    /// Toward a VM that took nothing for [`port::STALL`].
+    vm_stalled: u64,
     /// Toward a VM that is not running.
     vm_gone: u64,
     /// Toward a VM, for another reason.
@@ -1308,21 +1311,19 @@ struct Drops {
 }
 
 impl Drops {
-    fn count_vm_failure(&mut self, error: &io::Error) {
-        match error.raw_os_error() {
-            Some(libc::EAGAIN | libc::ENOBUFS) => self.vm_full += 1,
-            Some(libc::ECONNREFUSED | libc::ENOENT) => self.vm_gone += 1,
-            _ => self.vm_other += 1,
-        }
-    }
-
     /// Log the counts if they changed since `reported`, which then holds them.
     fn report(&self, reported: &mut Self) {
         if self != reported {
             eprintln!(
-                "switch: dropped toward VMs {} (queue full), {} (not running), {} (other); \
-                 toward the gateway {} (queue full), {} (denied by policy)",
-                self.vm_full, self.vm_gone, self.vm_other, self.gateway_full, self.denied
+                "switch: dropped toward VMs {} (queue over its bound), {} (stalled), \
+                 {} (not running), {} (other); toward the gateway {} (queue full), \
+                 {} (denied by policy)",
+                self.vm_overflow,
+                self.vm_stalled,
+                self.vm_gone,
+                self.vm_other,
+                self.gateway_full,
+                self.denied
             );
             *reported = *self;
         }
@@ -1364,26 +1365,6 @@ impl Address {
 
     fn matches(&self, path: &[u8]) -> bool {
         self.path == path
-    }
-
-    /// Send `frame` here without waiting: a peer that is not running, or
-    /// whose queue is full, loses it, as a congested switch port would, and
-    /// `drops` counts it.
-    fn send(&self, socket: &OwnedFd, frame: &[u8], drops: &mut Drops) {
-        // SAFETY: frame and raw are valid for the lengths given.
-        let sent = unsafe {
-            libc::sendto(
-                socket.as_raw_fd(),
-                frame.as_ptr().cast(),
-                frame.len(),
-                libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
-                (&raw const self.raw).cast(),
-                self.length,
-            )
-        };
-        if sent < 0 {
-            drops.count_vm_failure(&io::Error::last_os_error());
-        }
     }
 }
 
@@ -1463,11 +1444,19 @@ struct Ready {
     socket: bool,
     /// The gateway's stream has something to read, or has closed.
     stream: bool,
+    /// The ports, by index, whose sockets have room for what they queue.
+    writable: Vec<usize>,
 }
 
-/// Wait up to `timeout` for a datagram on `socket` or for the gateway's
-/// `stream` to have something to read, or room for what is queued for it.
-fn wait(socket: &OwnedFd, stream: Option<&Stream>, timeout: Duration) -> Result<Ready> {
+/// How often the switch looks at ports with frames queued, so a stuck one
+/// is found within [`port::STALL`] of it.
+const QUEUED_TICK: Duration = Duration::from_millis(100);
+
+/// Wait for a datagram on `socket`, for the gateway's `stream` to have
+/// something to read or room for what is queued for it, or for room in a
+/// port's socket that has frames queued; up to [`TICK`], or
+/// [`QUEUED_TICK`] while any port has.
+fn wait(socket: &OwnedFd, stream: Option<&Stream>, ports: &[Port]) -> Result<Ready> {
     let mut polls = vec![libc::pollfd {
         fd: socket.as_raw_fd(),
         events: libc::POLLIN,
@@ -1484,6 +1473,23 @@ fn wait(socket: &OwnedFd, stream: Option<&Stream>, timeout: Duration) -> Result<
             revents: 0,
         });
     }
+    let fixed = polls.len();
+    let mut waiting = Vec::new();
+    for (index, port) in ports.iter().enumerate() {
+        if let Some(fd) = port.socket().filter(|_| port.wants_to_write()) {
+            waiting.push(index);
+            polls.push(libc::pollfd {
+                fd: fd.as_raw_fd(),
+                events: libc::POLLOUT,
+                revents: 0,
+            });
+        }
+    }
+    let timeout = if waiting.is_empty() {
+        TICK
+    } else {
+        QUEUED_TICK
+    };
     let millis = libc::c_int::try_from(timeout.as_millis()).unwrap_or(libc::c_int::MAX);
     let count = libc::nfds_t::try_from(polls.len()).unwrap_or(1);
     // SAFETY: poll is given polls.len() valid pollfds.
@@ -1495,11 +1501,19 @@ fn wait(socket: &OwnedFd, stream: Option<&Stream>, timeout: Duration) -> Result<
         }
         bail!("cannot poll the switch socket: {error}");
     }
+    let writable = waiting
+        .into_iter()
+        .zip(&polls[fixed..])
+        .filter(|(_, poll)| poll.revents & (libc::POLLOUT | libc::POLLERR | libc::POLLHUP) != 0)
+        .map(|(index, _)| index)
+        .collect();
     Ok(Ready {
         socket: polls[0].revents & libc::POLLIN != 0,
         stream: polls
             .get(1)
+            .filter(|_| fixed > 1)
             .is_some_and(|poll| poll.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0),
+        writable,
     })
 }
 
