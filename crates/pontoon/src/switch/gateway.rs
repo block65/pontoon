@@ -51,9 +51,9 @@ pub(super) const BATCH: usize = slirm::DEFAULT_ANSWER_HEADROOM;
 /// port's own share is `slirm`'s default, half of this.
 const MEMORY: usize = 128 << 20;
 /// Sockets the switch wants for flows, when the descriptor limit allows.
-const SOCKETS: usize = 4096;
+pub const SOCKETS: usize = 4096;
 /// Descriptors kept for the switch itself, besides one for each port.
-const RESERVED: usize = 64;
+pub const RESERVED: usize = 64;
 /// How often a relay held at a closed gate is looked at all the same, for
 /// the timers that need no room.
 const BLOCKED_LOOK: Duration = Duration::from_secs(1);
@@ -66,6 +66,14 @@ const DNS: u16 = 53;
 /// test reaches a server on the host. Only the user who starts pontoon can
 /// set it; a VM cannot.
 pub const ENV_REDIRECT: &str = "PONTOON_EGRESS_REDIRECT";
+
+/// The host's resolver file and the nameserver a gateway started now
+/// would carry `.254`'s DNS to, if the file names a usable one.
+#[must_use]
+pub fn host_nameserver() -> (std::path::PathBuf, Option<IpAddr>) {
+    let resolver = ResolverFile::system();
+    (resolver.path().to_owned(), resolver.nameserver())
+}
 
 /// `ENV_REDIRECT`'s value as the two addresses it names.
 #[must_use]

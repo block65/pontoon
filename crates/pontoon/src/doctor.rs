@@ -166,6 +166,45 @@ fn memlock_limits() -> (Option<u64>, Option<u64>) {
     (finite(limit.rlim_cur), finite(limit.rlim_max))
 }
 
+/// The hard limit on open descriptors; `None` when it is unlimited or cannot be read.
+fn descriptor_limit() -> Option<u64> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: limit is a valid rlimit for getrlimit to fill in.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) } != 0 {
+        return None;
+    }
+    (limit.rlim_max != libc::RLIM_INFINITY).then_some(limit.rlim_max)
+}
+
+/// Where the kernel keeps the groups that may open ping sockets.
+const PING_GROUP_RANGE: &str = "/proc/sys/net/ipv4/ping_group_range";
+
+/// Whether `range`, as [`PING_GROUP_RANGE`] holds it (`LOW HIGH`), covers one of `groups`.
+fn ping_range_covers(range: &str, groups: &[u32]) -> bool {
+    let mut bounds = range
+        .split_whitespace()
+        .map(|bound| bound.parse::<u32>().ok());
+    let (Some(Some(low)), Some(Some(high))) = (bounds.next(), bounds.next()) else {
+        return false;
+    };
+    groups.iter().any(|group| (low..=high).contains(group))
+}
+
+/// The groups this process is in: its effective one and its supplementary ones.
+fn own_groups() -> Vec<u32> {
+    let mut groups = vec![nix::unistd::getegid().as_raw()];
+    groups.extend(
+        nix::unistd::getgroups()
+            .unwrap_or_default()
+            .iter()
+            .map(|group| group.as_raw()),
+    );
+    groups
+}
+
 /// The report, line by line, and whether any check failed.
 struct Report<'a, W: Write> {
     out: &'a mut W,
@@ -569,8 +608,9 @@ impl<W: Write> Report<'_, W> {
         Ok(())
     }
 
-    /// Whether the egress gateway's passt is there, and at least
-    /// [`crate::switch::passt::MIN_PASST`]; reported either way.
+    /// With `PONTOON_GATEWAY=passt`: whether the egress gateway's passt is
+    /// there, and at least [`crate::switch::passt::MIN_PASST`]; reported
+    /// either way.
     fn passt(&mut self) -> Result<bool> {
         use crate::switch::passt::{ENV_PASST, FIN_PASST, MIN_PASST, passt_program, passt_version};
         let program = passt_program();
@@ -582,16 +622,19 @@ impl<W: Write> Report<'_, W> {
         };
         let label = if named {
             format!(
-                "passt at {} ({ENV_PASST}), the egress gateway",
+                "passt at {} ({ENV_PASST}), the egress gateway chosen by PONTOON_GATEWAY",
                 program.to_string_lossy()
             )
         } else {
-            "passt in PATH (the egress gateway)".to_owned()
+            "passt in PATH (the egress gateway chosen by PONTOON_GATEWAY)".to_owned()
         };
         self.check(
             &label,
             installed,
-            &format!("install passt, set {ENV_PASST}, or give egress networks `host: true`"),
+            &format!(
+                "install passt, set {ENV_PASST}, or leave {} unset for the built-in gateway",
+                crate::switch::ENV_GATEWAY
+            ),
         )?;
         if !installed {
             return Ok(false);
@@ -634,6 +677,79 @@ impl<W: Write> Report<'_, W> {
         Ok(true)
     }
 
+    /// What the built-in egress gateway needs of the host: a nameserver to
+    /// carry `.254`'s DNS to, and, short of failing, ping sockets and room
+    /// for its flows' sockets.
+    fn gateway(&mut self) -> Result<()> {
+        use crate::switch::gateway::{ENV_REDIRECT, RESERVED, SOCKETS, host_nameserver};
+        let (file, nameserver) = host_nameserver();
+        self.check(
+            &match nameserver {
+                Some(address) => {
+                    format!(
+                        "DNS at an egress network's .254 goes to the host's nameserver, {address}"
+                    )
+                }
+                None => format!(
+                    "a nameserver in {} (DNS at an egress network's .254)",
+                    file.display()
+                ),
+            },
+            nameserver.is_some(),
+            &format!(
+                "name the host's resolver in {}: `nameserver ADDRESS`",
+                file.display()
+            ),
+        )?;
+        let range = std::fs::read_to_string(PING_GROUP_RANGE).unwrap_or_default();
+        if ping_range_covers(&range, &own_groups()) {
+            self.check("ping from egress VMs (net.ipv4.ping_group_range)", true, "")?;
+        } else {
+            self.note(
+                &format!(
+                    "net.ipv4.ping_group_range is {:?}, which covers none of this user's groups: \
+                     ping from an egress VM to the internet gets no answer",
+                    range.trim()
+                ),
+                &[
+                    "sudo sysctl -w net.ipv4.ping_group_range='0 2147483647', and set it in \
+                   /etc/sysctl.conf to keep it"
+                        .to_owned(),
+                ],
+            )?;
+        }
+        let wanted = u64::try_from(SOCKETS + RESERVED).unwrap_or(u64::MAX);
+        match descriptor_limit() {
+            Some(limit) if limit < wanted => self.note(
+                &format!(
+                    "the hard limit on open files is {limit}: an egress network carries at most \
+                     {} flows at once, not {SOCKETS}",
+                    limit.saturating_sub(u64::try_from(RESERVED).unwrap_or(0))
+                ),
+                &[format!(
+                    "raise it to {wanted} or more: a nofile entry in /etc/security/limits.conf, \
+                     or LimitNOFILE= in the service that runs pontoon"
+                )],
+            )?,
+            _ => self.check(
+                &format!("open files allow an egress network's {SOCKETS} flows"),
+                true,
+                "",
+            )?,
+        }
+        if let Some(redirect) = std::env::var_os(ENV_REDIRECT).filter(|value| !value.is_empty()) {
+            self.note(
+                &format!(
+                    "{ENV_REDIRECT}={} is set: a switch started now connects flows for the \
+                     first address to the second (a test hook)",
+                    redirect.to_string_lossy()
+                ),
+                &[format!("unset {ENV_REDIRECT} outside load tests")],
+            )?;
+        }
+        Ok(())
+    }
+
     fn network(&mut self, project: &Project) -> Result<()> {
         self.heading("doctor: network")?;
         let compose = &project.compose;
@@ -648,14 +764,21 @@ impl<W: Write> Report<'_, W> {
                 .socket_networks()
                 .any(|net| compose.network_flag(net, "egress"))
             {
-                let installed = self.passt()?;
-                if installed {
-                    self.check(
-                        "passt starts (it sandboxes itself in unprivileged user namespaces)",
-                        crate::switch::passt::passt_starts().is_ok(),
-                        "allow unprivileged user namespaces (on Ubuntu, AppArmor restricts them), \
-                         or give egress networks `host: true`",
-                    )?;
+                if crate::switch::passt_chosen() {
+                    let installed = self.passt()?;
+                    if installed {
+                        self.check(
+                            "passt starts (it sandboxes itself in unprivileged user namespaces)",
+                            crate::switch::passt::passt_starts().is_ok(),
+                            &format!(
+                                "allow unprivileged user namespaces (on Ubuntu, AppArmor restricts \
+                                 them), or leave {} unset for the built-in gateway",
+                                crate::switch::ENV_GATEWAY
+                            ),
+                        )?;
+                    }
+                } else {
+                    self.gateway()?;
                 }
             }
             let queue = std::fs::read_to_string(MAX_DGRAM_QLEN)
@@ -717,5 +840,19 @@ impl<W: Write> Report<'_, W> {
             "give the host a default route, and make its boot wait for one before `network up` \
              (ifupdown: `auto`, not `allow-hotplug`); then run `sudo pontoon network up` again",
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_ping_range_covers_a_group_within_its_bounds_and_the_kernels_default_covers_none() {
+        assert!(!ping_range_covers("1\t0\n", &[0, 1, 1000]), "the default");
+        assert!(ping_range_covers("0\t2147483647\n", &[1000]));
+        assert!(ping_range_covers("100 100", &[1000, 100]));
+        assert!(!ping_range_covers("100 999", &[1000]));
+        assert!(!ping_range_covers("", &[0]));
     }
 }
