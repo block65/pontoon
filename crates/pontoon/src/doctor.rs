@@ -570,15 +570,15 @@ impl<W: Write> Report<'_, W> {
     }
 
     /// Whether the egress gateway's passt is there, and at least
-    /// [`crate::switch::MIN_PASST`]; reported either way.
+    /// [`crate::switch::passt::MIN_PASST`]; reported either way.
     fn passt(&mut self) -> Result<bool> {
-        use crate::switch::{ENV_PASST, FIN_PASST, MIN_PASST, passt_program, passt_version};
+        use crate::switch::passt::{ENV_PASST, FIN_PASST, MIN_PASST, passt_program, passt_version};
         let program = passt_program();
         let named = std::env::var_os(ENV_PASST).is_some_and(|path| !path.is_empty());
         let installed = if named {
             std::path::Path::new(&program).is_file()
         } else {
-            on_path(crate::switch::PASST)
+            on_path(crate::switch::passt::PASST)
         };
         let label = if named {
             format!(
@@ -651,7 +651,7 @@ impl<W: Write> Report<'_, W> {
                 if installed {
                     self.check(
                         "passt starts (it sandboxes itself in unprivileged user namespaces)",
-                        crate::switch::passt_starts().is_ok(),
+                        crate::switch::passt::passt_starts().is_ok(),
                         "allow unprivileged user namespaces (on Ubuntu, AppArmor restricts them), \
                          or give egress networks `host: true`",
                     )?;

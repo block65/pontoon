@@ -118,7 +118,7 @@ impl Project {
             .filter(|&pid| {
                 parent_pid(pid) == Some(switch)
                     && std::fs::read_to_string(format!("/proc/{pid}/comm"))
-                        .is_ok_and(|comm| comm.starts_with(crate::switch::PASST))
+                        .is_ok_and(|comm| comm.starts_with(crate::switch::passt::PASST))
             })
             .collect();
         // The network's own passt, for UDP, ICMP and ARP, before a VM's TCP one.
