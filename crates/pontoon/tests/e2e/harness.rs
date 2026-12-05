@@ -23,6 +23,12 @@ use serde_json::Value;
 
 /// The environment variable that opts a run into real VMs.
 const OPT_IN: &str = "PONTOON_E2E";
+/// Set, the examples' images and the kernel are used as they are found and
+/// nothing is built: a host with no docker runs what another host built.
+const PREBUILT: &str = "PONTOON_E2E_PREBUILT";
+/// The directory holding `examples/` and `target/examples/`, when it is not
+/// the checkout this test was built in.
+const ROOT: &str = "PONTOON_E2E_ROOT";
 
 /// Healthy-path budgets: the slack a ~1 s microVM boot gets. A step that
 /// needs longer has found a problem.
@@ -41,6 +47,9 @@ const MIN_AVAILABLE_KB: u64 = 15 * 1024;
 pub static SERIAL: Mutex<()> = Mutex::new(());
 
 pub fn repo_root() -> PathBuf {
+    if let Some(root) = std::env::var_os(ROOT).filter(|root| !root.is_empty()) {
+        return PathBuf::from(root);
+    }
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
@@ -85,14 +94,19 @@ pub fn unavailable() -> Option<String> {
     {
         return Some(format!("needs {qemu}"));
     }
-    if !Command::new("docker")
-        .arg("info")
-        .output()
-        .is_ok_and(|out| out.status.success())
+    if !prebuilt()
+        && !Command::new("docker")
+            .arg("info")
+            .output()
+            .is_ok_and(|out| out.status.success())
     {
         return Some("needs a docker daemon this user can reach".to_owned());
     }
     None
+}
+
+fn prebuilt() -> bool {
+    std::env::var_os(PREBUILT).is_some_and(|value| !value.is_empty())
 }
 
 /// Run `cmd`, feeding it `input`, killing it once `timeout` passes.
@@ -167,6 +181,12 @@ pub struct Range {
 impl Range {
     /// Build and bring up `examples/<example>`, or say why this host cannot and return `None`.
     pub fn up(example: &'static str) -> Option<Self> {
+        Self::up_with(example, &[])
+    }
+
+    /// [`Range::up`], with `env` in the environment of its `pontoon up`,
+    /// which the network's switch then has too.
+    pub fn up_with(example: &'static str, env: &[(&str, &str)]) -> Option<Self> {
         if let Some(reason) = unavailable() {
             println!("skipped {example}: {reason}");
             return None;
@@ -209,11 +229,13 @@ impl Range {
             .expect("`pontoon config` prints JSON");
         // Examples share the kernel in the cache; build-kernel writes it where defaults.kernel points.
         let kernel = range.cfg["defaults"]["kernel"].as_str().map(PathBuf::from);
-        if kernel.is_none_or(|kernel| !kernel.exists()) {
-            range.pontoon_with(&["build-kernel"], &[], BUILD_TIMEOUT);
+        if !prebuilt() {
+            if kernel.is_none_or(|kernel| !kernel.exists()) {
+                range.pontoon_with(&["build-kernel"], &[], BUILD_TIMEOUT);
+            }
+            range.pontoon_with(&["build"], &[], BUILD_TIMEOUT);
         }
-        range.pontoon_with(&["build"], &[], BUILD_TIMEOUT);
-        range.up_output = range.report_with(&["up"], &[], UP_TIMEOUT);
+        range.up_output = range.report_with(&["up"], env, UP_TIMEOUT);
         Some(range)
     }
 

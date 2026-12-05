@@ -59,6 +59,41 @@ integration *names: build
     for n in {{names}}; do filters+=("${n//-/_}::"); done
     PONTOON_E2E=1 PONTOON_BIN={{bin}} cargo test -q --locked --test e2e -- --nocapture "${filters[@]}"
 
+# Run the load tests of the built-in egress gateway (L1 to L8), all or the named ones, e.g. `just e2e-load l5` (needs KVM, QEMU and docker; passt for L8)
+e2e-load *names: build
+    #!/usr/bin/env bash
+    set -euo pipefail
+    filters=()
+    for n in {{names}}; do filters+=("egress_load::${n}_"); done
+    [ ${#filters[@]} -gt 0 ] || filters=("egress_load::")
+    PONTOON_E2E=1 PONTOON_BIN={{bin}} cargo test -q --locked --test e2e -- --ignored --nocapture --test-threads 1 "${filters[@]}"
+
+# Pack the load tests for a host with neither cargo nor docker: the static binaries, the example with its built images, and the kernel
+e2e-load-kit: build
+    #!/usr/bin/env bash
+    set -euo pipefail
+    kit={{justfile_directory()}}/target/egress-load-kit
+    rm -rf "$kit" "$kit.tar.gz"
+    mkdir -p "$kit/bin" "$kit/examples" "$kit/target/examples"
+    tests=$(cargo test -q --locked --no-run --test e2e --target {{musl_target}} --message-format=json \
+        | sed -n 's/.*"executable":"\([^"]*\/e2e-[^"]*\)".*/\1/p' | tail -1)
+    cp {{bin}} "$kit/bin/pontoon"
+    cp "$tests" "$kit/bin/e2e"
+    (cd examples/egress-load && {{bin}} build)
+    kernel=$(cd examples/egress-load && {{bin}} config | sed -n 's/.*"kernel": *"\([^"]*\)".*/\1/p' | head -1)
+    [ -f "$kernel" ] || (cd examples/egress-load && {{bin}} build-kernel)
+    # The kernel keeps its place in the cache, which the run names as XDG_CACHE_HOME.
+    key=$(basename "$(dirname "$kernel")")
+    mkdir -p "$kit/cache/pontoon/kernel/$key"
+    cp "$kernel" "$kit/cache/pontoon/kernel/$key/"
+    cp -r examples/egress-load "$kit/examples/"
+    cp -r target/examples/egress-load "$kit/target/examples/"
+    rm -rf "$kit/target/examples/egress-load/check-logs"
+    cp crates/pontoon/tests/e2e/egress-load-kit.sh "$kit/run.sh"
+    tar -C "$(dirname "$kit")" -czf "$kit.tar.gz" "$(basename "$kit")"
+    ls -l "$kit.tar.gz"
+    sha256sum "$kit.tar.gz"
+
 # Rewrite the golden files from what pontoon produces now, after an intended change
 goldens:
     PONTOON_UPDATE_GOLDENS=1 cargo test -q --locked --test golden

@@ -1,0 +1,10 @@
+# curl for the downloads, python3 for the probe and the held connections.
+packages:
+  - curl
+  - python3
+configs:
+  - opt/load/dl.sh
+  - opt/load/probe.py
+  - opt/load/hold.py
+  - opt/load/flood.py
+  - opt/load/gro_off.py

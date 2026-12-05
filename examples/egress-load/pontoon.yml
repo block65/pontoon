@@ -1,0 +1,46 @@
+# yaml-language-server: $schema=../../schemas/project.schema.json
+build:
+  directory: ../../target/examples/egress-load
+
+defaults:
+  alpine: "3.21"
+
+# The load tests' topology: three VMs behind one egress gateway. The subnet
+# is PONTOON_E2E_LOAD_NET's /24 (its first three octets), for a host where
+# 10.20.14.0/24 is taken.
+networks:
+  uplink:
+    subnet: ${PONTOON_E2E_LOAD_NET:-10.20.14}.0/24
+    egress: true
+
+services:
+  # The slow reader: its downloads are rate-limited in the guest, and its
+  # capture is what the resend check reads.
+  slow:
+    memory: 256m
+    cpus: 2
+    layers: [base, load]
+    networks:
+      uplink:
+        ipv4_address: ${PONTOON_E2E_LOAD_NET:-10.20.14}.10
+        gateway: ${PONTOON_E2E_LOAD_NET:-10.20.14}.254
+        capture: {snaplen: 128}
+  # The second VM: lookups, held connections, the flood, the unthrottled flow.
+  other:
+    memory: 384m
+    cpus: 1
+    layers: [base, load]
+    networks:
+      uplink:
+        ipv4_address: ${PONTOON_E2E_LOAD_NET:-10.20.14}.20
+        gateway: ${PONTOON_E2E_LOAD_NET:-10.20.14}.254
+  # The VM whose QEMU is stopped mid-download.
+  halted:
+    memory: 128m
+    cpus: 1
+    layers: [base, load]
+    networks:
+      uplink:
+        ipv4_address: ${PONTOON_E2E_LOAD_NET:-10.20.14}.30
+        gateway: ${PONTOON_E2E_LOAD_NET:-10.20.14}.254
+        capture: {snaplen: 128}

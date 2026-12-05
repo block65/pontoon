@@ -4,6 +4,7 @@ The `e2e` test target drives the pontoon CLI against each topology in
 `examples/`: it builds the example, brings it up, checks it through `pontoon`
 commands, the guests and their packet captures, and takes it down. One module
 per example; `harness.rs` holds the lifecycle and `pcap.rs` reads captures.
+The load tests of the egress gateway are apart: see [egress-load](#egress-load).
 
 ```sh
 just integration              # every example
@@ -75,6 +76,44 @@ else (port 22 is closed); brought up again with `PONTOON_EGRESS_REDIRECT`
 set, the VM downloads 32 MB byte-exact from a server on the host's loopback,
 which the hook connects a public address to. Needs the host to reach the
 internet.
+
+## egress-load
+
+The load tests of the built-in gateway, in `egress_load.rs`. They are ignored
+in `just integration` and run with `just e2e-load` (all, about 35 minutes)
+or `just e2e-load l5 l8` (the named ones). Three VMs behind one gateway reach
+a server the test runs on the host's loopback (`load_server.rs`: HTTP and a
+DNS responder on one port) through `PONTOON_EGRESS_REDIRECT`, so none needs
+the internet. Each test prints its figures on lines that start `egress-load`.
+
+| Test | Load | Passes when |
+|---|---|---|
+| `l1` | 6 parallel 64 MB downloads to a VM reading at 2 MB/s; a lookup each second from it and from a second VM | every lookup answered within 1 s; every download byte-exact; the switch's overflow, stall and refusal counts zero; the resend check |
+| `l2` | the same with 30 downloads | as `l1`; no download idle for more than 5 s with its window open, none idle to the end of the capture |
+| `l3` | `l1`, while a third VM's QEMU is stopped for 30 s in the middle of its 6 downloads (64 MiB each, sent at 1 MB/s, so its windows are open and data is on its way to it) | the two running VMs meet `l1` (but for the stall count); the stopped VM's downloads finish byte-exact, none of its flows is reset, and the switch counted what it dropped for it |
+| `l4` | 30 parallel 4 MiB downloads with no length (HTTP/1.0), 2 MB/s in all | each has the full body and ends with FIN, none reset; the resend check |
+| `l5` | 1000 connections from one VM held 20 s and closed, three times against one switch; then once with an unread 1 MiB answer behind each | all 1000 open each time; the switch's RSS under 96 MiB while open; 90 % of the growth returned after the first close; after the third close no more than 2 MiB above the first; its descriptors back to the starting count; with data held, RSS within the gateway's memory account of the start |
+| `l6` | one VM sends UDP datagrams as fast as it can while another downloads 1 GiB | the download keeps half its rate without the flood; the resend check |
+| `l7` | 6 downloads of 512 KiB to a VM reading at 32 KiB/s in all; lookups as `l1` | byte-exact; lookups within 1 s; no data segment resent |
+| `l8` | one unthrottled 1 GiB download, three times | the built-in gateway's mean is at least 90 % of passt's on the same host and path; the figures with 32 KiB and 256 KiB buffers (`PONTOON_EGRESS_BUFFER`) are printed beside it. Needs `passt` |
+
+The resend check reads the slow reader's capture (`pcap.rs`, `sent_by`): per
+flow it follows the highest sequence the gateway has sent and counts the data
+segments at or below it, and the test fails on more than 3 for each segment
+the guest counted as dropped (`TCPRcvQDrop`, with its out-of-order, zero-window
+and backlog drops), so a guest that dropped nothing must see none. A one-octet
+window probe sent again while the window is zero is counted apart. The slow
+reader's interface has GRO off, because a guest counts a dropped GRO packet
+once however many segments it held; `PONTOON_E2E_LOAD_GRO=1` leaves it on.
+
+`PONTOON_E2E_LOAD_NET` (default `10.20.14`) gives the VMs another /24 and
+`PONTOON_E2E_LOAD_PORT` the server a fixed port. `PONTOON_E2E_LOAD_KEEP=DIR`
+copies the captures read to `DIR`. `PONTOON_E2E_LOAD_MB` shortens the 64 MB
+downloads while a test is being worked on.
+
+`just e2e-load-kit` packs the tests for a host with neither cargo nor docker
+(`target/egress-load-kit.tar.gz`: static binaries, the example with its built
+images, the kernel, and `run.sh`, which takes the same test names).
 
 ## github-runner
 

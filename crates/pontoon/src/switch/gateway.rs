@@ -67,6 +67,11 @@ const DNS: u16 = 53;
 /// set it; a VM cannot.
 pub const ENV_REDIRECT: &str = "PONTOON_EGRESS_REDIRECT";
 
+/// A test hook: the size in bytes of each connection's two buffers, in place
+/// of `slirm`'s default, read when the switch starts, so a load test
+/// measures the throughput another size gives.
+pub const ENV_BUFFER: &str = "PONTOON_EGRESS_BUFFER";
+
 /// The host's resolver file and the nameserver a gateway started now
 /// would carry `.254`'s DNS to, if the file names a usable one.
 #[must_use]
@@ -290,6 +295,7 @@ impl Gateway {
         let address = slirm::Cidr::new(IpAddr::V4(gateway_address(subnet)), subnet.prefix)
             .map_err(|error| anyhow!("the gateway's address: {error}"))?;
         let now = clock.now();
+        let buffer = buffer_from_environment();
         let mut lanes = Vec::with_capacity(ports);
         for port in 0..ports {
             let mut config = RelayConfig::new(address);
@@ -297,6 +303,10 @@ impl Gateway {
             // One VM behind each port: it may hold every slot of its relay.
             config.terminator.source_share_divisor = 1;
             config.terminator.reassembly_source_divisor = 1;
+            if let Some(buffer) = buffer {
+                config.terminator.receive_buffer = buffer;
+                config.terminator.transmit_buffer = buffer;
+            }
             let relay = Relay::with_account(
                 Box::new(Ethernet::new(gateway_address(subnet), GATEWAY_MAC, MTU)),
                 config,
@@ -577,6 +587,21 @@ fn redirect_from_environment() -> Option<(SocketAddr, SocketAddr)> {
         ),
     }
     redirect
+}
+
+/// [`ENV_BUFFER`] as set, said in the log: it is a test hook.
+fn buffer_from_environment() -> Option<usize> {
+    let text = std::env::var(ENV_BUFFER)
+        .ok()
+        .filter(|text| !text.is_empty())?;
+    let buffer = text.parse().ok().filter(|bytes| *bytes > 0);
+    match buffer {
+        Some(bytes) => eprintln!(
+            "switch: warning: {ENV_BUFFER} is set: each connection's buffers are {bytes} bytes (a test hook)"
+        ),
+        None => eprintln!("switch: warning: {ENV_BUFFER}={text} is not a size in bytes; ignored"),
+    }
+    buffer
 }
 
 /// Raise the soft limit on open descriptors toward `wanted`, as far as the

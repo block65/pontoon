@@ -15,6 +15,7 @@ configuration design is in
 | `cache-cluster` | Cache cluster |
 | `nat-office` | A VM routing an office network out through another (NAT in the guest) |
 | `egress` | One VM on an `egress: true` network: public IPv4 and host-resolved DNS through the switch's gateway, the host denied |
+| `egress-load` | Three VMs behind one egress gateway, with the guest scripts of the gateway's load tests (`just e2e-load`) |
 | `debian` | One VM on `debian:trixie-slim`: the stdlib init on Debian's own userland, no busybox, egress, a seeded volume and a guest reset ending QEMU |
 | `github-runner` | The stdlib `github-runner` layer with a stand-in `run.sh`: an ephemeral runner whose exit ends its VM, on a scratch disk |
 | `two-sites` | Networks joined through routers |
