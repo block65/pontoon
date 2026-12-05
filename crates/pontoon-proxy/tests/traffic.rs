@@ -1143,6 +1143,25 @@ fn the_flow_protocol_is_out_of_reach_of_consumers_and_of_other_versions() -> Res
             "{destination} reached the flow protocol: {head}{body}"
         );
     }
+    // Nor through a tunnel passed unread, which the proxy opens itself.
+    let scoped_consumer = format!("reach-{}", &token()?[..8]);
+    let mut scoped = registration(&scoped_consumer, &json!([]));
+    scoped["intercept"] = json!(["example.test"]);
+    proxy.register(CONSUMER_B, &scoped, &BTreeMap::new())?;
+    for host in ["127.0.0.1", "localhost", "[::ffff:127.0.0.1]"] {
+        let (_, mut tunnel) = connect_raw(&proxy, CONSUMER_B, host, flows_port)?;
+        tunnel.set_read_timeout(Some(TIMEOUT))?;
+        let hello = ClientMessage {
+            request_id: 1,
+            request: Some(client_message::Request::Hello(Hello { version: VERSION })),
+        };
+        // The write may fail once the proxy has closed the tunnel.
+        let _ = write_frame(&mut tunnel, &hello);
+        ensure!(
+            !matches!(read_frame::<ServerMessage>(&mut tunnel), Ok(Some(_))),
+            "a tunnel to {host} reached the flow protocol"
+        );
+    }
     // A client of another version is told so, and nothing else.
     let mut stream = TcpStream::connect(proxy.flows)?;
     stream.set_read_timeout(Some(TIMEOUT))?;

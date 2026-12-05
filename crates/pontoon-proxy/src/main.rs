@@ -146,13 +146,21 @@ impl Service<Uri> for Guarded {
         let flows_port = self.flows_port;
         Box::pin(async move {
             let stream = connecting.await?;
-            let peer = stream.inner().peer_addr()?;
-            if flows_port == Some(peer.port()) && peer.ip().to_canonical().is_loopback() {
-                return Err("the proxy's own flow protocol is not a destination".into());
+            if is_flow_protocol(stream.inner().peer_addr()?, flows_port) {
+                return Err(FLOW_PROTOCOL_REFUSED.into());
             }
             Ok(stream)
         })
     }
+}
+
+/// The refusal of a connection that reached the proxy's own flow protocol.
+const FLOW_PROTOCOL_REFUSED: &str = "the proxy's own flow protocol is not a destination";
+
+/// Whether a connection that reached `peer` reached the flow protocol, served
+/// on loopback at `flows_port`.
+fn is_flow_protocol(peer: SocketAddr, flows_port: Option<u16>) -> bool {
+    flows_port == Some(peer.port()) && peer.ip().to_canonical().is_loopback()
 }
 
 /// Which attachment a connection, and every event about it, belongs to:
@@ -413,7 +421,12 @@ impl State {
             }
             Ok(registration) if !registration.intercepts(&destination.host) => {
                 if registration.credentials.is_empty() {
-                    return tunnel::pass(connection, request, destination);
+                    return tunnel::pass(
+                        connection,
+                        request,
+                        destination,
+                        self.settings.flows.map(|flows| flows.port()),
+                    );
                 }
                 let denial =
                     Denial::forbidden("destination not intercepted, and sentinels must be seen");

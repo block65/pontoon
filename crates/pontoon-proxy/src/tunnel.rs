@@ -10,14 +10,18 @@ use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use tracing::{info, warn};
 
-use crate::{Connection, Destination, ProxyBody, response};
+use crate::{
+    Connection, Destination, FLOW_PROTOCOL_REFUSED, ProxyBody, is_flow_protocol, response,
+};
 
 /// Answer `request`'s CONNECT and relay its tunnel to `destination` unread,
-/// logging the bytes each way once it closes.
+/// logging the bytes each way once it closes. A tunnel that reaches the flow
+/// protocol, on loopback at `flows_port`, is closed before anything passes.
 pub fn pass(
     connection: Arc<Connection>,
     request: Request<Incoming>,
     destination: Destination,
+    flows_port: Option<u16>,
 ) -> Response<ProxyBody> {
     let upgrade = hyper::upgrade::on(request);
     tokio::spawn(async move {
@@ -26,6 +30,12 @@ pub fn pass(
             let mut upstream =
                 tokio::net::TcpStream::connect((destination.host.as_str(), destination.port))
                     .await?;
+            if is_flow_protocol(upstream.peer_addr()?, flows_port) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    FLOW_PROTOCOL_REFUSED,
+                ));
+            }
             let mut client = TokioIo::new(upgrade.await.map_err(std::io::Error::other)?);
             tokio::io::copy_bidirectional(&mut client, &mut upstream).await
         }
