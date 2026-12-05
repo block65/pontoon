@@ -737,6 +737,21 @@ impl<W: Write> Report<'_, W> {
                 "",
             )?,
         }
+        match crate::switch::sandbox::landlock_abi() {
+            Some(abi) => self.check(
+                &format!(
+                    "an egress switch confines itself (Landlock ABI {abi}; no seccomp filter yet): {}",
+                    crate::switch::sandbox::describe(abi)
+                ),
+                true,
+                "",
+            )?,
+            None => self.note(
+                "this kernel offers no Landlock (5.13 or later, with landlock among its \
+                 security modules), so an egress switch does not confine itself",
+                &[],
+            )?,
+        }
         if let Some(redirect) = std::env::var_os(ENV_REDIRECT).filter(|value| !value.is_empty()) {
             self.note(
                 &format!(

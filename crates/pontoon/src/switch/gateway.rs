@@ -329,6 +329,11 @@ impl Gateway {
         })
     }
 
+    /// The host's resolver file, which the gateway rereads.
+    pub(super) fn resolver_file(&self) -> &std::path::Path {
+        self.resolver.path()
+    }
+
     /// The descriptor that is readable when a socket of a flow has
     /// something for [`Gateway::service`].
     pub(super) fn poll_fd(&self) -> RawFd {

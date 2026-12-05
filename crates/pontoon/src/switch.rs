@@ -51,6 +51,7 @@ use crate::egress;
 pub mod gateway;
 pub mod passt;
 mod port;
+pub mod sandbox;
 use crate::hostnet::{self, Cidr};
 use crate::netlink::Netlink;
 use gateway::Gateway;
@@ -900,6 +901,7 @@ fn run(args: &[OsString]) -> Result<()> {
         options.project,
         ports.len()
     );
+    confine(&options, uplink.as_ref());
     let batch = uplink.as_ref().map_or(BATCH, Uplink::batch);
     let mut refreshed = Instant::now();
     let mut buffer = vec![0_u8; FRAME_MAX];
@@ -953,6 +955,44 @@ fn run(args: &[OsString]) -> Result<()> {
             }
             refreshed = Instant::now();
         }
+    }
+}
+
+/// The directory the switch's own files and every port's socket are under:
+/// the project's runtime directory.
+fn runtime_root(options: &Options) -> PathBuf {
+    let mut root = options.dir.clone();
+    for port in &options.ports {
+        while !port.starts_with(&root) && root.pop() {}
+    }
+    root
+}
+
+/// Confine the switch of a built-in gateway, its sockets open, to what it
+/// still needs ([`sandbox`]), and say in the log what that came to. A passt
+/// gateway is a process the switch starts, and starts again; an export's
+/// switch reads other projects' sockets: neither is confined.
+fn confine(options: &Options, uplink: Option<&Uplink>) {
+    let Some(Uplink::BuiltIn(gateway)) = uplink else {
+        return;
+    };
+    if options.segment.is_some() {
+        return;
+    }
+    let allowed = sandbox::Allowed {
+        runtime: vec![runtime_root(options)],
+        read: sandbox::resolver_directories(gateway.resolver_file()),
+    };
+    let confined = sandbox::confine(&allowed);
+    match confined.landlock {
+        Some(abi) => eprintln!(
+            "switch: confined (Landlock ABI {abi}): {}",
+            sandbox::describe(abi)
+        ),
+        None if confined.no_new_privs => {
+            eprintln!("switch: not confined by Landlock, which this kernel does not offer");
+        }
+        None => eprintln!("switch: not confined: the kernel refused no_new_privs"),
     }
 }
 
