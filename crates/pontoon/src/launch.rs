@@ -823,6 +823,11 @@ fn launch_vm(
     for directory in [&dir, &dir.join("share"), &state] {
         ensure_dir(directory, owner)?;
     }
+    for socket in project.vm_port_sockets(vm)? {
+        if let Some(ports) = socket.parent() {
+            ensure_dir(ports, owner)?;
+        }
+    }
     booted::write_guest_env(project, vm, owner)?;
     crate::boot::write_guest_boot(project, vm, owner)?;
     match delivery {

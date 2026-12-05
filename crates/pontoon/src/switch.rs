@@ -959,14 +959,16 @@ fn run(args: &[OsString]) -> Result<()> {
     }
 }
 
-/// The directory the switch's own files and every port's socket are under:
-/// the project's runtime directory.
-fn runtime_root(options: &Options) -> PathBuf {
-    let mut root = options.dir.clone();
-    for port in &options.ports {
-        while !port.starts_with(&root) && root.pop() {}
+/// The directories the ports' sockets are in: for an egress network its
+/// ports directory, which holds nothing else.
+fn port_directories(options: &Options) -> Vec<PathBuf> {
+    let mut directories: Vec<PathBuf> = Vec::new();
+    for directory in options.ports.iter().filter_map(|port| port.parent()) {
+        if !directories.iter().any(|known| known == directory) {
+            directories.push(directory.to_owned());
+        }
     }
-    root
+    directories
 }
 
 /// Confine the switch of a built-in gateway, its sockets open, to what it
@@ -981,7 +983,7 @@ fn confine(options: &Options, uplink: Option<&Uplink>) {
         return;
     }
     let allowed = sandbox::Allowed {
-        runtime: vec![runtime_root(options)],
+        connect: port_directories(options),
         read: sandbox::resolver_directories(gateway.resolver_file()),
     };
     let confined = sandbox::confine(&allowed);

@@ -366,12 +366,12 @@ impl Project {
                     })
                     .map(|(iface, _)| iface)
                     .chain(networks..networks + attached)
-                    .map(|iface| format!("net{iface}.sock"));
-                for socket in ["console.sock".to_owned(), "agent.sock".to_owned()]
+                    .filter_map(|iface| self.vm_socket(vm, iface).ok());
+                for path in ["console.sock", "agent.sock"]
                     .into_iter()
+                    .map(|socket| run_dir.join(vm).join(socket))
                     .chain(interfaces)
                 {
-                    let path = run_dir.join(vm).join(socket);
                     if path.as_os_str().len() > UNIX_PATH_MAX {
                         problems.push(format!(
                             "socket path {} exceeds {UNIX_PATH_MAX} bytes — use a shorter project or VM name",

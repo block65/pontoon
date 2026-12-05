@@ -60,12 +60,62 @@ impl Project {
         Ok(self.run_dir()?.join(NET_DIR))
     }
 
-    /// The socket `vm`'s QEMU binds for its `iface`th interface.
+    /// The directory that holds the VMs' sockets on egress network
+    /// `network` and nothing else: its switch, which reads frames from
+    /// untrusted VMs, is confined to connecting to Unix sockets there
+    /// ([`crate::switch::sandbox`]), so no VM's monitor, agent or console
+    /// socket may be beside them. It is the network's, not a VM's: a VM's
+    /// own directory goes with `down`, and a rule on a directory that was
+    /// made again would not hold for the running switch.
+    ///
+    /// # Errors
+    /// As [`Project::net_dir`].
+    pub fn ports_dir(&self, network: &str) -> Result<PathBuf> {
+        Ok(self.net_dir()?.join(format!("{network}.ports")))
+    }
+
+    /// Whether `network` is a socket network with egress: one whose VMs'
+    /// sockets are in its [`Project::ports_dir`].
+    fn has_ports_dir(&self, network: &str) -> bool {
+        self.compose.network_flag(network, "egress")
+            && !self.compose.network_flag(network, "host")
+            && self.compose.link(network).is_none()
+    }
+
+    /// The socket `vm`'s QEMU binds for its `iface`th interface: in the
+    /// network's [`Project::ports_dir`] on an egress network, else
+    /// `net<iface>.sock` in the VM's runtime directory.
     ///
     /// # Errors
     /// As [`Project::net_dir`].
     pub fn vm_socket(&self, vm: &str, iface: usize) -> Result<PathBuf> {
-        Ok(self.vm_dir(vm)?.join(format!("net{iface}.sock")))
+        let network = self
+            .compose
+            .services
+            .get(vm)
+            .and_then(Node::as_map)
+            .and_then(|svc| crate::compose::attachments(svc).nth(iface))
+            .map(|(network, _)| network)
+            .filter(|network| self.has_ports_dir(network));
+        match network {
+            Some(network) => Ok(self.ports_dir(network)?.join(format!("{vm}.sock"))),
+            None => Ok(self.vm_dir(vm)?.join(format!("net{iface}.sock"))),
+        }
+    }
+
+    /// The sockets `vm`'s QEMU binds outside the VM's own runtime
+    /// directory, which do not go with it: those on egress networks.
+    ///
+    /// # Errors
+    /// As [`Project::net_dir`].
+    pub fn vm_port_sockets(&self, vm: &str) -> Result<Vec<PathBuf>> {
+        let Some(svc) = self.compose.services.get(vm).and_then(Node::as_map) else {
+            return Ok(Vec::new());
+        };
+        crate::compose::attachments(svc)
+            .filter(|(network, _)| self.has_ports_dir(network))
+            .map(|(network, _)| Ok(self.ports_dir(network)?.join(format!("{vm}.sock"))))
+            .collect()
     }
 
     /// Where `vm`'s QEMU sends its frames on socket network `network`: the
@@ -236,6 +286,10 @@ impl Project {
         for network in networks {
             let options = self.switch_options(network)?;
             ensure_dir(&options.dir, owner)?;
+            if options.egress.is_some() {
+                // There before the switch confines itself to it.
+                ensure_dir(&self.ports_dir(network)?, owner)?;
+            }
             // Held until this launch has started the switch, or found one running.
             let _starting = StartLock::take(&options.files().start_lock)?;
             if let Some(pid) = self.switch_pid(network) {

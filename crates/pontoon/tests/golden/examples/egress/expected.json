@@ -57,7 +57,7 @@
         "--egress",
         "10.20.12.0/24",
         "--",
-        "{run_root}/egress/egress-client/net0.sock"
+        "{run_root}/egress/.net/uplink.ports/egress-client.sock"
       ]
     },
     "vms": {
@@ -121,7 +121,7 @@
       "-device",
       "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
       "-netdev",
-      "dgram,id=net0,local.type=unix,local.path={run_root}/egress/egress-client/net0.sock,remote.type=unix,remote.path={run_root}/egress/.net/uplink.sock",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/egress/.net/uplink.ports/egress-client.sock,remote.type=unix,remote.path={run_root}/egress/.net/uplink.sock",
       "-device",
       "virtio-net-device,netdev=net0,mac=52:54:00:00:00:00",
       "-append",

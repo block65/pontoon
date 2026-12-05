@@ -514,7 +514,8 @@ impl Range {
     /// `pontoon ps` reports each network carried as the topology implies: a
     /// link by its socket pair, a network of one or two VMs without egress by
     /// the VMs' own sockets, any other by a running switch. Each VM interface
-    /// on a socket network is a socket in that VM's runtime directory.
+    /// on a socket network is a socket in that VM's runtime directory, or on
+    /// an egress network in the network's ports directory.
     pub fn assert_wiring(&mut self) {
         let ps = self.report(&["ps"]);
         for (net, cfg) in self.cfg["networks"].as_object().expect("networks") {
@@ -563,10 +564,15 @@ impl Range {
                 assert_eq!(line, "direct (sockets)", "{net}");
             }
             for vm in &members {
-                let socket = self
-                    .run_dir
-                    .join(vm)
-                    .join(format!("net{}.sock", self.net_index(vm, net)));
+                // An egress network's are in a directory of their own,
+                // which its switch is confined to.
+                let socket = if cfg["egress"].as_bool() == Some(true) {
+                    self.run_dir.join(format!(".net/{net}.ports/{vm}.sock"))
+                } else {
+                    self.run_dir
+                        .join(vm)
+                        .join(format!("net{}.sock", self.net_index(vm, net)))
+                };
                 assert!(
                     socket.exists(),
                     "{vm} has no socket {} on {net}",

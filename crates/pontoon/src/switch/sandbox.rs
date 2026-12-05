@@ -6,12 +6,17 @@
 //! offers:
 //!
 //! - `PR_SET_NO_NEW_PRIVS`: nothing it could execute gains privilege;
-//! - Landlock: of the filesystem it reads only what it is told to (its
-//!   project's runtime directory, where it also connects to the VMs'
-//!   sockets, and the directories of the host's resolver file), and writes,
-//!   creates, removes and executes nothing; it binds no TCP port, so it
-//!   cannot listen; it signals no process and connects to no abstract Unix
-//!   socket outside itself.
+//! - Landlock: of the filesystem it reads only the directories of the
+//!   host's resolver file, and writes, creates, removes and executes
+//!   nothing; it binds no TCP port, so it cannot listen; it signals no
+//!   process and connects to no abstract Unix socket outside itself; and
+//!   of the path-named Unix sockets it connects only to those in its
+//!   network's ports directory, which holds the VMs' network sockets and
+//!   nothing else. A VM's monitor, agent and console sockets are in the
+//!   VM's own directory, out of its reach: QEMU's monitor would be a way
+//!   out of all of this;
+//! - seccomp: it makes only the system calls on its list
+//!   ([`super::seccomp`]).
 //!
 //! Each part is best effort: an older kernel has less of Landlock or none,
 //! and the switch runs with what there is. `pontoon doctor` says what that
@@ -19,10 +24,7 @@
 //! 1, TCP bind from 4, signals and abstract Unix sockets from 6, and
 //! connecting to a path-named Unix socket from 9. Before 9 such a connect is
 //! not restricted at all, so the switch can connect to any Unix socket the
-//! user can; from 9 on, only to those under its runtime directory.
-//!
-//! A seccomp filter is not installed yet: its allowlist needs the system
-//! calls `slirm-sockets` makes, which that crate does not list so far.
+//! user can; from 9 on, only to those in its ports directory.
 
 use std::ffi::CString;
 use std::io;
@@ -113,9 +115,9 @@ fn handled(abi: u32) -> (RulesetAttr, usize) {
 /// What a switch may still reach of the filesystem.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Allowed {
-    /// Directories it reads files in and connects to Unix sockets under.
-    pub runtime: Vec<PathBuf>,
-    /// Directories it only reads files in.
+    /// Directories it connects to Unix sockets in, and reads nothing of.
+    pub connect: Vec<PathBuf>,
+    /// Directories it reads files in.
     pub read: Vec<PathBuf>,
 }
 
@@ -164,10 +166,13 @@ fn restrict(abi: u32, allowed: &Allowed) -> io::Result<()> {
     let ruleset = unsafe { OwnedFd::from_raw_fd(fd) };
     let read = (ACCESS_FS_READ_FILE | ACCESS_FS_READ_DIR) & attr.handled_access_fs;
     let connect = ACCESS_FS_RESOLVE_UNIX & attr.handled_access_fs;
-    for (directories, access) in [(&allowed.runtime, read | connect), (&allowed.read, read)] {
+    for (directories, access) in [(&allowed.connect, connect), (&allowed.read, read)] {
         for directory in directories {
             // A directory that is not there is one nothing can be read in.
-            if let Ok(parent) = open_path(directory) {
+            // A rule that allows nothing this ABI handles is refused, and not needed.
+            if access != 0
+                && let Ok(parent) = open_path(directory)
+            {
                 allow_beneath(&ruleset, &parent, access)?;
             }
         }
@@ -253,7 +258,7 @@ pub fn resolver_directories(file: &Path) -> Vec<PathBuf> {
 /// for the switch's log and `pontoon doctor`.
 #[must_use]
 pub fn describe(abi: u32) -> String {
-    let mut parts = vec!["reads only its runtime directory and the resolver's"];
+    let mut parts = vec!["reads only the resolver file's directories"];
     if abi >= 4 {
         parts.push("binds no TCP port");
     }
@@ -261,7 +266,7 @@ pub fn describe(abi: u32) -> String {
         parts.push("signals no other process");
     }
     parts.push(if abi >= 9 {
-        "connects to the VMs' sockets only"
+        "connects to no Unix socket outside its network's ports directory"
     } else {
         "may connect to any Unix socket of the user's (restricted from Landlock ABI 9)"
     });
@@ -305,10 +310,14 @@ mod tests {
             std::fs::write(directory.path().join("file"), "text").unwrap();
         }
         let _vm = UnixDatagram::bind(inside.path().join("vm.sock")).unwrap();
+        // As a VM's monitor is: beside the ports directory, not in it.
+        let beside = tempfile::tempdir_in(inside.path().parent().unwrap()).unwrap();
+        let _monitor = UnixDatagram::bind(beside.path().join("monitor.sock")).unwrap();
+        let monitor = beside.path().join("monitor.sock");
         let _other = UnixDatagram::bind(outside.path().join("other.sock")).unwrap();
         let _readable = UnixDatagram::bind(read_only.path().join("no.sock")).unwrap();
         let allowed = Allowed {
-            runtime: vec![inside.path().to_owned(), PathBuf::from("/nonexistent")],
+            connect: vec![inside.path().to_owned(), PathBuf::from("/nonexistent")],
             read: vec![read_only.path().to_owned()],
         };
         let host_addresses = super::super::host_addresses();
@@ -327,15 +336,18 @@ mod tests {
                     let denied = |result: io::Result<()>| {
                         result.is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied)
                     };
-                    assert!(std::fs::read(inside.join("file")).is_ok());
+                    assert!(
+                        denied(std::fs::read(inside.join("file")).map(drop)),
+                        "nothing is read where it only connects"
+                    );
                     assert!(std::fs::read(read_only.join("file")).is_ok());
                     assert!(denied(std::fs::read(outside.join("file")).map(drop)));
                     assert!(denied(std::fs::read("/etc/hostname").map(drop)));
                     assert!(
-                        denied(std::fs::write(inside.join("new"), "text")),
+                        denied(std::fs::write(read_only.join("new"), "text")),
                         "nothing is written, even where it reads"
                     );
-                    assert!(denied(std::fs::remove_file(inside.join("file"))));
+                    assert!(denied(std::fs::remove_file(read_only.join("file"))));
                     assert!(
                         std::fs::symlink_metadata(outside.join("file")).is_ok(),
                         "a file's presence is still seen: the switch watches its socket's"
@@ -345,6 +357,7 @@ mod tests {
                     assert!(socket.connect(inside.join("vm.sock")).is_ok());
                     if abi >= 9 {
                         assert!(denied(socket.connect(outside.join("other.sock"))));
+                        assert!(denied(socket.connect(&monitor)));
                         assert!(denied(socket.connect(read_only.join("no.sock"))));
                     } else {
                         assert!(socket.connect(outside.join("other.sock")).is_ok());

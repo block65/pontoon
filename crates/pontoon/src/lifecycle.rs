@@ -69,6 +69,21 @@ pub fn remove_tree(path: &Path) -> Result<()> {
     }
 }
 
+/// Remove `vm`'s runtime directory, and the sockets its QEMU bound outside
+/// it, in its egress networks' ports directories.
+fn remove_vm_runtime(project: &Project, vm: &str) -> Result<()> {
+    remove_tree(&project.vm_dir(vm)?)?;
+    for socket in project.vm_port_sockets(vm)? {
+        match std::fs::remove_file(&socket) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                bail!("cannot remove {}: {error}", socket.display())
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// `pontoon stop`: stop VMs, keeping their runtime directories so `ps` shows
 /// them exited, and revoking their attachments. A shared project's export
 /// service with consumers attached is stopped only when `force`.
@@ -184,7 +199,7 @@ pub fn rm(
     let mut removed = Vec::new();
     for vm in &targets {
         if project.vm_state(vm)? == VmState::Exited {
-            remove_tree(&project.vm_dir(vm)?)?;
+            remove_vm_runtime(project, vm)?;
             removed.push(vm.as_str());
         }
     }
@@ -241,7 +256,7 @@ pub fn down(
     if !vms.is_empty() {
         project.stop_idle_switches("down", status)?;
         for vm in &targets {
-            remove_tree(&project.vm_dir(vm)?)?;
+            remove_vm_runtime(project, vm)?;
             if purge {
                 remove_tree(&project.vm_state_dir(vm)?)?;
             }
