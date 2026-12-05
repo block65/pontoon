@@ -13,8 +13,10 @@ Pontoon is one static binary with no runtime dependencies beyond these. Networks
 
 ```
 just build    # cargo build --release --locked --target x86_64-unknown-linux-musl
-install -m 0755 target/x86_64-unknown-linux-musl/release/pontoon ~/.local/bin/
+install -m 0755 target/x86_64-unknown-linux-musl/release/pontoon target/x86_64-unknown-linux-musl/release/pontoonx ~/.local/bin/
 ```
+
+`pontoonx` is optional: `pontoonx [VM]` is `pontoon` with no command, for a shorter launcher.
 
 ## Quick Start
 
@@ -71,6 +73,8 @@ services:
     kernel_args:
       svc.start: nginx
 ```
+
+Top-level keys beginning `x-` are compose's extension fields: pontoon ignores them, so they can hold YAML anchors for services to share, as [`examples/cache-cluster`](examples/cache-cluster/) does. Any other unknown key is refused.
 
 ### Projects
 
@@ -171,6 +175,16 @@ Each service is a QEMU microVM. Network names, like project names, are lowercase
 | `console` | The shell `pontoon console` attaches to: `{user, workdir}`, both optional. By default it is root's, in `/`, a rescue hatch; with `user: pontoon` it runs as that user (keeping the service environment, with the user's `HOME`), starting in `workdir`. A user the image lacks leaves it root's, said on the console. Read by the stdlib init only; `exec -u` still runs a command as anyone. With tmux in the image, the console is the tmux session `main`, which outlives detaching and holds the [`boot`](#services) windows; without it, a login shell |
 | `boot` | Commands run at boot, each in its own window of the console's tmux session `main`, as the console user in its `workdir`, so their output stays visible and they keep running after detaching: a list of commands, each window named for its program, or `{name, run}`. A command that exits leaves a login shell in its window. A service with `boot` gets tmux in its image. Read by the stdlib init only |
 | `ports` | Guest TCP ports published on the host, for a dev server in the VM: a list of `PORT`, `HOST_PORT:PORT`, `HOST_IP:HOST_PORT:PORT` (an IPv6 `HOST_IP` in brackets) or `{target, published, host_ip}`. Unnamed, the host port is the guest's and the address `127.0.0.1`, so only the host's own users reach it; `0.0.0.0` publishes on every address. `up` binds each host address before the VM starts, failing if one is taken, and a relay process carries each connection over vsock to pontoon's guest agent, which connects to the port on the guest's loopback. The agent relays only the VM's own published ports, listed on its kernel command line as `pontoon.ports=`, since any host user may connect to a guest's vsock: a server bound to `127.0.0.1` in the guest is reached, and the VM needs no network. A connection to a port nothing listens on is closed. The relay exits with the VM; `ps` lists the ports under it. Publishing gives the VM a vsock device (`vsock: false` beside `ports` is refused), and no two ports in a project may share a host address |
+| `healthcheck` | A command whose success marks the VM healthy, as in compose: `test` (a string or `["CMD-SHELL", command]` runs through the guest's shell; `["CMD", program, args...]` runs that argv; `["NONE"]` turns an inherited one off), `interval` (default `10s`), `timeout` (`5s`), `retries` (3) and `start_period` (`0s`). It runs through the exec agent with the service environment |
+| `depends_on` | Services launched before this one, a list or a map of `{service: {condition}}`: `service_started` (the default) waits for the VM's launch, `service_healthy` for its healthcheck to pass, so the named service needs one. VMs launch in tiers by these, and `up VM` brings what VM depends on with it |
+| `attachments` | Names of the project's top-level `attachments` this VM takes, each a port on a shared project's export; see [Shared projects and attachments](#shared-projects-and-attachments) |
+
+### Build output directory
+
+`build.directory` selects the image and build-context output directory, relative
+to `pontoon.yml` (or absolute). It defaults to `vm/build`; for a global project,
+to `$XDG_CACHE_HOME/pontoon/build/<project>`. The repository examples
+use `target/examples/<name>/`. The kernel is not built there; see `pontoon build-kernel`.
 
 ### Volumes
 
@@ -254,7 +268,7 @@ profiles:
         secret: claude-subscription    # a key under top-level secrets
 ```
 
-A [directory mapping](#global-projects)'s `profile` selects the profile; outside every mapping, `PONTOON_PROFILE` does. Nothing in a project (`pontoon.yml`, `.env`, `-f`) can. Without one, a VM that asks for a secret is refused before anything launches or stops, and so is one asking for a name the profile does not grant. A profile selection that does not hold (a profile `config.yml` does not define, or one conflicting with a mapping) fails every `up`, `start` and `restart`, whether or not a VM asks for a secret. Each grant is keyed by the name a service lists and names the host secret that fills it, so the same project gets a different token under `work` than under `personal`. Exporting `PONTOON_PROFILE` in a shell grants that profile's secrets to every unmapped project started from it. `config.yml`, when it exists, is read by every command that loads a project, and refused unless it is owned by the user or root and writable by no one else. It takes `version: 1`, `secrets`, `profiles`, `projects` and `directories`; profiles' `attachments` and projects' `attachments` and `exports`, from the [design proposal](docs/design/configuration/README.md), are refused until implemented.
+A [directory mapping](#global-projects)'s `profile` selects the profile; outside every mapping, `PONTOON_PROFILE` does. Nothing in a project (`pontoon.yml`, `.env`, `-f`) can. Without one, a VM that asks for a secret is refused before anything launches or stops, and so is one asking for a name the profile does not grant. A profile selection that does not hold (a profile `config.yml` does not define, or one conflicting with a mapping) fails every `up`, `start` and `restart`, whether or not a VM asks for a secret. Each grant is keyed by the name a service lists and names the host secret that fills it, so the same project gets a different token under `work` than under `personal`. Exporting `PONTOON_PROFILE` in a shell grants that profile's secrets to every unmapped project started from it. `config.yml`, when it exists, is read by every command that loads a project, and refused unless it is owned by the user or root and writable by no one else. It takes `version: 1`, `secrets`, `profiles`, `projects` and `directories`, as the [configuration design](docs/design/configuration/README.md) describes.
 
 `keychain` looks the item up in the desktop keychain (Secret Service) with `secret-tool lookup`, matching every attribute given plus `application` `pontoon`. Pontoon always adds that attribute and no configuration can set it: `secret-tool store --label=... application pontoon account default credential claude-subscription`. A keychain lookup needs the login session's D-Bus, so it fails under sudo; launch VMs as the user. An `environment` source, like `PONTOON_PROFILE` itself, must be in pontoon's own environment, which sudo clears unless told to keep it.
 
@@ -342,7 +356,9 @@ projects:
     exports:
       http:
         service: proxy
-        type: http-proxy                       # port 3128, segment 10.254.0.0/24 by default
+        type: http-proxy
+        port: 3128                             # the default
+        network: {subnet: 10.254.0.0/24}       # the default; isolation and access take only their defaults
         credentials:
           api-token:                           # sentinel replaced only on requests here
             host: api.anthropic.com            # port 443 by default
@@ -374,7 +390,7 @@ profiles:
 - **CA:** the proxy creates its CA on first start in `$XDG_STATE_HOME/pontoon/<shared project>/exports/<export>/ca/`, mounted into the proxy VM alone. A consumer gets the certificate only. `down --purge` of the shared project discards the CA.
 - **Revocation:** `stop` and `down` of a consumer revoke its attachments; the shared project keeps serving the rest. `stop` or `down` of an export's service while consumers are attached is refused unless `--force`, which cuts them off; a consumer's next `up` starts the shared project again and gives its running VM its attachment back. A restarted proxy is given every live attachment back before its launch completes, and refuses every request until then.
 - **Logs:** each proxy event names the attachment (`<instance>.<service>.<attachment>`) and consumer instance; see [examples/shared-egress](examples/shared-egress/README.md). Body capture (`PROXY_CAPTURE_BODIES`) is the shared proxy's setting: every consumer's bodies land in the shared project's log, kept after `down` unless `--purge`.
-- **Flows:** `PROXY_FLOWS_LISTEN` on the export's service, a port on the proxy VM's loopback, serves the proxy's flow protocol: every consumer's requests as they happen, with their headers and, under `PROXY_CAPTURE_BODIES`, their bodies. Publish the port with [`ports`](#services); `pontoon flows`, the `proxy_flows` and `proxy_flow` MCP tools and the web UI (`crates/pontoon-proxy-ui`) are clients of it, and `crates/pontoon-proxy/proto` holds the messages and a client for any other. The flows are held in the proxy VM's memory (`PROXY_FLOWS_MEMORY_MB`, 16 by default; the oldest go first) and written nowhere. A header carrying a credential the proxy put in is shown as the binding's name, never its value. See [examples/shared-egress](examples/shared-egress/README.md#read-requests-as-they-happen).
+- **Flows:** `PROXY_FLOWS_LISTEN` on the export's service, a port on the proxy VM's loopback, serves the proxy's flow protocol: every consumer's requests as they happen, with their headers and, under `PROXY_CAPTURE_BODIES`, their bodies. Publish the port with [`ports`](#services); `pontoon flows`, the `proxy_flows` and `proxy_flow` MCP tools and the web UI (`crates/pontoon-proxy-ui`) are clients of it, and `crates/pontoon-proxy/proto` holds the messages and a client for any other. `just proxy-ui` serves the web UI on the host (it needs `cargo-leptos` and the `wasm32-unknown-unknown` target); [examples/shared-egress](examples/shared-egress/README.md#read-requests-as-they-happen) shows how to point it at a proxy. The flows are held in the proxy VM's memory (`PROXY_FLOWS_MEMORY_MB`, 16 by default; the oldest go first) and written nowhere. A header carrying a credential the proxy put in is shown as the binding's name, never its value. See [examples/shared-egress](examples/shared-egress/README.md#read-requests-as-they-happen).
 
 ### Networks
 
@@ -525,12 +541,14 @@ Pontoon ships these layers:
 | `http-proxy` | pontoon's intercepting proxy, for an `http-proxy` export; built from source pontoon carries. It resolves through `PROXY_NAMESERVER`, else its kernel cmdline's `net.dns` (an egress network's `.254`, which forwards to the host's resolver), else `1.1.1.1`, as on a host network, and captures bodies with `PROXY_CAPTURE_BODIES` (a byte limit per body, or `-1` for all; unset is off), both set in the service's `environment` |
 | `vsftpd` | FTP server |
 | `dante` | SOCKS proxy |
-| `github-runner` | An ephemeral GitHub Actions runner on Debian (the runner is glibc-only): one job per boot, from a just-in-time config the host mints and passes as `GH_RUNNER_JIT` in the service's `environment`; the runner runs as `pontoon` without the config in its environment, and its exit resets the VM, ending its QEMU, for the host to `down` and start the next. Without the config the VM stays up for debugging. It resolves through `RUNNER_NAMESERVER`, else its kernel cmdline's `net.dns` (an egress network's `.254`), else `1.1.1.1`, as on a host network, and says which on the console; status lines go to the console log. The runner version is pinned, with its SHA-256, and updates itself when GitHub asks. Job tooling belongs in a layer of the project's own, and a [`scratch`](#services) disk at `/home/pontoon` gives jobs a hosted runner's disk. See `examples/github-runner` |
+| `github-runner` | An ephemeral GitHub Actions runner on Debian (the runner is glibc-only): one job per boot, from a just-in-time config the host mints and passes as `GH_RUNNER_JIT` in the service's `environment`; the runner runs as `pontoon` without the config in its environment, and its exit resets the VM, ending its QEMU, for the host to `down` and start the next. Without the config the VM stays up for debugging. It resolves through `RUNNER_NAMESERVER`, else its kernel cmdline's `net.dns` (an egress network's `.254`), else `1.1.1.1`, as on a host network, and says which on the console; status lines go to the console log. The runner version is pinned, with its SHA-256, and updates itself when GitHub asks. As on a hosted runner, the tool cache is `/opt/hostedtoolcache` (`RUNNER_TOOL_CACHE`, `AGENT_TOOLSDIRECTORY`), in the image and writable by jobs, and holds Temurin 21 (`JAVA_HOME_21_X64`), so `actions/setup-java` with `java-version: 21` resolves it there instead of downloading it; `pontoon build --refresh` installs the current one. The JDK adds about 350 MB to the root, which is in the VM's memory, and the layer sets aside 1 GB of `runtime_memory` for the runner and its jobs. Other job tooling belongs in a layer of the project's own, and a [`scratch`](#services) disk at `/home/pontoon` gives jobs a hosted runner's disk. See `examples/github-runner` |
 | `python`, `nodejs`, `php`, `ruby`, `java`, `go`, `dotnet` | Language runtimes from the VM's Alpine release: Python 3 with pip, Node.js with npm, PHP 8.4, Ruby, a headless OpenJDK 21 JRE, the Go toolchain, and the .NET 10 runtime (`dotnet` pins Alpine 3.23, the first to package it) |
 
 ## CLI Reference
 
-Commands follow `docker compose` conventions where applicable. Global options: `-f FILE` selects the `pontoon.yml`, `-p NAME` the project name.
+Commands follow `docker compose` conventions where applicable. Global options: `-f FILE` (`--file`, `--compose`) selects the `pontoon.yml`, `-p NAME` (`--project-name`) the project name.
+
+`pontoon` with no command, or `pontoonx [VM]`, launches the project's VMs that are not running (with a VM named, just that one and what it depends on), then attaches to the console of that VM, else the project's default one: `pontoon up [VM] && pontoon console [VM]`. With no command and no project found, it fails, asking for a command.
 
 ### Lifecycle
 
@@ -541,8 +559,8 @@ Commands follow `docker compose` conventions where applicable. Global options: `
 | `pontoon restart [vm ...]` | Restart all or specific VMs, in `depends_on` order like `up`. |
 | `pontoon stop [--force] [vm ...]` | Stop VMs, keeping their runtime directories (`ps` shows them exited), and revoke their attachments. An export's service with consumers attached is stopped only with `--force`. |
 | `pontoon start [vm ...]` | Start previously stopped VMs. |
-| `pontoon kill [-s SIGNAL] [vm ...]` | Send a signal to VMs (default: SIGKILL). |
-| `pontoon rm [-s] [vm ...]` | Remove stopped VMs' runtime directories, keeping logs and captures. A named VM that is running is refused unless `-s` stops it first; with no names, running VMs are left alone. |
+| `pontoon kill [-s\|--signal SIGNAL] [vm ...]` | Send a signal to VMs (default: SIGKILL). |
+| `pontoon rm [-s\|--stop] [vm ...]` | Remove stopped VMs' runtime directories, keeping logs and captures. A named VM that is running is refused unless `-s` stops it first; with no names, running VMs are left alone. |
 
 ### Build
 
@@ -603,6 +621,8 @@ MCP tools:
 | `vm_cp` | Copy a file from the project directory into a VM via its 9p share. |
 | `vm_logs` | Read a VM's host-side console log. |
 | `vm_restart` | Restart a single VM. |
+| `proxy_flows` | The most recent requests through the project's proxy, oldest first, as JSON, optionally one consumer's; needs the proxy's [flow protocol](#shared-projects-and-attachments) served (`PROXY_FLOWS_LISTEN`, published with `ports`). |
+| `proxy_flow` | One of those requests by id: its headers, and with `body` one of its bodies, which the proxy holds while `PROXY_CAPTURE_BODIES` is set. |
 
 All VM-targeting tools accept a VM name or IPv4 address. Each call and its result are appended to `mcp-audit.log` in the project's state directory, one line each, which `pontoon logs` follows alongside the VMs.
 
@@ -686,22 +706,19 @@ The change lasts for the life of that shell. To apply it at every login, add a `
 | `docker compose ps` | `pontoon ps` | Read from pidfile locks and `/proc` |
 | `docker compose logs` | `pontoon logs` | |
 | `docker compose exec` | `pontoon exec` | Via the guest exec agent |
+| `docker compose attach` | `pontoon console` | The VM's serial console |
 | `docker compose cp` | `pontoon cp` | Single files, via the 9p share |
 | `docker compose rm` | `pontoon rm` | Removes runtime directories; no prompt |
 | `docker compose build` | `pontoon build` | Builds initrds, not images |
 | `docker compose config` | `pontoon config` | Interpolated, with each service's resolved environment |
 | `docker compose version` | `pontoon version` | |
 | — | `pontoon doctor` | Prerequisite and memory checks |
+| — | `pontoon` / `pontoonx [VM]` | `up`, then `console` |
+| — | `pontoon build-kernel` | The guest kernel |
+| — | `pontoon flows` | Requests through a shared proxy |
 | — | `pontoon mcp` | MCP server for AI agents |
 | — | `pontoon network up/down` | Bridges and TAPs of `host: true` networks |
 
 ## License
 
 MIT
-
-### Build output directory
-
-`build.directory` selects the image and build-context output directory, relative
-to `pontoon.yml` (or absolute). It defaults to `vm/build`; for a global project,
-to `$XDG_CACHE_HOME/pontoon/build/<project>`. The repository examples
-use `target/examples/<name>/`. The kernel is not built there; see `pontoon build-kernel`.

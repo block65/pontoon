@@ -1,7 +1,8 @@
-# Proposed configuration schemas
+# Configuration schemas
 
-These JSON Schemas describe the composition design proposal, part of which is
-implemented. They are not an exact schema for every legacy parser coercion.
+These JSON Schemas describe pontoon's configuration, as the
+[configuration design](../docs/design/configuration/README.md) lays it out.
+They are not an exact schema for every legacy parser coercion.
 
 - [project.schema.json](project.schema.json): one project, used for local
   `pontoon.yml`, explicit `-f` files, and each entry in global `projects`.

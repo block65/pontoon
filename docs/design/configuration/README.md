@@ -153,7 +153,10 @@ credentials and nothing else; this replaces the `policies` (`default: deny`,
 each bound to one destination (`host`, `port`) and `header` (with an optional
 `scheme`); a profile's grant binds some of them to secrets; a consumer's
 `sentinel` output names one. The proxy forwards every request as sent, and
-intercepts every tunnel so it can see sentinels. It replaces a sentinel only
+intercepts every tunnel so it can see sentinels, unless the attachment names
+the hosts to intercept (`intercept: [host, '*.suffix']`): a tunnel to any
+other host is then relayed as TCP, unread, which an attachment holding a
+sentinel is never given. It replaces a sentinel only
 on a request from its attachment to its credential's destination, in its
 header, inside intercepted TLS; the sentinel anywhere else in a request's
 headers or URL (bodies are not scanned), or headed anywhere else, including
@@ -162,8 +165,8 @@ where it is not bound, and every refusal is logged with its reason. Where
 consumers may connect is not the proxy's concern but the shared project's
 networks' (an `egress` network, or none); this step adds no allowlist
 elsewhere, and the proxy VM's own addresses, loopback included, stay
-reachable through it. A tunnel that is not TLS cannot be intercepted and
-fails. The proxy keeps at most 64 leaf certificates, least recently used
+reachable through it. A tunnel to an intercepted host that is not TLS
+fails; one relayed unread carries whatever it carries. The proxy keeps at most 64 leaf certificates, least recently used
 going first, so no consumer can exhaust its memory by naming hosts.
 
 **Sentinels and CA.** Sentinels are generated per attachment launch and secret

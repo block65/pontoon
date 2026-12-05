@@ -7,8 +7,13 @@ One 64 MB web VM on one network. Also a test fixture:
 single 10.20.1.0/24 ── single-web 10.20.1.10 (httpd :80)
 ```
 
-The host has no address on the network and cannot reach single-web over IP;
-`pontoon exec` and `pontoon console` reach it over their own channels.
+The host has no address on the network. It reaches single-web's web server at
+http://127.0.0.1:47180/, which `ports` publishes over vsock, and `pontoon exec`
+and `pontoon console` over their own channels. The console lands as `pontoon`
+in its home.
+
+A 256 MB scratch disk at `/scratch`, empty at every boot, holds data past the
+VM's 64 MB of RAM.
 
 `/home/pontoon` is the `home` volume, kept in
 `~/.local/state/pontoon/single/volumes/home` across `restart` and `down`, and
@@ -23,6 +28,7 @@ pontoon build-kernel       # one-time
 pontoon build
 pontoon up                 # blocks until the healthcheck passes
 pontoon exec single-web "wget -qO- http://10.20.1.10/"
+curl http://127.0.0.1:47180/
 ```
 
 ## Integration tests

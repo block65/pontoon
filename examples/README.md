@@ -1,12 +1,11 @@
 # Runnable VM examples
 
 These directories contain `pontoon.yml` topologies and their guest layers.
-Each maintained `pontoon.yml` declares the shared project JSON Schema through
-a YAML language-server comment. The schema also includes proposed fields;
-editor validation does not imply runtime support for those fields.
-Configuration design proposals live in
-[docs/design/configuration](../docs/design/configuration/README.md); their
-[JSON Schemas](../schemas/README.md) describe proposed behavior.
+Each maintained `pontoon.yml` declares the project JSON Schema through a YAML
+language-server comment, so an editor checks it as pontoon does. The
+configuration design is in
+[docs/design/configuration](../docs/design/configuration/README.md), and its
+[JSON Schemas](../schemas/README.md) cover every field pontoon reads.
 
 | Example | Purpose |
 |---|---|
@@ -22,8 +21,8 @@ Configuration design proposals live in
 | `shared-egress` | Global `config.yml`: Claude Code consumers sharing one intercepting proxy, each with its own isolated attachment, sentinel and credential |
 | `agent-sandbox` | Existing nginx/firewall isolation fixture with a simulated internet VM |
 
-`agent-sandbox` does not use the proposed global configuration or the new
-Rust HTTP proxy. Its README documents its topology and checks.
+`agent-sandbox` predates global configuration and pontoon's own HTTP proxy,
+and uses neither. Its README documents its topology and checks.
 
 ## Integration tests
 

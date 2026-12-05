@@ -117,12 +117,12 @@ port on the host's loopback:
         ports: ["3130"]
         environment:
           PROXY_FLOWS_LISTEN: "127.0.0.1:3130"
-          PROXY_CAPTURE_BODIES: "1"
+          PROXY_CAPTURE_BODIES: "-1"
 ```
 
 A flow is one request and what became of it: its consumer, method, URL,
-status, sizes, timings and headers, and its bodies when
-`PROXY_CAPTURE_BODIES=1`. A refused request is a flow with its reason and
+status, sizes, timings and headers, and, while `PROXY_CAPTURE_BODIES` is
+set, its whole bodies, whatever the limit it sets for the log. A refused request is a flow with its reason and
 without its headers. Three clients read them.
 
 `pontoon flows` prints them:
