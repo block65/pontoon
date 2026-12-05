@@ -863,7 +863,7 @@
             "size": {
               "type": "string",
               "pattern": "^[0-9]+[mMgG]?$",
-              "description": "Up to this many bytes (512m, 30g), 64m to 16t. Host space is taken only as the VM writes."
+              "description": "Up to this many bytes (512m, 30g), 64m to 16383g (just under 16 TiB). Host space is taken only as the VM writes."
             },
             "target": {
               "type": "string",

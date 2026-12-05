@@ -1144,7 +1144,7 @@ pub fn scratch(services: &mut Map) -> Result<()> {
             );
         };
         if !(crate::scratch::MIN_BYTES..=crate::scratch::MAX_BYTES).contains(&bytes) {
-            bail!("{vm}: scratch.size {text} must be from 64m to 16t");
+            bail!("{vm}: scratch.size {text} must be from 64m to 16383g");
         }
         *size = Node::string(&text);
         let Some(target) = scratch.get("target").and_then(Node::as_str) else {

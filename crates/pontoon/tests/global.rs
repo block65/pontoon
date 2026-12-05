@@ -1016,7 +1016,7 @@ fn a_scratch_disk_is_checked() {
         ),
         (
             "{size: 32m, target: /w}",
-            "vm: scratch.size 32m must be from 64m to 16t",
+            "vm: scratch.size 32m must be from 64m to 16383g",
         ),
         ("{size: 1g, target: /w, mode: rw}", "unknown key 'mode'"),
         (

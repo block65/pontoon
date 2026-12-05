@@ -159,7 +159,8 @@ impl Compose {
         let check = |root: &mut Map| -> Result<BTreeMap<String, Export>> {
             if root.contains("name") {
                 bail!(
-                    "name is not read in a global project; each directory mapping names its                      instance with instance:"
+                    "name is not read in a global project; each directory mapping names its \
+                     instance with instance:"
                 );
             }
             root.remove("inputs");
