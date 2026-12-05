@@ -4,20 +4,20 @@
 //! A Unix datagram is charged to its sender's send buffer until the receiver
 //! reads it, so one socket fits about 93 full-size frames in flight
 //! (212992 bytes at about 2.3 KB each), and an unprivileged switch cannot
-//! raise that. passt writes TCP in bursts of up to 128 frames, so a guest
-//! that falls behind for a moment would lose the rest. A port therefore
+//! raise that. A burst toward a guest that falls behind for a moment would
+//! lose what does not fit. A port therefore
 //! sends from a socket of its own, keeps what does not fit, and sends it as
 //! the socket makes room (`POLLOUT`).
 //!
-//! The queue is bounded, served fairly across classes (deficit round robin):
-//! all TCP in one, in the order it came, and each UDP flow, a DNS lookup
-//! among them, in one of its own. The switch holds a VM's TCP passt back
-//! once the VM's TCP queued here passes a bound (see `Gateways::pause_for`),
-//! so passt keeps that data in the host's sockets; UDP cannot be held back,
-//! as passt drops a UDP reply it cannot write, and frames from other VMs
-//! neither. When the queue overflows it gives up frames from its longest
-//! class. A port that takes nothing for [`STALL`] is stuck: its queue is
-//! dropped, as is what arrives for it, until it has room again.
+//! The queue is bounded and served fairly across flows (deficit round
+//! robin), so a DNS reply does not wait behind a bulk download. What queues
+//! here from another VM, or from a passt, cannot be held back at its source:
+//! when the queue overflows it gives up frames from its longest flow, so a
+//! bulk transfer loses a little and resends, and the drop is counted. The
+//! built-in gateway is held back instead: it sends a port only what the
+//! port's gates allow ([`Port::gate_open`]), and nothing of its is dropped
+//! to make room. A port that takes nothing for [`STALL`] is stuck: its queue
+//! is dropped, as is what arrives for it, until it has room again.
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
@@ -30,7 +30,7 @@ use super::{Address, Drops, transport};
 /// Most bytes a port keeps queued.
 pub const QUEUE_MAX: usize = 8 << 20;
 /// How long a port with frames queued may take none before it is stuck:
-/// under passt's TCP retransmission timer, and well under a resolver's.
+/// about a TCP retransmission timer's first wait, and well under a resolver's.
 pub const STALL: Duration = Duration::from_secs(1);
 /// Bytes a flow may send each round when the port is busy: one frame.
 const QUANTUM: usize = 1514;
@@ -70,24 +70,8 @@ impl Origin {
     }
 }
 
-/// A queue's class: an IPv4 protocol, addresses and ports; all TCP in one,
-/// with zeroes; `None` for the rest.
+/// A flow: an IPv4 protocol, addresses and ports; `None` for the rest.
 type Flow = Option<(u8, Ipv4Addr, Ipv4Addr, u16, u16)>;
-
-/// The class `frame` queues in. TCP is one class, in the order it came:
-/// passt sends a connection's window in a burst and resends it after 2 s
-/// without an ACK, so a burst served a share at a time behind other
-/// connections would be resent though nothing was lost. Each UDP flow,
-/// a DNS lookup among them, is a class of its own, served beside it.
-fn class(frame: &[u8]) -> Flow {
-    match transport(frame) {
-        Some((6, ..)) => TCP,
-        other => other,
-    }
-}
-
-/// The class all TCP queues in.
-const TCP: Flow = Some((6, Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED, 0, 0));
 
 #[derive(Default)]
 struct Queue {
@@ -176,7 +160,7 @@ impl Port {
     }
 
     fn queue(&mut self, origin: Origin, frame: &[u8], now: Instant) {
-        let key = (origin, class(frame));
+        let key = (origin, transport(frame));
         let queue = self.flows.entry(key).or_default();
         if queue.frames.is_empty() {
             self.round.push_back(key);
@@ -226,21 +210,6 @@ impl Port {
     /// Whether a frame was lost because the VM is not running, since the last call.
     pub fn take_gone(&mut self) -> bool {
         std::mem::take(&mut self.gone)
-    }
-
-    /// The TCP bytes queued here: what its TCP passt is held back by. Other
-    /// traffic, UDP from passt or frames from other VMs, cannot be held
-    /// back, so counting it would stop the VM's downloads while another VM
-    /// fills its queue.
-    pub fn tcp_queued(&self) -> usize {
-        self.flows
-            .get(&(Origin::Switched, TCP))
-            .map_or(0, |queue| queue.bytes)
-    }
-
-    /// Whether the port took nothing for [`STALL`] and has not had room since.
-    pub fn is_stuck(&self) -> bool {
-        self.stuck
     }
 
     /// Whether the port waits for room in its socket.

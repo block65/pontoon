@@ -1,4 +1,4 @@
-//! An egress network's gateway as passt processes behind the switch: the
+//! An egress network's gateway as a passt process behind the switch: the
 //! path `PONTOON_GATEWAY=passt` selects, kept for one release beside the
 //! built-in gateway ([`super::gateway`]).
 //!
@@ -19,6 +19,12 @@
 //! passt runs with `--no-map-gw`, so `.254` is not the host's loopback, and
 //! forwards DNS sent to `.254` to the host's resolver. It reaches the host's
 //! LAN and its own addresses like any host socket would, which the policy denies.
+//!
+//! passt has no flow control toward a guest that falls behind: it sends TCP
+//! up to the guest's window as fast as its stream takes it. The switch reads
+//! it in full and queues for each VM up to a bound, past which frames are
+//! dropped from the VM's longest flow, counted. The built-in gateway holds
+//! data back instead.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -31,7 +37,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail};
 
 use super::port::Port;
-use super::{Drops, GATEWAY_MAC, IPV4, Switch, TCP, TICK, format_mac, gateway_address};
+use super::{Drops, GATEWAY_MAC, Switch, TICK, format_mac, gateway_address};
 use crate::hostnet::Cidr;
 
 /// The program an egress network's gateway runs, found on `PATH`.
@@ -42,8 +48,8 @@ pub const ENV_PASST: &str = "PONTOON_PASST";
 pub const MIN_PASST: (u32, u32, u32) = (2025, 5, 3);
 /// The first passt that resends a FIN it could not write (`e992b14`, "tcp:
 /// Retransmit FINs like data segments"). Before it, a FIN that meets a
-/// full stream while the switch holds the VM's TCP passt back is lost, so
-/// a download that ends at the connection's close can hang.
+/// stream the switch has not yet emptied is lost, so under load a download
+/// that ends at the connection's close can hang.
 pub const FIN_PASST: (u32, u32, u32) = (2026, 5, 7);
 
 /// The passt the gateway runs: `PONTOON_PASST` when set, else `passt` on `PATH`.
@@ -152,7 +158,7 @@ const GATEWAY_HELP: &str = "egress needs passt (`passt` on PATH, or PONTOON_PASS
 
 /// An egress network's gateway, a passt process on one end of a stream
 /// socketpair, started again when it exits.
-struct Gateway {
+pub(super) struct Gateway {
     args: Vec<String>,
     child: Option<Child>,
     stream: Option<Stream>,
@@ -171,8 +177,15 @@ impl Gateway {
         }
     }
 
+    /// Start `subnet`'s gateway, and wait until it still runs a moment later.
+    pub(super) fn start(subnet: Cidr) -> Result<Self> {
+        let mut gateway = Self::new(passt_args(subnet));
+        gateway.settle()?;
+        Ok(gateway)
+    }
+
     /// Start the gateway and wait until it still runs a moment later.
-    fn start(&mut self) -> Result<()> {
+    fn settle(&mut self) -> Result<()> {
         self.spawn()?;
         let settled = Instant::now() + GATEWAY_SETTLE;
         while Instant::now() < settled {
@@ -186,7 +199,7 @@ impl Gateway {
         Ok(())
     }
 
-    fn keep_running(&mut self) {
+    pub(super) fn keep_running(&mut self) {
         if let Some(child) = &mut self.child {
             match child.try_wait() {
                 Ok(None) => return,
@@ -216,22 +229,32 @@ impl Gateway {
     }
 
     /// Send `frame` to the gateway, if it is running; false when its queue is full.
-    fn send(&mut self, frame: &[u8]) -> bool {
+    pub(super) fn send(&mut self, frame: &[u8]) -> bool {
         self.stream
             .as_mut()
             .is_none_or(|stream| stream.queue(frame))
     }
 
+    /// The gateway's stream, with the events to wait for on it.
+    pub(super) fn poll(&self) -> Option<(libc::c_int, libc::c_short)> {
+        self.stream.as_ref().map(|stream| {
+            let mut events = libc::POLLIN;
+            if stream.wants_to_write() {
+                events |= libc::POLLOUT;
+            }
+            (stream.socket.as_raw_fd(), events)
+        })
+    }
+
     /// Deliver what the gateway sent, when `readable`, to the VM `ports`,
-    /// and write what is queued for it. The caller leaves a TCP passt
-    /// unread while its VM is behind; the datagram passt is always read in
-    /// full, as passt drops a UDP reply it cannot write, so the ports queue
-    /// instead. A stream that closes or fails is dropped; passt exits with
-    /// it and is started again.
-    fn exchange(
+    /// and write what is queued for it. The stream is always read in full:
+    /// passt drops a UDP reply it cannot write, and a stream shared by every
+    /// VM would let one slow guest throttle the rest, so the ports queue
+    /// instead, and drop, counted, past their bound. A stream that closes
+    /// or fails is dropped; passt exits with it and is started again.
+    pub(super) fn exchange(
         &mut self,
         readable: bool,
-        only: Option<usize>,
         switch: &mut Switch,
         ports: &mut [Port],
         drops: &mut Drops,
@@ -240,12 +263,11 @@ impl Gateway {
             return;
         };
         if readable {
-            match stream.read(READ_ROUND) {
+            match stream.read() {
                 Read::Frames(frames) => {
                     for mut frame in frames {
                         let now = Instant::now();
                         if let Some(out) = switch.from_gateway(&mut frame, now)
-                            && only.is_none_or(|only| only == out)
                             && let Some(port) = ports.get_mut(out)
                         {
                             port.push(&frame, now, drops);
@@ -312,143 +334,6 @@ impl Gateway {
         self.stream = Some(Stream::new(ours));
         Ok(())
     }
-}
-
-/// Most bytes a VM's port may queue before the switch stops reading its
-/// TCP gateway's stream, and the bytes it reads again under.
-const PAUSE: usize = 4 << 20;
-const RESUME: usize = 3584 << 10;
-/// Most bytes read from one gateway stream in one turn of the loop, so a
-/// pause takes effect within that much.
-const READ_ROUND: usize = 256 << 10;
-
-/// An egress network's gateways: passt split by IP protocol.
-///
-/// passt has no congestion control: it sends TCP up to the guest's window
-/// as fast as its stream takes it, and resends the whole window on one
-/// duplicate ACK. What it cannot write it keeps, for TCP, since it only
-/// peeked the host socket; a UDP datagram it has already dequeued, and
-/// loses. So each VM gets a passt of its own for TCP, which the switch
-/// stops reading while that VM's port is behind, and passt waits with the
-/// data in the host's socket: flow control, for that VM alone. UDP and
-/// ICMP go through one passt for the network that is never paused, and a
-/// DNS reply waits in the VM's queue rather than being lost in passt. A
-/// frame goes by its IPv4 protocol number alone, every fragment with it.
-pub(super) struct Gateways {
-    datagram: Gateway,
-    /// By VM port: its TCP passt, and whether the switch stops reading it.
-    tcp: Vec<(Gateway, bool)>,
-}
-
-impl Gateways {
-    /// Start the datagram passt, waiting until it runs, and a TCP passt for
-    /// each of `ports` VM ports.
-    pub(super) fn start(subnet: Cidr, ports: usize) -> Result<Self> {
-        let mut datagram = Gateway::new(passt_role_args(subnet, Role::Datagram));
-        datagram.start()?;
-        let mut tcp = Vec::with_capacity(ports);
-        for _ in 0..ports {
-            let mut gateway = Gateway::new(passt_role_args(subnet, Role::Tcp));
-            gateway.spawn()?;
-            tcp.push((gateway, false));
-        }
-        Ok(Self { datagram, tcp })
-    }
-
-    pub(super) fn keep_running(&mut self) {
-        self.datagram.keep_running();
-        for (gateway, _) in &mut self.tcp {
-            gateway.keep_running();
-        }
-    }
-
-    /// Stop reading the TCP passt of each port with more than [`PAUSE`] of
-    /// TCP queued, or stuck, and read again once under [`RESUME`].
-    pub(super) fn pause_for(&mut self, ports: &[Port], drops: &mut Drops) {
-        for ((_, paused), port) in self.tcp.iter_mut().zip(ports) {
-            let queued = port.tcp_queued();
-            if port.is_stuck() || queued > PAUSE {
-                if !*paused {
-                    drops.paused += 1;
-                }
-                *paused = true;
-            } else if queued < RESUME {
-                *paused = false;
-            }
-        }
-    }
-
-    /// Send `frame`, from VM port `from`, to the passt for its protocol;
-    /// false when that one's queue is full.
-    pub(super) fn send(&mut self, from: usize, frame: &[u8]) -> bool {
-        let tcp = frame.get(12..14) == Some(&IPV4) && frame.get(23) == Some(&TCP);
-        match self.tcp.get_mut(from) {
-            Some((gateway, _)) if tcp => gateway.send(frame),
-            _ => self.datagram.send(frame),
-        }
-    }
-
-    /// Every gateway's stream, with the events to wait for on it.
-    pub(super) fn polls(&self) -> Vec<Option<(libc::c_int, libc::c_short)>> {
-        let poll = |gateway: &Gateway, paused: bool| {
-            gateway.stream.as_ref().map(|stream| {
-                let mut events = if paused { 0 } else { libc::POLLIN };
-                if stream.wants_to_write() {
-                    events |= libc::POLLOUT;
-                }
-                (stream.socket.as_raw_fd(), events)
-            })
-        };
-        std::iter::once(poll(&self.datagram, false))
-            .chain(
-                self.tcp
-                    .iter()
-                    .map(|(gateway, paused)| poll(gateway, *paused)),
-            )
-            .collect()
-    }
-
-    /// Deliver what each gateway sent, by `readable` as [`Gateways::polls`]
-    /// listed them, to the VM `ports`, and write what is queued for each.
-    /// A TCP passt's frames go to its own VM alone.
-    pub(super) fn exchange(
-        &mut self,
-        readable: &[bool],
-        switch: &mut Switch,
-        ports: &mut [Port],
-        drops: &mut Drops,
-    ) {
-        let ready = |index: usize| readable.get(index).copied().unwrap_or(false);
-        self.datagram.exchange(ready(0), None, switch, ports, drops);
-        for (index, (gateway, paused)) in self.tcp.iter_mut().enumerate() {
-            gateway.exchange(
-                ready(index + 1) && !*paused,
-                Some(index),
-                switch,
-                ports,
-                drops,
-            );
-        }
-    }
-}
-
-/// Which of an egress network's passts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Role {
-    /// One VM's TCP.
-    Tcp,
-    /// The network's UDP and ICMP, and its ARP.
-    Datagram,
-}
-
-/// [`passt_args`], with those that keep passt to `role`'s protocols.
-fn passt_role_args(subnet: Cidr, role: Role) -> Vec<String> {
-    let mut args = passt_args(subnet);
-    match role {
-        Role::Tcp => args.extend(["--no-udp".to_owned(), "--no-icmp".to_owned()]),
-        Role::Datagram => args.push("--no-tcp".to_owned()),
-    }
-    args
 }
 
 /// A connected pair of stream sockets, both close-on-exec: the switch's end
@@ -558,11 +443,9 @@ impl Stream {
         Ok(())
     }
 
-    /// Read what has arrived, up to about `most` bytes, and take the whole
-    /// frames out of it.
-    fn read(&mut self, most: usize) -> Read {
-        let mut taken = 0;
-        while taken < most {
+    /// Read what has arrived and take the whole frames out of it.
+    fn read(&mut self) -> Read {
+        loop {
             // SAFETY: the buffer is valid for its length.
             let received = unsafe {
                 libc::recv(
@@ -576,7 +459,6 @@ impl Stream {
                 0 => return Read::Closed,
                 count if count > 0 => {
                     let count = usize::try_from(count).unwrap_or_default();
-                    taken += count;
                     self.received.extend_from_slice(&self.buffer[..count]);
                 }
                 _ => match io::Error::last_os_error().kind() {
@@ -619,7 +501,7 @@ fn take_frames(received: &mut Vec<u8>) -> Read {
 pub fn passt_starts() -> Result<()> {
     let subnet = Cidr::parse("10.255.255.0/24").context("the probe subnet")?;
     let mut gateway = Gateway::new(passt_args(subnet));
-    let result = gateway.start();
+    let result = gateway.settle();
     if let Some(child) = &mut gateway.child {
         gateway.stream = None;
         let _ = child.kill();
@@ -630,7 +512,7 @@ pub fn passt_starts() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::ARP;
+    use super::super::{ARP, IPV4};
     use super::*;
 
     const A: [u8; 6] = [0x52, 0x54, 0, 0, 0, 0];

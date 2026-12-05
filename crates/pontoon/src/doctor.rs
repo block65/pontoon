@@ -613,11 +613,12 @@ impl<W: Write> Report<'_, W> {
                 if date >= MIN_PASST && date < FIN_PASST {
                     let (year, month, day) = FIN_PASST;
                     self.note(
-                        "this passt does not resend a FIN it could not write, so while the switch \
-                         holds a VM's downloads back, one that ends at the connection's close can hang",
+                        "this passt does not resend a FIN it could not write, so under load a \
+                         download that ends at the connection's close can hang",
                         &[format!(
-                            "set {ENV_PASST} to a passt {year:04}-{month:02}-{day:02} or later, or give \
-                             egress networks `host: true`"
+                            "set {ENV_PASST} to a passt {year:04}-{month:02}-{day:02} or later, or leave \
+                             {} unset for the built-in gateway",
+                            crate::switch::ENV_GATEWAY
                         )],
                     )?;
                 }

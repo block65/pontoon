@@ -162,31 +162,6 @@ fn children(parent: u32) -> Vec<u32> {
         .collect()
 }
 
-/// Of `gateways`, one passt for the network's UDP and ICMP, and one for
-/// each of `vms` VMs' TCP.
-fn assert_gateway_roles(gateways: &[u32], vms: usize) {
-    let roles: Vec<String> = gateways
-        .iter()
-        .map(|pid| std::fs::read_to_string(format!("/proc/{pid}/cmdline")).unwrap_or_default())
-        .collect();
-    assert_eq!(
-        roles
-            .iter()
-            .filter(|args| args.contains("--no-tcp"))
-            .count(),
-        1,
-        "one passt for the network's UDP and ICMP: {roles:?}"
-    );
-    assert_eq!(
-        roles
-            .iter()
-            .filter(|args| args.contains("--no-udp") && args.contains("--no-icmp"))
-            .count(),
-        vms,
-        "a passt for each VM's TCP: {roles:?}"
-    );
-}
-
 /// An egress switch of two ports, `a.sock` and `b.sock`, in `dir`, started
 /// with `flags` after its subnet; `None` when it cannot start here, said.
 fn start_egress(dir: &Path, flags: &[&str]) -> Option<Child> {
@@ -337,7 +312,7 @@ fn with_passt_chosen_an_egress_switch_puts_passt_behind_it_and_keeps_its_quirks_
         return;
     };
     let gateways = children(child.id());
-    assert_gateway_roles(&gateways, 2);
+    assert_eq!(gateways.len(), 1, "one passt behind the switch");
     assert!(
         all_received(&a, Duration::from_millis(500))
             .iter()

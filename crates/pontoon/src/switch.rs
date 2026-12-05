@@ -54,7 +54,6 @@ mod port;
 use crate::hostnet::{self, Cidr};
 use crate::netlink::Netlink;
 use gateway::Gateway;
-use passt::Gateways;
 use port::Port;
 
 /// The hidden command a switch runs as:
@@ -797,7 +796,7 @@ type Polled = Vec<Option<(libc::c_int, libc::c_short)>>;
 /// An egress network's gateway, of either kind.
 enum Uplink {
     BuiltIn(Box<Gateway>),
-    Passt(Gateways),
+    Passt(passt::Gateway),
 }
 
 impl Uplink {
@@ -806,8 +805,8 @@ impl Uplink {
     fn start(subnet: Cidr, passt: bool, ports: usize) -> Result<(Self, ToGateway)> {
         let policy = Policy::new(subnet, &host_addresses());
         if passt {
-            let gateways = Gateways::start(subnet, ports)?;
-            Ok((Self::Passt(gateways), ToGateway::Frames(policy)))
+            let gateway = passt::Gateway::start(subnet)?;
+            Ok((Self::Passt(gateway), ToGateway::Frames(policy)))
         } else {
             let to_gateway = ToGateway::Flows(policy.gateway);
             let gateway = Gateway::start(subnet, ports, policy)?;
@@ -825,15 +824,14 @@ impl Uplink {
         }
     }
 
-    /// What the switch waits on for the gateway this turn: the descriptors
+    /// What the switch waits on for the gateway this turn: the descriptor
     /// to poll with the events wanted, and the longest it may sleep. passt
-    /// processes are first kept running, and held back for VMs behind.
-    fn waits(&mut self, ports: &[Port], drops: &mut Drops) -> (Polled, Option<Duration>) {
+    /// is first started again if it exited.
+    fn waits(&mut self, ports: &[Port]) -> (Polled, Option<Duration>) {
         match self {
-            Self::Passt(gateways) => {
-                gateways.keep_running();
-                gateways.pause_for(ports, drops);
-                (gateways.polls(), None)
+            Self::Passt(gateway) => {
+                gateway.keep_running();
+                (vec![gateway.poll()], None)
             }
             Self::BuiltIn(gateway) => (
                 vec![Some((gateway.poll_fd(), libc::POLLIN))],
@@ -849,7 +847,7 @@ impl Uplink {
                 gateway.ingest(from, frame);
                 true
             }
-            Self::Passt(gateways) => gateways.send(from, frame),
+            Self::Passt(gateway) => gateway.send(frame),
         }
     }
 }
@@ -910,7 +908,7 @@ fn run(args: &[OsString]) -> Result<()> {
     loop {
         let (polled, limit) = uplink
             .as_mut()
-            .map_or_else(Default::default, |uplink| uplink.waits(&ports, &mut drops));
+            .map_or_else(Default::default, |uplink| uplink.waits(&ports));
         let ready = wait(&socket, &polled, &ports, limit)?;
         if ready.socket {
             switch_batch(
@@ -969,8 +967,9 @@ fn exchange(
     drops: &mut Drops,
 ) -> Result<()> {
     let mut uplink = uplink;
-    if let Some(Uplink::Passt(gateways)) = uplink.as_deref_mut() {
-        gateways.exchange(&ready.streams, switch, ports, drops);
+    if let Some(Uplink::Passt(gateway)) = uplink.as_deref_mut() {
+        let readable = ready.streams.first().copied().unwrap_or(false);
+        gateway.exchange(readable, switch, ports, drops);
     }
     // Before the built-in gateway's turn: a port that drained now is
     // offered new data now, not at the next wake.
@@ -1097,20 +1096,16 @@ struct Drops {
     gateway_full: u64,
     /// For a passt gateway, refused by the egress policy.
     denied: u64,
-    /// Not a drop: how often the switch stopped reading a VM's TCP passt
-    /// because that VM was behind.
-    paused: u64,
 }
 
 impl Drops {
     /// Log the counts if they changed since `reported`, which then holds them.
     fn report(&self, reported: &mut Self) {
         if self != reported {
-            let passt = if self.gateway_full + self.denied + self.paused > 0 {
+            let passt = if self.gateway_full + self.denied > 0 {
                 format!(
-                    "; toward the gateway {} (queue full), {} (denied by policy); \
-                     TCP gateways paused {} times for a VM behind",
-                    self.gateway_full, self.denied, self.paused
+                    "; toward the gateway {} (queue full), {} (denied by policy)",
+                    self.gateway_full, self.denied
                 )
             } else {
                 String::new()
