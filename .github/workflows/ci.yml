@@ -24,8 +24,16 @@ jobs:
       # The hostnet tests run pontoon in an unprivileged user and network
       # namespace (unshare -rnm), which Ubuntu's AppArmor refuses by default.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - run: cargo test -q --locked --all-targets --no-fail-fast
-      - run: cargo test -q --locked --all-targets --no-fail-fast $AGENT
+      # The runner leaves descriptors open across exec, and pontoon passes
+      # what it inherits on to QEMU, which the launch tests refuse. Close
+      # them, all but 255, which bash reads this script from.
+      - run: |
+          for fd in /proc/$$/fd/*; do
+            n=${fd##*/}
+            if [ "$n" -gt 2 ] && [ "$n" -ne 255 ]; then eval "exec $n>&-"; fi
+          done
+          cargo test -q --locked --all-targets --no-fail-fast
+          cargo test -q --locked --all-targets --no-fail-fast $AGENT
 
   audit:
     runs-on: ubuntu-latest
