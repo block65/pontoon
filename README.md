@@ -5,11 +5,13 @@ QEMU microVM orchestrator. Define VMs, networks, and layers in a `pontoon.yml` f
 ## Requirements
 
 - Linux with KVM (`/dev/kvm`)
-- QEMU (`qemu-system-x86_64`)
+- QEMU (`qemu-system-x86_64`) built with seccomp (libseccomp), as distribution packages are; `pontoon doctor` checks it
 - Docker (for building VM images and the kernel); pontoon runs the `docker` CLI, so rootless Docker works through `DOCKER_HOST` or a context
-- [passt](https://passt.top) 2025-05-03 (Debian 13's) or later, for networks with `egress: true`, and unprivileged user namespaces, which it sandboxes itself in. `PONTOON_PASST=/path/to/passt` runs that one instead of `PATH`'s; distribution packages keep their AppArmor profile, which applies by path, and their security updates
+Optional:
 
-Pontoon is one static binary with no runtime dependencies beyond these. Networks need no privilege and leave nothing on the host; the bridges and TAPs of a `host: true` network are configured over netlink, so `iproute2` is not needed. Each CI run publishes the x86_64 build as the `pontoon-x86_64-linux-musl` artifact. To build it from source, with Rust and the `x86_64-unknown-linux-musl` target installed:
+- [passt](https://passt.top) 2025-05-03 (Debian 13's) or later, only for an [unprivileged egress network](#internet-egress) (`egress: true` without `host: true`), and unprivileged user namespaces, which it sandboxes itself in. Nothing else uses it, and `pontoon doctor` checks for it only when the topology has such a network. `PONTOON_PASST=/path/to/passt` runs that one instead of `PATH`'s; distribution packages keep their AppArmor profile, which applies by path, and their security updates
+
+Pontoon is one static binary with no runtime dependencies beyond these. Networks need no privilege and leave nothing on the host; the bridges and TAPs of a `host: true` network are configured over netlink, so `iproute2` is not needed. Each CI run, on a push to `main` or a pull request, publishes the x86_64 `pontoon` binary as the `pontoon-x86_64-linux-musl` artifact (`pontoonx` is built from source only). To build it from source, with Rust and the `x86_64-unknown-linux-musl` target installed:
 
 ```
 just build    # cargo build --release --locked --target x86_64-unknown-linux-musl
@@ -27,7 +29,7 @@ pontoon build             # build per-VM initrds from layers
 pontoon up                # start all VMs
 ```
 
-A runnable two-VM topology lives in [`examples/quickstart`](examples/quickstart/). [`examples/single`](examples/single/) is a one-VM topology with an automated check (`just integration`).
+A runnable two-VM topology lives in [`examples/quickstart`](examples/quickstart/). [`examples/single`](examples/single/) is a one-VM topology with an automated check (`just integration single`; `just integration` runs every example's).
 
 ## pontoon.yml
 
@@ -83,7 +85,7 @@ Every topology runs as a project, as in docker compose. The project name namespa
 1. `-p NAME` / `--project-name NAME`
 2. the `PONTOON_PROJECT_NAME` environment variable
 3. a top-level `name:` key in `pontoon.yml`
-4. the name of the directory holding `pontoon.yml`, lowercased with characters other than `a-z0-9_-` removed
+4. the name of the directory holding `pontoon.yml`, lowercased with characters other than `a-z0-9_-` removed, then leading `-` and `_`; a name that leaves nothing needs `-p`
 
 `sudo` drops environment variables by default, so prefer `-p` for `sudo pontoon network up`.
 
@@ -123,20 +125,25 @@ Pontoon has no daemon and no state database. `pontoon up` launches detached QEMU
 $XDG_RUNTIME_DIR/pontoon/            /run/user/<uid>/pontoon unless set
   <project>/                         0700
     compose -> /path/to/pontoon.yml  the compose file that owns the project
+    cid_base                         the vsock CID block the project holds while it runs
     <vm>/                            exists from the VM's first launch until `down`
       pid                            QEMU's -pidfile, holding its pid, locked while QEMU runs
       booted                         initrd and kernel mtimes, environment digest of this boot
       console.sock                   serial console, 0600
+      monitor.sock                   QEMU monitor, so a hung VM can still be asked `info status`
       agent.sock                     exec agent port, 0600
       agent.sock.lock                queues pontoon processes for the agent, left once taken
       share/                         9p share (cp, vm_cp, .pontoon-env)
+      publish.pid                    the published ports' relay, locked while it runs
 $XDG_STATE_HOME/pontoon/             ~/.local/state/pontoon unless set
   <project>/
     mcp-audit.log
     volumes/<volume>/                a volume, 0700, from the first launch that mounts it
     <vm>/
       console.log  qemu.log          this boot; the previous boot's as *.log.1
+                                     (console.log moves to .1 at 16 MiB, so a console takes at most 32 MiB)
       <network>.pcap                 captured traffic, restarted on each launch
+      scratch.img                    the scratch disk, when the service has one
 ```
 
 - **Running:** QEMU holds a POSIX lock on its pidfile for as long as it runs, and the kernel drops it when QEMU dies, however it dies. A VM is running when that lock is held by a process whose `/proc/<pid>/cmdline` carries `-name guest=pontoon.<project>.<vm>`. A pid alone is never trusted.
@@ -155,11 +162,11 @@ logind removes `/run/user/<uid>` when the user's last session ends, unless linge
 
 ### Services
 
-Each service is a QEMU microVM. Network names, like project names, are lowercase letters, digits, `-` and `_`, starting with a letter or digit. A service name is also its VM's hostname, so it is an RFC 1123 label: 1 to 63 lowercase letters, digits and `-`, starting and ending with a letter or digit. `compose` and `volumes` are taken by the project's runtime and state directories and cannot name a service. Fields:
+Each service is a QEMU microVM. Network names, like project names, are lowercase letters, digits, `-` and `_`, starting with a letter or digit. A service name is also its VM's hostname, so it is an RFC 1123 label: 1 to 63 lowercase letters, digits and `-`, starting and ending with a letter or digit. `compose`, `volumes` and `exports` are taken by the project's runtime and state directories and cannot name a service. Fields:
 
 | Field | Description |
 |---|---|
-| `memory` | RAM allocation (`64m`, `128m`, `256m`, `1g`) |
+| `memory` | RAM allocation (`64m`, `128m`, `256m`, `1g`; a bare number is megabytes); default `256m` |
 | `cpus` | vCPU count, 1 to 64 (the guest kernel's limit); default 1 |
 | `layers` | List of layer names composing the VM rootfs; required, at least one |
 | `alpine` | The Alpine release this VM's image builds on (`"3.1"`, `"3.22"`, `edge`), in place of `defaults.alpine`. A layer that names its own release decides it, and a service `alpine` that names another is refused, as are two layers that disagree: one image has one release. Releases back to 3.1 build and boot; for 3.6 and older, whose `apk` installs only from indexes already fetched, the build fetches them first. Not every stdlib layer's packages exist on an old release (`base`'s `iperf3` is missing from 3.1) |
@@ -169,7 +176,7 @@ Each service is a QEMU microVM. Network names, like project names, are lowercase
 | `environment` | Variables for the VM's services and `pontoon exec`, as a map or a list of `KEY=VALUE` |
 | `env_file` | Dotenv file(s) of variables, relative to `pontoon.yml`; `environment` overrides them |
 | `mounts` | Host directories pontoon mounts in the guest before any service starts: a list of `{source, target, read_only}`; `target` may be omitted. `source` is a directory, relative to `pontoon.yml` or absolute, `{volume: NAME}`, one of the project's [volumes](#volumes), or `{input: NAME}` in a [global project](#global-projects); `target` is an absolute guest directory of letters, digits and `._-+@`, not overlapping another mount, `/mnt/share`, `/run/secrets` or `/svc`. Without `target`, a mount goes to `/<project>/<name>`: the project's name (a global project's instance), then the volume's or input's name, or the source's last component as written (`./data` → `/<project>/data`); that default is checked as a written target is, so two sources with one last component, or one whose name has other characters, need a `target`. Every service's environment holds `PONTOON_PROJECT_DIR=/<project>`. A launch fails if a source is not a directory; a VM whose stdlib init cannot mount one prints `PONTOON_BOOT_FAILED_V1` and halts, and the launch fails at once and stops its QEMU. Each is a 9p device tagged `m<index>`, mounted with `cache=mmap` so a shared writable `mmap` works there, as SQLite's WAL mode needs, while reads and writes still go straight to the host; a project `init.sh` that replaces the stdlib init reads `mount.9p=TAG:TARGET:ro\|rw,...` from the kernel command line to support it, and `mount.seed=TAG,...` to seed volumes. A VM has 8 virtio devices: the console and exec port take one, the 9p share one, the memory balloon one, each network, mount, vsock and scratch disk one more |
-| `scratch` | A disk on the host's storage for the VM's working data, so it need not fit in RAM: `{size, target}`, a size from `64m` to `16t` (`30g`) and an absolute guest directory as a mount's `target` is. At every launch pontoon writes an empty ext4 (no journal) to a sparse file, `scratch.img` in the VM's state directory, which takes host space only as the guest writes it; `down` deletes it, and `restart` starts it empty again. The stdlib init mounts it at `target` with `discard`, so blocks the guest frees go back to the host, owned by the `pontoon` user, after the service's mounts: it may sit inside a writable mount, not inside a read-only one, and no mount may sit inside it. It needs no tools in the image or on the host. A project `init.sh` mounts the virtio disk whose `/sys/block/vd*/serial` is `pontoon-scratch` at the `mount.scratch=TARGET` kernel argument. `pontoon doctor` warns when the state directory is a tmpfs, where scratch disks fill host RAM, and when the VMs' scratch sizes together pass its free space |
+| `scratch` | A disk on the host's storage for the VM's working data, so it need not fit in RAM: `{size, target}`, a size in `m` or `g` from `64m` to `16383g`, just under 16 TiB (`30g`) and an absolute guest directory as a mount's `target` is. At every launch pontoon writes an empty ext4 (no journal) to a sparse file, `scratch.img` in the VM's state directory, which takes host space only as the guest writes it; `down` deletes it, and `restart` starts it empty again. The stdlib init mounts it at `target` with `discard`, so blocks the guest frees go back to the host, owned by the `pontoon` user, after the service's mounts: it may sit inside a writable mount, not inside a read-only one, and no mount may sit inside it. It needs no tools in the image or on the host. A project `init.sh` mounts the virtio disk whose `/sys/block/vd*/serial` is `pontoon-scratch` at the `mount.scratch=TARGET` kernel argument. `pontoon doctor` warns when the state directory is a tmpfs, where scratch disks fill host RAM, and when the VMs' scratch sizes together pass its free space |
 | `secrets` | Names of secrets this VM asks for at `/run/secrets/<name>`, if the host's profile grants them; see [Secrets](#secrets) |
 | `vsock` | `true` gives the VM a vsock device; see [vsock CIDs](#vsock-cids) |
 | `console` | The shell `pontoon console` attaches to: `{user, workdir}`, both optional. By default it is root's, in `/`, a rescue hatch; with `user: pontoon` it runs as that user (keeping the service environment, with the user's `HOME`), starting in `workdir`. A user the image lacks leaves it root's, said on the console. Read by the stdlib init only; `exec -u` still runs a command as anyone. With tmux in the image, the console is the tmux session `main`, which outlives detaching and holds the [`boot`](#services) windows; without it, a login shell |
@@ -320,10 +327,10 @@ directories:
 - **Authority:** a `pontoon.yml` under a mapped directory is ignored, with a warning. `-f FILE` bypasses mappings: the file runs as an unmapped project, granted only what `PONTOON_PROFILE` selects. Under a mapping, `-p`, `PONTOON_PROJECT_NAME` and `PONTOON_PROFILE` may repeat the mapping's instance and profile but not name others. A conflicting `-p` or `PONTOON_PROJECT_NAME` fails every command; a conflicting `PONTOON_PROFILE` fails those that read grants (`up`, `start`, `restart`, `config`, and MCP tools that launch), while `ps`, `logs`, `stop` and `down` still work. A mapping without `profile` grants nothing.
 - **Volumes:** a definition declares `volumes` as a `pontoon.yml` does; each instance keeps its own, under its own state directory.
 - **Inputs:** a definition declares its `inputs`, each `{type: directory}`; each mapping gives every declared input an absolute directory (or one under `~/`), and no others. `mounts` refer to them as `source: {input: NAME}`, and one without a `target` lands at `/<instance>/NAME`. A `pontoon.yml` cannot declare inputs.
-- **Paths:** relative paths in a definition (`layers/<name>`, `defaults.kernel`, `build.directory`, `env_file`, mount sources, a layer's `binary`) resolve from the directory holding `config.yml`. Without `build.directory`, images build to `$XDG_CACHE_HOME/pontoon/build/<project>` (`~/.cache/pontoon/...`), shared by the definition's instances. 
+- **Paths:** relative paths in a definition (`layers/<name>`, `defaults.kernel`, `build.directory`, `env_file`, mount sources, a layer's `binary`) resolve from the directory holding `config.yml`. Without `build.directory`, images build to `$XDG_CACHE_HOME/pontoon/build/<definition>` (`~/.cache/pontoon/...`), named by the definition's key under `projects`, so its instances share them. 
 - **Home:** a `directories` key, an input and a secret's `file` may start with `~/`. `~` is the home the password database gives the configuration's owner (the caller under sudo), never `$HOME`, which sudo can leave as root's. Nothing else is expanded there, `$VAR` included: a mapping grants a profile, and an unset variable would widen what it grants to. `~user`, and any path holding `.` or `..`, are refused.
 - **Interpolation:** values in a definition interpolate from pontoon's own environment only. No `.env` is read: the workspace is the guest's to write.
-- **Not read:** `name` (the mapping's `instance` replaces it), and any `init.sh` beside `config.yml`: global projects boot the stdlib init.
+- **Refused or not read:** a definition with `name` is refused (the mapping's `instance` names it); any `init.sh` beside `config.yml` is not read: global projects boot the stdlib init.
 
 `pontoon config` shows the `mapping` (the `config.yml`, definition and mapped directory; `null` for a `pontoon.yml`), and `up`, `start`, `restart` and `ps` begin with a line naming them, such as `config: ~/.config/pontoon/config.yml → analysis (mapped from ~/exports/2026)`. A global project is selected through a mapped directory, not by name, with two exceptions: a shared project (below) is selected by `-p NAME` from anywhere, and outside every mapped directory, `pontoon -p INSTANCE ps` and `pontoon -p INSTANCE down` act on the instance a mapping in `config.yml` still names, when `config.yml` owns that instance's runtime directory, so a moved directory's instance can still be stopped.
 
@@ -384,7 +391,7 @@ profiles:
 
 - **Attaching:** each `up`, `start` and `restart` of a consumer VM starts the shared project's export service if it is not running, then gives the VM its own port on the export's segment: an address, a MAC, and a sentinel for each credential its profile binds, generated for that launch. The profile that selects the consumer must grant the export; each of the export's credentials it binds to a secret is one the consumer may use. The secret is read then, staged in locked memory, and moved into the proxy VM's RAM, never the consumer's. The VM gets the segment as an interface after its networks, with no gateway.
 - **Isolation:** the segment's switch passes a consumer's frames only from its own MAC and address, and only ARP for the proxy and IPv4 TCP to the proxy's port; the proxy's reach a consumer only as ARP or replies from the proxy's port, so the proxy opens no connection to a consumer. Consumers never share a segment, and none reaches anything but the proxy's port, over IPv6 or otherwise. The proxy identifies a consumer by its address.
-- **Credentials, not destinations:** the proxy forwards every request as sent. It replaces a sentinel with its secret only on a request from the attachment the sentinel was generated for, to the destination and in the header its credential is bound to, inside TLS the proxy terminated; the sentinel anywhere else in a request's headers or URL (another host or port, another header, the path, plain HTTP) would carry the secret where it is not bound, so that request is refused and logged. Bodies are not scanned. Where the proxy, and so its consumers, can connect is decided by the shared project's networks: an `egress` network reaches the internet, an internal one only its own VMs. The proxy VM itself is reachable through the proxy (a request for its own address or `127.0.0.1`), except the proxy's flow protocol, which the proxy never connects to; reachability rules are a separate topic.
+- **Credentials, not destinations:** the proxy forwards every request as sent. It replaces a sentinel with its secret only on a request from the attachment the sentinel was generated for, to the destination and in the header its credential is bound to, inside TLS the proxy terminated; the sentinel anywhere else in a request's headers or URL (another host or port, another header, the path, plain HTTP) would carry the secret where it is not bound, so that request is refused and logged. Bodies are not scanned. Where the proxy, and so its consumers, can connect is decided by the shared project's networks: an `egress` network reaches the internet, an internal one only its own VMs. The proxy VM itself is reachable through the proxy (a request for its own address or `127.0.0.1`), except the proxy's flow protocol, which the proxy refuses to reach, in a request it forwards or a tunnel it passes unread; reachability rules are a separate topic.
 - **Which tunnels are read:** the proxy decrypts every HTTPS tunnel unless the attachment names the hosts to read, as `intercept: [api.example.com, '*.blob.core.windows.net']` (a host or `*.suffix` each); a tunnel to any other host is then relayed as TCP, unread, and logged as `proxy passed tunnel` with the bytes each way. A client keeps its own TLS end to end there, so its pinned certificates, WebSockets and the like work as without a proxy. `intercept` must cover every credential the attachment is granted, or the attachment is refused, and an attachment that holds a sentinel gets no unread tunnel at all: the proxy refuses it (403, logged), since a sentinel sent inside one could leave.
 - **Outputs:** `url` is the proxy, `ca_bundle_path` the guest path of the proxy CA's certificate, `sentinel` the value for `binding`. `pontoon config` shows where each comes from, never a value, and what the profile grants.
 - **CA:** the proxy creates its CA on first start in `$XDG_STATE_HOME/pontoon/<shared project>/exports/<export>/ca/`, mounted into the proxy VM alone. A consumer gets the certificate only. `down --purge` of the shared project discards the CA.
@@ -457,7 +464,7 @@ passt is built for a single guest, so the switch stands between it and the VMs:
 
 - To passt go only frames addressed to its MAC (`9a:55:9a:55:9a:55`) and ARP requests for `.254`, never a flooded frame. Of IPv4, only destinations outside private, CGNAT, loopback, link-local, multicast and reserved space (`0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.168.0.0/16`, `224.0.0.0/4`, `240.0.0.0/4`), outside the networks of the host's own addresses, which the switch rereads every 10 seconds, and outside the network's own subnet; the one exception is DNS (TCP or UDP port 53) to `.254`. Every other frame, IPv6 among them, is dropped.
 - From passt, which addresses everything to the last MAC it saw, IPv4 goes by destination address to the VM that address was last seen from, and of its ARP only replies as `.254` pass: passt also answers, and announces, addresses that are not its own, the host's LAN neighbours among them.
-- passt runs as several processes, split by IP protocol: one for the network's UDP and ICMP (`--no-tcp`), which also answers ARP, and one for each VM's TCP (`--no-udp --no-icmp`), each about 4 MB resident idle and 15 MB under load. passt has no congestion control: it sends a connection's data as fast as the guest's TCP window allows and resends the whole window after one duplicate ACK. What it cannot write it keeps for TCP, which it has only peeked from the host's socket, but loses for UDP, which it has already read. So when a VM's TCP queued in the switch passes 4 MiB the switch stops reading that VM's TCP passt until it is back under 3.5 MiB, and the data waits in the host's sockets; UDP is never held back, and a DNS reply waits in the VM's queue rather than being lost. A VM routed through passt gets a TCP receive window of at most 512 KiB (`sysctl.net.ipv4.tcp_rmem`, which its `kernel_args` may set otherwise), so the switch rarely needs to: passt ends each connection there, so the window spans only the local hop and costs no throughput. Other traffic toward the VM, UDP and frames from other VMs, never holds its TCP passt back. One known passt behaviour remains: a segment without data that it cannot write while held back is not resent. A lost SYN-ACK or ACK waits for the guest to retransmit, and a lost FIN is never resent, so a download that ends at the connection's close, rather than at a length the protocol gives, as HTTP and TLS do, can hang. passt 2026-05-07 and later resend FINs as they do data (its commit `e992b14`); `pontoon doctor` warns of an older one, which `PONTOON_PASST` can replace. VMs that route through a router VM share the router's TCP passt, so one of them reading slowly holds back the others' downloads too; their own `kernel_args` can cap their windows the same way. `switch: ... TCP gateways paused N times` in the network's log counts the holds.
+- passt runs as one process for the network's UDP and ICMP and one for each VM's TCP, each about 4 MB resident idle and 15 MB under load. It has no congestion control, so the switch holds a VM's TCP passt back while more than 4 MiB of that VM's TCP is queued (`switch: ... TCP gateways paused N times` in the network's log counts the holds), and gives VMs routed through it a TCP receive window of at most 512 KiB (`sysctl.net.ipv4.tcp_rmem`, which `kernel_args` may override). VMs behind a router VM share the router's TCP passt, so one slow reader holds back the others. passt older than 2026-05-07 does not resend a FIN it could not write, so a download that ends at the connection's close can hang; `pontoon doctor` warns of one.
 
 So a VM reaches neither the host's loopback (passt runs with `--no-map-gw`, so `.254` is not mapped to it), nor its LAN, nor a service bound to one of its addresses, nor another project. Nothing outside reaches the network: passt forwards no host port into it. The relayed connections are the host's own sockets, so an allowed destination is reached by whatever route the host takes to it: a public address the host routes into a VPN or split tunnel is reachable, and an address the host has just taken is denied only from the switch's next reread, up to 10 seconds later. TCP, UDP and, where `net.ipv4.ping_group_range` lets the user open ICMP sockets, ping are relayed; other IP protocols are not.
 
@@ -515,7 +522,7 @@ start: |
 | `debian` | The Debian release the layer builds on, as `alpine` names an Alpine one; a layer names one base or none. apt's lists are not in the image, so a `run` command that installs more runs `apt-get update` first |
 | `run` | Commands to execute during the Docker build |
 | `sources` | Files in the layer directory that its `run` commands read at `/layer`, such as a program's source and lock files, which the image does not get. Each of the layer's `run` commands mounts them there, writable, with changes discarded, so a build can compile a program and remove its toolchain in one step |
-| `start` | Shell script run at VM boot as a background service, when the layer is named in the `svc.start` kernel arg |
+| `start` | Shell script run at VM boot: as a background service when the layer is named in the `svc.start` kernel arg, and to completion, before services start, when it is named in `svc.pre` |
 | `binary` | Host binary to inject (`path/to/bin -> /dest/in/vm`). A relative path is taken from the directory holding `pontoon.yml`. `${VAR}` in the path takes the shell's value, else the one under `build.env` in `pontoon.yml`; an unset variable is an error. |
 | `runtime_memory` | Memory the layer's service takes once started, beyond the image's files (`50m`): data it writes, shared memory, process heap. The guest root is RAM, so `pontoon doctor` subtracts it from the VM's free memory when the layer is named in `svc.start` or `svc.pre`. |
 
@@ -523,23 +530,23 @@ Layers are resolved in order: local `layers/` directory first, then the stdlib l
 
 ### Stdlib Layers
 
-Pontoon ships these layers:
+Pontoon ships these layers. Several are weak on purpose, as targets in a lab: they listen on every address with default credentials or none, as listed. Don't use them where that matters.
 
 | Layer | Contents |
 |---|---|
 | `base` | iproute2, iptables, iperf3, socat, tcpdump |
-| `ssh` | OpenSSH server |
+| `ssh` | OpenSSH server; root's password is `password` |
 | `ssh-hardened` | SSH with restricted config |
-| `redis` | Redis server |
-| `memcached` | Memcached |
-| `postgres` | PostgreSQL; set `POSTGRES_PASSWORD` (required), `POSTGRES_USER` (default `postgres`), `POSTGRES_DB` (default the user) and `POSTGRES_HOST_AUTH_METHOD` (default `scram-sha-256`) in `environment`, as for the official image |
+| `redis` | Redis server, on every address with protected mode off |
+| `memcached` | Memcached, as root on every address |
+| `postgres` | PostgreSQL; set `POSTGRES_PASSWORD` (required unless `POSTGRES_HOST_AUTH_METHOD` is `trust`), `POSTGRES_USER` (default `postgres`), `POSTGRES_DB` (default the user) and `POSTGRES_HOST_AUTH_METHOD` (default `scram-sha-256`) in `environment`, as for the official image |
 | `mariadb` | MariaDB |
 | `prometheus` | Prometheus monitoring |
-| `samba` | Samba file server |
+| `samba` | Samba file server, with user `admin`, password `admin123` |
 | `tinyproxy` | Tinyproxy HTTP proxy |
 | `caddy` | Caddy, as a TLS edge and reverse proxy in front of the project's VMs. It runs the Caddyfile named by `CADDY_CONFIG` (default a placeholder at `/etc/caddy/Caddyfile`), so a project mounts a directory holding its Caddyfile, and any certificates, and points `CADDY_CONFIG` there; the rest of the service's `environment` reaches caddy, for `{$VAR}` in the Caddyfile. Its data directory is `/var/lib/caddy`, in RAM, so it starts empty each boot |
 | `http-proxy` | pontoon's intercepting proxy, for an `http-proxy` export; built from source pontoon carries. It resolves through `PROXY_NAMESERVER`, else its kernel cmdline's `net.dns` (an egress network's `.254`, which forwards to the host's resolver), else `1.1.1.1`, as on a host network, and captures bodies with `PROXY_CAPTURE_BODIES` (a byte limit per body, or `-1` for all; unset is off), both set in the service's `environment` |
-| `vsftpd` | FTP server |
+| `vsftpd` | FTP server, anonymous login allowed, with a sample `/ftp/salaries.txt` |
 | `dante` | SOCKS proxy |
 | `github-runner` | An ephemeral GitHub Actions runner on Debian (the runner is glibc-only): one job per boot, from a just-in-time config the host mints and passes as `GH_RUNNER_JIT` in the service's `environment`; the runner runs as `pontoon` without the config in its environment, and its exit resets the VM, ending its QEMU, for the host to `down` and start the next. Without the config the VM stays up for debugging. It resolves through `RUNNER_NAMESERVER`, else its kernel cmdline's `net.dns` (an egress network's `.254`), else `1.1.1.1`, as on a host network, and says which on the console; status lines go to the console log. The runner version is pinned, with its SHA-256, and updates itself when GitHub asks. As on a hosted runner, the tool cache is `/opt/hostedtoolcache` (`RUNNER_TOOL_CACHE`, `AGENT_TOOLSDIRECTORY`), in the image and writable by jobs, and holds Temurin 21 (`JAVA_HOME_21_X64`), so `actions/setup-java` with `java-version: 21` resolves it there instead of downloading it; `pontoon build --refresh` installs the current one. The JDK adds about 350 MB to the root, which is in the VM's memory, and the layer sets aside 1 GB of `runtime_memory` for the runner and its jobs. Other job tooling belongs in a layer of the project's own, and a [`scratch`](#services) disk at `/home/pontoon` gives jobs a hosted runner's disk. See `examples/github-runner` |
 | `python`, `nodejs`, `php`, `ruby`, `java`, `go`, `dotnet` | Language runtimes from the VM's Alpine release: Python 3 with pip, Node.js with npm, PHP 8.4, Ruby, a headless OpenJDK 21 JRE, the Go toolchain, and the .NET 10 runtime (`dotnet` pins Alpine 3.23, the first to package it) |
@@ -558,9 +565,9 @@ Commands follow `docker compose` conventions where applicable. Global options: `
 | `pontoon down [--purge] [--force] [vm ...]` | Stop all or specific VMs, revoke their attachments, and remove their runtime files. `--purge` also removes their logs and captures, and, without VM names, the project's [volumes](#volumes). Naming VMs leaves the rest of the project's runtime files in place. An export's service with consumers attached is stopped only with `--force`. |
 | `pontoon restart [vm ...]` | Restart all or specific VMs, in `depends_on` order like `up`. |
 | `pontoon stop [--force] [vm ...]` | Stop VMs, keeping their runtime directories (`ps` shows them exited), and revoke their attachments. An export's service with consumers attached is stopped only with `--force`. |
-| `pontoon start [vm ...]` | Start previously stopped VMs. |
+| `pontoon start [vm ...]` | Start VMs that are not running, stopped or never created, without the VMs they `depends_on`. |
 | `pontoon kill [-s\|--signal SIGNAL] [vm ...]` | Send a signal to VMs (default: SIGKILL). |
-| `pontoon rm [-s\|--stop] [vm ...]` | Remove stopped VMs' runtime directories, keeping logs and captures. A named VM that is running is refused unless `-s` stops it first; with no names, running VMs are left alone. |
+| `pontoon rm [-s\|--stop] [vm ...]` | Remove stopped VMs' runtime directories, keeping logs and captures. A named VM that is running is refused unless `-s` stops it first. With no names, running VMs are left alone, and `rm -s` stops and removes every VM. |
 
 ### Build
 
@@ -590,7 +597,7 @@ Commands follow `docker compose` conventions where applicable. Global options: `
 
 `pontoon console VM` attaches to a VM's serial console, as `docker attach` does; Ctrl-] detaches. Run inside tmux, it leaves that tmux alone: its prefix keeps working, so a tmux in the guest needs a prefix of its own (`set -g prefix C-a`, as for any nested tmux). The session runs on the terminal's alternate screen: detaching resets the modes the guest set, such as mouse tracking, and brings back the screen from before. Attaching sends the guest no keystroke; it makes a tmux on the console redraw, and a shell shows its prompt on the first key. The guest's output passes escapes for line editing and colour but drops OSC, DCS, SOS, PM and APC strings, which could set the terminal's title or clipboard. Input from a pipe is sent as it is, and pontoon exits once the guest has been quiet for a second after it ends. `console.sock` itself is a plain Unix socket any client can connect to.
 
-Everything the console prints is also in the VM's `console.log`, which `pontoon logs` reads.
+Everything the console prints is also in the VM's `console.log`, which `pontoon logs` reads. A helper process per VM (`pontoon __console-log`) writes it from a pipe whose write end only QEMU holds, and moves it to `console.log.1` each time it reaches 16 MiB, replacing what is there (the previous boot's log, or this boot's earlier output); the new log's first line is a `[pontoon: ...]` note of the move, and `pontoon logs VM` (one VM) and `vm_logs` continue into `console.log.1` when the new log holds fewer lines than asked for. A guest that prints without end therefore holds at most 32 MiB of disk. If the helper exits, the console goes on working and its output is not logged; before boot, that leaves `up` without the boot line it waits for, so the launch fails at the boot timeout.
 
 ### Network
 
@@ -635,9 +642,20 @@ Each VM runs as a QEMU `microvm` process with KVM acceleration. No BIOS, no PCI,
 The rootfs is packed as a gzip-compressed cpio archive (initramfs). The kernel decompresses it into a tmpfs root at boot, capped per VM at what its `memory` leaves once the kernel (~22 MB) and 15 MB of headroom are set aside (layers' `runtime_memory` counts data their services write, which is on the root), but never below the unpacked image plus a quarter and 8 MB: a full root fails writes with ENOSPC before the guest runs out of memory, and `df /` reports the cap. `pontoon doctor` shows it. A custom `defaults.kernel` older than 6.18, which cannot take the cap (`initramfs_options`), or whose version pontoon cannot read from its header, gets an uncapped `ramfs` root, as every VM did before. Bulk data belongs on a [`scratch`](#services) disk. An init script runs as PID 1, has `pontoon-agent net` configure networking from kernel command line parameters over rtnetlink, exports the service environment from the 9p share, and starts the services named in `svc.start`. Pontoon carries a stdlib init in its binary (source: `crates/pontoon/assets/profiles/stdlib/init.sh`); a project overrides it with `vm/init.sh` or `init.sh` next to its `pontoon.yml`. A project init must start `/sbin/pontoon-agent` for `exec`, `cp` and healthchecks to reach the VM, and runs `/sbin/pontoon-agent net` for its network, as no Debian image has `ip`. The stdlib init is portable POSIX sh and calls no `busybox`, `ip` or `poweroff`; on a boot failure it prints `PONTOON_BOOT_FAILED_V1` and resets through `/proc/sysrq-trigger`.
 
 Communication with VMs uses two channels, each a Unix socket in the VM's runtime directory that only its user can reach:
-- **ttyS0** (serial console, `console.sock`): an interactive shell; everything it prints goes to `console.log`
+- **ttyS0** (serial console, `console.sock`): an interactive shell; everything it prints goes to `console.log`, capped as [described above](#interaction)
 - **pontoon.agent** (virtio-serial port, `agent.sock`): the exec agent, a ~450 KB static binary (`crates/pontoon-agent`) the stdlib init starts. `pontoon exec`, `pontoon cp`, healthchecks and the MCP exec tools send it framed requests; it runs each command as the requested user in its own process group, streams stdout and stderr back with bounded buffers, and reports an exit code, a signal or a timeout. `pontoon build` compiles it in a pinned `rust:alpine` stage and puts it in every layered initrd.
 The agent port serves one connection at a time, and a connection lasts one command, so pontoon processes queue for it on a lock file beside its socket (`agent.sock.lock`).
+
+### QEMU hardening
+
+Each QEMU runs as the user pontoon runs as (under sudo, the caller) and is started with:
+
+- **`-sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny`:** QEMU's seccomp filter, in force from start-up: QEMU cannot start programs, change its user, or change its scheduling priority or CPU affinity, and obsolete system calls are refused. `pontoon doctor` fails when the installed QEMU was built without seccomp.
+- **`mem-merge=off`:** guest memory is not offered to the kernel's same-page merging (KSM), whose shared pages let one process time its way to another's memory.
+- **`dump-guest-core=off`:** guest memory, and the secrets delivered into it, stay out of QEMU's core dumps.
+- **`-cpu host,-vmx,-svm`:** the host's CPU without nested virtualisation, so no guest can run KVM of its own or reach the host's nested-KVM code.
+
+`pontoon doctor` warns when swap is on disk: guest memory can be swapped out there and outlive the VM. Swap in RAM (zram) or none keeps it off disk.
 
 ### Memory Sizing
 
@@ -645,8 +663,8 @@ The agent port serves one connection at a time, and a connection lasts one comma
 
 ```
 doctor: memory
-  [ok] db: 128m ram, 37.9m rootfs → ~52m free at boot, ~18m once serving (kernel + rootfs + 50m postgres)
-  [ok] web: 64m ram, 12.9m rootfs → ~23m free at boot, ~29m once serving (kernel + rootfs)
+  [ok] db: 128m ram, 37.9m rootfs → ~52m free at boot, ~18m once serving (kernel + rootfs + 50m postgres); root capped at 91m, ~53m of it free
+  [ok] web: 64m ram, 12.9m rootfs → ~23m free at boot, ~29m once serving (kernel + rootfs); root capped at 27m, ~14m of it free
 ```
 
 At boot the kernel (~22 MB), the compressed initrd held during decompression and the decompressed rootfs in its tmpfs root are all in memory; once serving, the compressed initrd is freed and each started layer's `runtime_memory` is taken. A VM needs at least 15 MB free at both points, and doctor names the memory that gives it.
@@ -697,7 +715,7 @@ The change lasts for the life of that shell. To apply it at every login, add a `
 
 | Docker Compose | Pontoon | Notes |
 |---|---|---|
-| `docker compose up` | `pontoon up` | Reports VMs with a changed initrd or kernel; `pontoon restart` recreates them |
+| `docker compose up` | `pontoon up` | Reports VMs with a changed initrd, kernel or environment; `pontoon restart` recreates them |
 | `docker compose down` | `pontoon down` | Keeps logs, captures and volumes; `--purge` removes them, as `down -v` does volumes |
 | `docker compose restart` | `pontoon restart` | All or specific VMs |
 | `docker compose stop` | `pontoon stop` | |
