@@ -50,6 +50,12 @@ pub(super) const BATCH: usize = slirm::DEFAULT_ANSWER_HEADROOM;
 /// The memory the connections of one switch may hold in buffers; each
 /// port's own share is `slirm`'s default, half of this.
 const MEMORY: usize = 128 << 20;
+/// The size of each connection's two buffers, while its port's share of
+/// [`MEMORY`] is under half used; past that `slirm` gives a new connection
+/// its small ones. What a buffer holds is the most a flow has on its way to
+/// the VM: `slirm`'s default of 64 KiB held one download to 86 % of what
+/// passt carried on the same host, and this size to 105 %.
+const BUFFER: usize = 256 << 10;
 /// Sockets the switch wants for flows, when the descriptor limit allows.
 pub const SOCKETS: usize = 4096;
 /// Descriptors kept for the switch itself, besides one for each port.
@@ -68,8 +74,8 @@ const DNS: u16 = 53;
 pub const ENV_REDIRECT: &str = "PONTOON_EGRESS_REDIRECT";
 
 /// A test hook: the size in bytes of each connection's two buffers, in place
-/// of `slirm`'s default, read when the switch starts, so a load test
-/// measures the throughput another size gives.
+/// of [`BUFFER`], read when the switch starts, so a load test measures the
+/// throughput another size gives.
 pub const ENV_BUFFER: &str = "PONTOON_EGRESS_BUFFER";
 
 /// The host's resolver file and the nameserver a gateway started now
@@ -295,7 +301,7 @@ impl Gateway {
         let address = slirm::Cidr::new(IpAddr::V4(gateway_address(subnet)), subnet.prefix)
             .map_err(|error| anyhow!("the gateway's address: {error}"))?;
         let now = clock.now();
-        let buffer = buffer_from_environment();
+        let buffer = buffer_from_environment().unwrap_or(BUFFER);
         let mut lanes = Vec::with_capacity(ports);
         for port in 0..ports {
             let mut config = RelayConfig::new(address);
@@ -303,10 +309,13 @@ impl Gateway {
             // One VM behind each port: it may hold every slot of its relay.
             config.terminator.source_share_divisor = 1;
             config.terminator.reassembly_source_divisor = 1;
-            if let Some(buffer) = buffer {
-                config.terminator.receive_buffer = buffer;
-                config.terminator.transmit_buffer = buffer;
-            }
+            config.terminator.receive_buffer = buffer;
+            config.terminator.transmit_buffer = buffer;
+            // A turn may send a port as many segments as a batch takes
+            // from the VMs: with fewer, a VM that sends without pause
+            // takes the larger part of every pass, and another VM's
+            // download under half the rate it has alone.
+            config.terminator.service.segments = BATCH;
             let relay = Relay::with_account(
                 Box::new(Ethernet::new(gateway_address(subnet), GATEWAY_MAC, MTU)),
                 config,

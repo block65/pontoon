@@ -477,7 +477,7 @@ Each egress network has these budgets:
 | TCP connections, per VM | 1024, of which 256 may be opening |
 | UDP flows, per VM | 1024, each closed after 30 seconds idle |
 | New connections, UDP flows and pings, per VM | 200 a second, 400 at once |
-| Buffer memory | 64 KiB each way per connection, 16 KiB once half the budget is used; 64 MiB per VM and 128 MiB per network |
+| Buffer memory | 256 KiB each way per connection, 16 KiB once half the budget is used; 64 MiB per VM and 128 MiB per network |
 | Sockets, per network | 4096, or what the limit on open files leaves when that is lower (`pontoon doctor` warns) |
 
 What exceeds a budget is refused or dropped and counted. The network's log has a line whenever the counts change: flows denied by policy, refused at `.254`, turned away over a budget, pings without a ping socket, and frames a VM had no room for. An idle switch holds about 2 MB of memory.
