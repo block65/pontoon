@@ -141,6 +141,24 @@ fn placeholders(text: &str, base: &Path, runtime_home: &Path) -> String {
     text
 }
 
+/// `text` with each root size cap as `{root_cap}`.
+fn mask_root_cap(text: &str) -> String {
+    const KEY: &str = "initramfs_options=size=";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(KEY) {
+        let (head, tail) = rest.split_at(at + KEY.len());
+        out.push_str(head);
+        let digits = tail
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(tail.len());
+        out.push_str(if digits > 0 { "{root_cap}" } else { "" });
+        rest = &tail[digits..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn plan(project: &Project) -> Value {
     let compose = &project.compose;
     let mut vms = serde_json::Map::new();
@@ -232,7 +250,11 @@ fn outputs(case: &Path, runtime_home: &Path) -> BTreeMap<PathBuf, String> {
         "config.json".into(),
         json(config_json(&project).expect("config")),
     );
-    out.insert("plan.json".into(), json(plan(&project)));
+    // An example's build directory is `pontoon build`'s, so the root's size
+    // cap, which counts a built image, varies with what was built there.
+    let example = spec.get("compose").is_some();
+    let unbuilt = |text: String| if example { mask_root_cap(&text) } else { text };
+    out.insert("plan.json".into(), unbuilt(json(plan(&project))));
     let argvs: serde_json::Map<String, Value> = project
         .compose
         .services()
@@ -247,7 +269,7 @@ fn outputs(case: &Path, runtime_home: &Path) -> BTreeMap<PathBuf, String> {
             (vm.to_owned(), got)
         })
         .collect();
-    out.insert("qemu.json".into(), json(Value::Object(argvs)));
+    out.insert("qemu.json".into(), unbuilt(json(Value::Object(argvs))));
     for (vm, svc) in project.compose.services() {
         out.insert(Path::new("env").join(vm), guest_env(svc));
         if spec.get("compose").is_some() {

@@ -45,7 +45,7 @@
     "-object",
     "filter-dump,id=capture0,netdev=net0,file={run_root}/app-db/db/cap0.pipe,maxlen=65536",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=91m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=db net.ip=eth0:10.20.2.10/24 svc.start=postgres"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=db net.ip=eth0:10.20.2.10/24 svc.start=postgres"
   ],
   "web": [
     "qemu-system-x86_64",
@@ -91,6 +91,6 @@
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:01:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=27m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=web net.ip=eth0:10.20.2.20/24 svc.start=web"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=web net.ip=eth0:10.20.2.20/24 svc.start=web"
   ]
 }
