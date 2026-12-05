@@ -69,8 +69,9 @@ resolver is the uplink's `.254`; the runner's own `Runner.Listener --version`
 runs as `pontoon`, on its glibc dependencies, and `pontoon` owns the runner;
 after `down`, `up` with `GH_RUNNER_JIT` set starts the stand-in, which exits
 0 only when run as `pontoon` in its home and the runner's directory with the
-config as its argument and not in its environment, and the VM's reset then
-ends QEMU and its console log records the exit. Needs the host to reach the
+config as its argument and not in its environment, with `RUNNER_TOOL_CACHE`
+at `/opt/hostedtoolcache`, writable, holding a complete Temurin 21 whose
+`java` runs, and the VM's reset then ends QEMU and its console log records the exit. Needs the host to reach the
 internet.
 
 ## quickstart

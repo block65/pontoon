@@ -9,9 +9,16 @@
 # next. The VM never holds the org's credential, only the single-use config.
 # Without GH_RUNNER_JIT the VM stays up, for debugging.
 #
-# The runner is glibc-only, so this layer builds on Debian. Job tooling
+# The runner is glibc-only, so this layer builds on Debian. Other job tooling
 # (compilers and the like) belongs in a project layer of its own; a scratch
 # disk at /home/pontoon gives jobs a hosted runner's disk without the RAM.
+#
+# As on a hosted runner, the tool cache is /opt/hostedtoolcache, in the image
+# rather than under the runner's _work on the scratch disk, and holds
+# Temurin 21, laid out as actions/runner-images' install-java-tools.sh does,
+# so actions/setup-java resolves it there instead of downloading it each job.
+# The pontoon user owns the cache, so a job's setup-* step can still add a
+# version for that boot.
 #
 # The runner updates itself when GitHub asks, so a stale pin still runs jobs
 # (each VM downloads the update first). To bump: take the version and the
@@ -40,6 +47,31 @@ run:
     tar -xzf /tmp/runner.tar.gz -C /opt/actions-runner &&
     rm /tmp/runner.tar.gz &&
     chown -R pontoon:pontoon /opt/actions-runner
+  # Temurin 21 from Adoptium's repository, which leaves the image afterwards.
+  # The cache's version is the JDK's SEMANTIC_VERSION with + as -, cut to
+  # three parts before the build (21.0.5.1-11 to 21.0.5-11) and padded to
+  # three (21-35 to 21.0.0-35), as setup-java reads it.
+  - >-
+    install -d /etc/apt/keyrings &&
+    curl -fsSL https://packages.adoptium.net/artifactory/api/gpg/key/public
+    -o /etc/apt/keyrings/adoptium.asc &&
+    echo "deb [signed-by=/etc/apt/keyrings/adoptium.asc]
+    https://packages.adoptium.net/artifactory/deb trixie main"
+    > /etc/apt/sources.list.d/adoptium.list &&
+    apt-get update &&
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends temurin-21-jdk &&
+    rm /etc/apt/sources.list.d/adoptium.list /etc/apt/keyrings/adoptium.asc &&
+    apt-get clean && rm -rf /var/lib/apt/lists/* &&
+    jdk=/usr/lib/jvm/temurin-21-jdk-amd64 &&
+    v=$(sed -n 's/^SEMANTIC_VERSION="*\([^"]*\)"*$/\1/p' $jdk/release | tr + -) &&
+    v=$(echo "$v" | sed -E
+    's/^([0-9]+\.[0-9]+\.[0-9]+)(\.[0-9]+)+-/\1-/; s/^([0-9]+)-/\1.0.0-/; s/^([0-9]+\.[0-9]+)-/\1.0-/') &&
+    echo "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$' &&
+    cache=/opt/hostedtoolcache/Java_Temurin-Hotspot_jdk &&
+    mkdir -p $cache/$v &&
+    ln -s $jdk $cache/$v/x64 &&
+    touch $cache/$v/x64.complete &&
+    chown -R pontoon:pontoon /opt/hostedtoolcache
 # The runner and a job's processes, beyond the image.
 runtime_memory: 1g
 start: |
@@ -61,6 +93,10 @@ start: |
       say "no GH_RUNNER_JIT, so no runner; the VM stays up"
       return 0
   fi
+  # The runner reads its tool cache from its environment, and passes these
+  # on to a job's steps, as a hosted runner's do.
+  export RUNNER_TOOL_CACHE=/opt/hostedtoolcache AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache
+  export JAVA_HOME_21_X64=/usr/lib/jvm/temurin-21-jdk-amd64
   # As pontoon, in the runner's directory; the config leaves the environment
   # before the runner starts, so a job's steps do not inherit it.
   cd /opt/actions-runner
