@@ -1,5 +1,8 @@
 //! Each of pontoon's config schemas is valid by the meta-schema its
 //! `$schema` names, which requires an astru rule on every setting.
+//!
+//! astru's meta-schema is kept in schemas/astru/, so the check runs on any
+//! checkout; its `$id` is what the schemas name.
 
 use std::path::Path;
 
@@ -13,15 +16,14 @@ fn read(path: &Path) -> Value {
 #[test]
 fn every_setting_has_an_astru_rule() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+    let meta = read(&dir.join("astru/meta.schema.json"));
+    let id = meta["$id"].as_str().expect("the meta-schema has an $id");
+    let validator = jsonschema::validator_for(&meta).expect("the meta-schema is a valid schema");
     let mut problems = Vec::new();
     for name in ["project.schema.json", "global.schema.json"] {
         let schema = read(&dir.join(name));
         let named = schema["$schema"].as_str().expect("$schema");
-        let meta = named
-            .strip_prefix("file://")
-            .unwrap_or_else(|| panic!("{name}: $schema {named} is not a file:// URL"));
-        let validator = jsonschema::validator_for(&read(Path::new(meta)))
-            .unwrap_or_else(|e| panic!("{meta}: {e}"));
+        assert_eq!(named, id, "{name}: $schema names a meta-schema other than astru's");
         for error in validator.iter_errors(&schema) {
             problems.push(format!("{name}: {}: {error}", error.instance_path()));
         }

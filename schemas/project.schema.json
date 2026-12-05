@@ -1,5 +1,5 @@
 {
-  "$schema": "file:///home/max/Projects/block65/astru/schemas/meta.schema.json",
+  "$schema": "https://github.com/block65/astru/schemas/meta.schema.json",
   "title": "Pontoon project",
   "description": "The schema for a pontoon project definition: a pontoon.yml, or an entry under projects in the global configuration.",
   "type": "object",
