@@ -221,7 +221,7 @@ fn with_proxy_tools(mut tools: Value) -> Value {
         }),
         json!({
             "name": "proxy_flow",
-            "description": "One request through the proxy, by the id proxy_flows gives: its request and response headers as JSON, and with 'body' one of its bodies, which the proxy holds only under PROXY_CAPTURE_BODIES=1. A header carrying a credential the proxy put in shows the credential's binding, never its value.",
+            "description": "One request through the proxy, by the id proxy_flows gives: its request and response headers as JSON, and with 'body' one of its bodies, which the proxy holds only while PROXY_CAPTURE_BODIES is set. A header carrying a credential the proxy put in shows the credential's binding, never its value.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

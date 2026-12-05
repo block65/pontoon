@@ -432,7 +432,7 @@ pub fn App() -> impl IntoView {
             {move || ui.problem.get().map(|problem| format!("Cannot load the flows: {problem}"))}
         </p>
         <p class="notice" class:hidden=move || ui.capture_bodies.get()>
-            "Headers only: bodies are not captured. Set PROXY_CAPTURE_BODIES=1 on the proxy service to see them."
+            "Headers only: bodies are not captured. Set PROXY_CAPTURE_BODIES=-1 on the proxy service to see them."
         </p>
         <main class:split=move || ui.selected.get().is_some()>
             <List shown />
@@ -699,7 +699,7 @@ fn Detail() -> impl IntoView {
                                 } else if ui.capture_bodies.get() {
                                     "Not held."
                                 } else {
-                                    "Bodies are not captured. Set PROXY_CAPTURE_BODIES=1 on the proxy service to see them."
+                                    "Bodies are not captured. Set PROXY_CAPTURE_BODIES=-1 on the proxy service to see them."
                                 }
                             })
                     }}

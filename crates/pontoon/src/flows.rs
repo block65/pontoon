@@ -345,7 +345,7 @@ pub fn flows(project: &Project, args: Vec<OsString>, out: &mut impl Write) -> Re
     if body.is_empty() && held.size > 0 {
         bail!(
             "the proxy holds none of flow {id}'s {} body; it captures bodies with \
-             PROXY_CAPTURE_BODIES=1",
+             PROXY_CAPTURE_BODIES set, as -1",
             direction.name()
         );
     }

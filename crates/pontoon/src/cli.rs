@@ -46,7 +46,8 @@ commands:
   restart [VM...]              stop VMs and launch them again
   ps [VM...]                   show VM status
   logs [VM...] [--lines N]     print one VM's console log, or follow several interleaved
-  exec VM COMMAND [ARG...]     run a command in a VM
+  exec [-u USER] [--timeout N] VM COMMAND [ARG...]
+                               run a command in a VM (as pontoon unless -u; default timeout 30s)
   console [VM]                 attach to a VM's serial console; default or only VM if none (Ctrl-] detaches)
   cp SRC DEST                  copy a file between the host and a VM (VM:PATH on one side)
   stop [VM...] [--force]       stop VMs, keeping their runtime directories (--force: even an
