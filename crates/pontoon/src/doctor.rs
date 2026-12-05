@@ -737,10 +737,26 @@ impl<W: Write> Report<'_, W> {
                 "",
             )?,
         }
+        self.confinement()?;
+        if let Some(redirect) = std::env::var_os(ENV_REDIRECT).filter(|value| !value.is_empty()) {
+            self.note(
+                &format!(
+                    "{ENV_REDIRECT}={} is set: a switch started now connects flows for the \
+                     first address to the second (a test hook)",
+                    redirect.to_string_lossy()
+                ),
+                &[format!("unset {ENV_REDIRECT} outside load tests")],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// What the switch of an egress network gives up once its sockets are open.
+    fn confinement(&mut self) -> Result<()> {
         match crate::switch::sandbox::landlock_abi() {
             Some(abi) => self.check(
                 &format!(
-                    "an egress switch confines itself (Landlock ABI {abi}; no seccomp filter yet): {}",
+                    "an egress switch confines itself (Landlock ABI {abi}): {}",
                     crate::switch::sandbox::describe(abi)
                 ),
                 true,
@@ -752,15 +768,37 @@ impl<W: Write> Report<'_, W> {
                 &[],
             )?,
         }
-        if let Some(redirect) = std::env::var_os(ENV_REDIRECT).filter(|value| !value.is_empty()) {
-            self.note(
+        match crate::switch::seccomp::Mode::from_environment() {
+            _ if !crate::switch::seccomp::available() => self.note(
+                "this kernel has no seccomp filter that ends a process (4.14 or later), so an \
+                 egress switch may make any system call",
+                &[],
+            )?,
+            crate::switch::seccomp::Mode::Enforce => self.check(
                 &format!(
-                    "{ENV_REDIRECT}={} is set: a switch started now connects flows for the \
-                     first address to the second (a test hook)",
-                    redirect.to_string_lossy()
+                    "an egress switch ends at any system call but the {} it makes (seccomp)",
+                    crate::switch::seccomp::allowed()
                 ),
-                &[format!("unset {ENV_REDIRECT} outside load tests")],
-            )?;
+                true,
+                "",
+            )?,
+            mode => self.note(
+                &format!(
+                    "{}={} is set: a switch started now {}",
+                    crate::switch::seccomp::ENV,
+                    if mode == crate::switch::seccomp::Mode::Trap {
+                        "trap"
+                    } else {
+                        "off"
+                    },
+                    if mode == crate::switch::seccomp::Mode::Trap {
+                        "logs system calls outside its list and makes them (a diagnostic)"
+                    } else {
+                        "has no seccomp filter"
+                    }
+                ),
+                &[format!("unset {}", crate::switch::seccomp::ENV)],
+            )?,
         }
         Ok(())
     }

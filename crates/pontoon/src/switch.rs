@@ -52,6 +52,7 @@ pub mod gateway;
 pub mod passt;
 mod port;
 pub mod sandbox;
+pub mod seccomp;
 use crate::hostnet::{self, Cidr};
 use crate::netlink::Netlink;
 use gateway::Gateway;
@@ -989,10 +990,33 @@ fn confine(options: &Options, uplink: Option<&Uplink>) {
             "switch: confined (Landlock ABI {abi}): {}",
             sandbox::describe(abi)
         ),
-        None if confined.no_new_privs => {
+        None if confined.no_new_privs && sandbox::landlock_abi().is_none() => {
             eprintln!("switch: not confined by Landlock, which this kernel does not offer");
         }
+        None if confined.no_new_privs => {
+            eprintln!("switch: not confined by Landlock: the kernel refused its rules");
+        }
         None => eprintln!("switch: not confined: the kernel refused no_new_privs"),
+    }
+    if !confined.no_new_privs {
+        return;
+    }
+    let mode = seccomp::Mode::from_environment();
+    // Said before the filter is in force: it is the last thing a switch
+    // whose list lacks a call it makes would say.
+    match mode {
+        seccomp::Mode::Enforce => eprintln!(
+            "switch: seccomp: any system call but the {} it makes ends it from here on",
+            seccomp::allowed()
+        ),
+        seccomp::Mode::Trap => eprintln!(
+            "switch: warning: {}=trap: system calls outside its list are logged and made (a diagnostic)",
+            seccomp::ENV
+        ),
+        seccomp::Mode::Off => eprintln!("switch: warning: {}=off: no seccomp filter", seccomp::ENV),
+    }
+    if let Err(error) = seccomp::confine(mode) {
+        eprintln!("switch: no seccomp filter: {error}");
     }
 }
 
