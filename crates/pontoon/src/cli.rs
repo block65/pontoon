@@ -134,6 +134,8 @@ pub fn main() -> ExitCode {
         crate::switch::COMMAND => return crate::switch::main(&args.rest),
         // Likewise, one per VM with captures.
         crate::capture::COMMAND => return crate::capture::main(&args.rest),
+        // Likewise, one per VM.
+        crate::consolelog::COMMAND => return crate::consolelog::main(&args.rest),
         crate::publish::COMMAND => return crate::publish::main(&args.rest),
         _ => {}
     }

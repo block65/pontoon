@@ -25,6 +25,15 @@ const WAITING_REPORT: Duration = Duration::from_secs(10);
 /// A healthcheck thread only runs an exec through the agent client, whose buffers are on the heap.
 const HEALTH_THREAD_STACK: usize = 128 * 1024;
 
+/// Whether `path` no longer names the file `log` has open.
+fn replaced(path: &std::path::Path, log: &File) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    match (std::fs::metadata(path), log.metadata()) {
+        (Ok(now), Ok(open)) => now.ino() != open.ino() || now.dev() != open.dev(),
+        _ => false,
+    }
+}
+
 /// One VM being watched for its boot token.
 struct Booting<'a> {
     vm: &'a str,
@@ -79,11 +88,21 @@ pub fn wait_ready(
             if entry.log.is_none() {
                 entry.log = File::open(project.vm_log(vm)?).ok();
             }
-            let found = match &mut entry.log {
-                Some(log) => scan_log_any(log, &[BOOT_TOKEN, BOOT_FAILED_TOKEN], &mut entry.carry)
-                    .unwrap_or(None),
+            let tokens = [BOOT_TOKEN, BOOT_FAILED_TOKEN];
+            let mut found = match &mut entry.log {
+                Some(log) => scan_log_any(log, &tokens, &mut entry.carry).unwrap_or(None),
                 None => None,
             };
+            // A console that reaches its size limit moves to `.1`, and the
+            // rest of the boot is in a new log: read the old one to its end, then follow.
+            if found.is_none()
+                && let Some(log) = &mut entry.log
+                && replaced(&project.vm_log(vm)?, log)
+            {
+                found = scan_log_any(log, &tokens, &mut entry.carry).unwrap_or(None);
+                entry.log = None;
+                entry.carry.clear();
+            }
             if found == Some(1) {
                 return Err(boot_failed(project, vm, status));
             }

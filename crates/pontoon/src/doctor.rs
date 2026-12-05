@@ -217,6 +217,35 @@ fn manages_iptables() -> bool {
     crate::egress::enabled(value.as_deref()).unwrap_or(true)
 }
 
+/// Whether QEMU takes pontoon's `-sandbox` setting: it was built with
+/// libseccomp. A QEMU without it rejects `-sandbox` as it parses its options
+/// in order, before `-version` prints and exits.
+fn qemu_has_sandbox() -> bool {
+    std::process::Command::new(crate::vmstate::QEMU)
+        .args(["-sandbox", crate::qemu::SANDBOX, "-version"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// The kernel's list of swap areas.
+const SWAPS: &str = "/proc/swaps";
+
+/// The swap areas in `swaps`, as `/proc/swaps` lists them, that are on disk:
+/// every one but a zram device, which compresses its pages into RAM.
+#[must_use]
+pub fn disk_swap(swaps: &str) -> Vec<String> {
+    swaps
+        .lines()
+        .skip(1)
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|name| !name.starts_with("/dev/zram"))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// How many datagrams a Unix socket may have queued; a socket network's frames wait there.
 const MAX_DGRAM_QLEN: &str = "/proc/sys/net/unix/max_dgram_qlen";
 /// The queue length socket networks are sized for, systemd's default; the kernel's own is 10.
@@ -301,12 +330,29 @@ impl<W: Write> Report<'_, W> {
             on_path("qemu-system-x86_64"),
             "install qemu",
         )?;
+        self.check(
+            "qemu-system-x86_64 has seccomp (-sandbox)",
+            qemu_has_sandbox(),
+            "install a qemu built with libseccomp, as distribution packages are",
+        )?;
         self.check("docker in PATH", on_path("docker"), "install docker")?;
         self.check(
             "KVM device",
             Path::new("/dev/kvm").exists(),
             "enable KVM or run on a KVM-capable host",
         )?;
+        let swap = std::fs::read_to_string(SWAPS).map_or_default(|swaps| disk_swap(&swaps));
+        if !swap.is_empty() {
+            self.note(
+                &format!("swap on disk: {}", swap.join(", ")),
+                &[
+                    "guest memory, secrets delivered to VMs among it, can be written there and outlive the VM"
+                        .to_owned(),
+                    "swap in RAM (zram) or none keeps it off disk; an encrypted swap device limits what is left"
+                        .to_owned(),
+                ],
+            )?;
+        }
         Ok(())
     }
 

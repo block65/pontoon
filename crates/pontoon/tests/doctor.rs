@@ -8,8 +8,8 @@ use std::process::{Command, Stdio};
 use pontoon::compose::Compose;
 use pontoon::doctor::{
     DECOMPRESS_RATIO, KERNEL_FIXED_MB, MEMLOCK_OVERLAP_VMS, MEMLOCK_PER_VM_BYTES, MIN_HEADROOM_MB,
-    MemoryEstimate, doctor, gzip_isize, memlock_recommended_bytes, memlock_required_bytes,
-    memlock_sufficient, memlock_vm_capacity,
+    MemoryEstimate, disk_swap, doctor, gzip_isize, memlock_recommended_bytes,
+    memlock_required_bytes, memlock_sufficient, memlock_vm_capacity,
 };
 use pontoon::environ::Environ;
 use pontoon::layers::{runtime_memory_mb, started_layers};
@@ -239,4 +239,19 @@ fn runtime_memory_note_lists_only_vms_starting_undeclared_layers() {
     assert!(notes[0].contains("note: undeclared start"), "{out}");
     assert!(out.contains("[ok] declared: 256m ram,"), "{out}");
     assert!(out.contains("(kernel + rootfs + 40m db)"), "{out}");
+}
+
+#[test]
+fn swap_counts_as_on_disk_unless_it_is_zram() {
+    let swaps = "\
+Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority
+/dev/zram0                              partition\t32754684\t19861584\t100
+/dev/nvme0n1p3                          partition\t8388604\t0\t\t-2
+/swapfile                               file\t\t4194300\t\t0\t\t-3
+";
+    assert_eq!(disk_swap(swaps), ["/dev/nvme0n1p3", "/swapfile"]);
+    assert_eq!(
+        disk_swap("Filename\tType\tSize\tUsed\tPriority\n"),
+        Vec::<String>::new()
+    );
 }

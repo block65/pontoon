@@ -140,7 +140,7 @@ fn fake_qemu(argv: &[String]) -> ExitCode {
         return ExitCode::from(1);
     }
     if let Some(console) = console {
-        let mut log = File::create(console).unwrap();
+        let mut log = open_log(argv, console);
         // More than one scan chunk of output before the token, as a chatty boot prints.
         for _ in 0..2000 {
             log.write_all(b"guest console noise zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\r\n")
@@ -151,6 +151,23 @@ fn fake_qemu(argv: &[String]) -> ExitCode {
     loop {
         std::thread::sleep(Duration::from_mins(1));
     }
+}
+
+/// The console log `logfile` names, opened as QEMU opens it: a
+/// `/dev/fdset/N` log is the descriptor `-add-fd` put in set N.
+fn open_log(argv: &[String], logfile: &str) -> File {
+    let Some(set) = logfile.strip_prefix("/dev/fdset/") else {
+        return File::create(logfile).unwrap();
+    };
+    let fd = argv
+        .windows(2)
+        .filter(|pair| pair[0] == "-add-fd")
+        .find(|pair| option(&pair[1], "set") == Some(set))
+        .and_then(|pair| option(&pair[1], "fd"))
+        .and_then(|fd| fd.parse().ok())
+        .unwrap();
+    // SAFETY: pontoon passed this descriptor to this process alone.
+    unsafe { File::from_raw_fd(fd) }
 }
 
 /// Take up staged secrets as the stdlib init does, before the boot token,
@@ -451,12 +468,21 @@ fn link_ends_are_one_socketpair_handed_to_each_qemu_alone() {
         !range.run_dir().join("links").exists(),
         "a link left a socket file"
     );
-    // c is on no link, so it inherits nothing beyond its stdio.
-    let fds: Vec<i64> = range.record("c")["fds"]
+    // c is on no link, so it inherits nothing beyond its stdio and its console log pipe.
+    let record = range.record("c");
+    let console: i64 = record["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .find_map(|arg| arg.strip_prefix("fd=")?.split(',').next()?.parse().ok())
+        .unwrap();
+    let fds: Vec<i64> = record["fds"]
         .as_array()
         .unwrap()
         .iter()
         .filter_map(Value::as_i64)
+        .filter(|&fd| fd != console)
         .collect();
     let pidfile = fds.len();
     assert!(

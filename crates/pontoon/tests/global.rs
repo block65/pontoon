@@ -527,7 +527,9 @@ fn inputs_become_mounts_and_relative_paths_resolve_from_the_config_directory() {
         cmdline.contains(" mount.9p=m0:/work:rw,m1:/layers:ro"),
         "{cmdline}"
     );
-    let argv = argv(&project, "shell", &|_| None).unwrap().join(" ");
+    let argv = argv(&project, "shell", "{console_fd}", &|_| None)
+        .unwrap()
+        .join(" ");
     let widget = fixture.path("work/widget");
     assert!(
         argv.contains(&format!(
@@ -1053,7 +1055,7 @@ fn a_global_project_boots_the_stdlib_init_and_checks_sources_at_launch() {
     // A source that has gone still loads, so the instance can be stopped; launching it fails.
     let config = CONFIG.replace("source: layers\n", "source: missing\n");
     let project = fixture.project(&config, "work/widget", &env).unwrap();
-    let out = error(argv(&project, "shell", &|_| None));
+    let out = error(argv(&project, "shell", "{console_fd}", &|_| None));
     assert!(out.contains("is not an existing directory"), "{out}");
 }
 

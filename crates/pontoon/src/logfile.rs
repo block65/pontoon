@@ -5,7 +5,7 @@
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Most a log tail request reads.
 pub const LOG_TAIL_MAX_BYTES: u64 = 64 * 1024;
@@ -76,12 +76,39 @@ impl Tail {
     }
 }
 
+/// How the first line of a console log begins when the console's earlier
+/// output was moved aside to [`aside`] while the VM ran ([`crate::consolelog`]).
+pub const CONTINUED: &[u8] = b"[pontoon: the console's earlier ";
+
+/// Where a log's earlier output is kept: `path` with `.1` appended.
+#[must_use]
+pub fn aside(path: &Path) -> PathBuf {
+    let mut aside = path.as_os_str().to_owned();
+    aside.push(".1");
+    PathBuf::from(aside)
+}
+
 /// The last `count` lines of the log at `path`, as [`Tail::text`] gives them.
+/// A log that starts with the [`CONTINUED`] line and holds fewer lines than
+/// asked for is preceded by the rest from its [`aside`].
 ///
 /// # Errors
 /// The file cannot be opened or read.
 pub fn read_log_tail(path: &Path, count: usize) -> io::Result<String> {
-    Tail::read(&mut File::open(path)?, count).map(|tail| tail.text())
+    let tail = Tail::read(&mut File::open(path)?, count)?;
+    let short = count.saturating_sub(tail.lines.len());
+    let continued = !tail.truncated
+        && tail
+            .lines
+            .first()
+            .is_some_and(|line| line.starts_with(CONTINUED));
+    if short > 0
+        && continued
+        && let Ok(mut earlier) = File::open(aside(path))
+    {
+        return Ok(Tail::read(&mut earlier, short)?.text() + &tail.text());
+    }
+    Ok(tail.text())
 }
 
 /// `data` split after each LF, CR or CRLF, the endings kept.

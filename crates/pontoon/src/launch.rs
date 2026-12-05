@@ -9,6 +9,7 @@ use std::io::Write;
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
+use std::process::Child;
 
 use anyhow::{Context as _, Result, bail};
 
@@ -29,9 +30,6 @@ use crate::secret::{Delivery, SHARE_DIR, check_granted};
 use crate::spawn::{RunAs, await_pidfile, spawn};
 use crate::vmstate::{VmState, proc_cmdline, qemu_processes};
 use crate::yaml::{Node, repr_str};
-
-/// Earlier logs a launch keeps, as `<log>.1`, for a post-mortem of the run before.
-const ROTATED_SUFFIX: &str = ".1";
 
 /// Who the launch acts for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -796,9 +794,7 @@ fn launch_tiers(
 /// # Errors
 /// `path` exists and cannot be renamed.
 pub fn rotate(path: &Path) -> Result<()> {
-    let mut rotated = path.as_os_str().to_owned();
-    rotated.push(ROTATED_SUFFIX);
-    match std::fs::rename(path, &rotated) {
+    match std::fs::rename(path, crate::logfile::aside(path)) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
             bail!("cannot rotate {}: {error}", path.display())
         }
@@ -849,12 +845,20 @@ fn launch_vm(
     } else {
         crate::scratch::remove(&image)?;
     }
-    let argv = qemu::argv(project, vm, &|net| {
-        links
-            .iter()
-            .find(|(name, _)| name == net)
-            .map(|(_, fd)| fd.as_raw_fd().to_string())
-    })?;
+    // The console log pipe's write end is QEMU's alone, so its read end
+    // sees the end of the pipe when QEMU ends, however it ends.
+    let (console_reader, console_writer) = crate::consolelog::pipe()?;
+    let argv = qemu::argv(
+        project,
+        vm,
+        &console_writer.as_raw_fd().to_string(),
+        &|net| {
+            links
+                .iter()
+                .find(|(name, _)| name == net)
+                .map(|(_, fd)| fd.as_raw_fd().to_string())
+        },
+    )?;
     for name in [CONSOLE_LOG, QEMU_LOG] {
         rotate(&state.join(name))?;
     }
@@ -868,12 +872,31 @@ fn launch_vm(
         .open(&log_path)
         .with_context(|| format!("cannot create {}", log_path.display()))?;
     give_to_owner(&log_path, owner)?;
-    let pass = links.iter().map(|(_, fd)| fd.as_raw_fd()).collect();
+    let pass = links
+        .iter()
+        .map(|(_, fd)| fd.as_raw_fd())
+        .chain([console_writer.as_raw_fd()])
+        .collect();
     // A published address someone else holds fails the launch before QEMU starts.
     let listeners = crate::publish::bind(project, vm)?;
-    // QEMU connects to its capture sockets as it starts, so their process is already listening.
-    let mut capture = crate::capture::start(project, vm, &log, run_as, owner)?;
-    let mut child = spawn(&argv, &log, pass, run_as)?;
+    let mut console_log = crate::consolelog::start(project, vm, console_reader, &log, run_as)?;
+    // QEMU opens its capture pipes as it starts, so their process is already reading.
+    let mut capture = match crate::capture::start(project, vm, &log, run_as, owner) {
+        Ok(capture) => capture,
+        Err(error) => {
+            stop_helpers([&mut console_log]);
+            return Err(error);
+        }
+    };
+    let spawned = spawn(&argv, &log, pass, run_as);
+    drop(console_writer);
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(error) => {
+            stop_helpers(std::iter::once(&mut console_log).chain(capture.as_mut()));
+            return Err(error);
+        }
+    };
     let started =
         await_pidfile(&mut child, &project.pid_file(vm)?, &log_path, "QEMU").and_then(|pid| {
             crate::publish::start(project, vm, pid, listeners, (&log, &log_path), run_as)
@@ -885,13 +908,18 @@ fn launch_vm(
                     let _ = child.wait();
                 })
         });
-    if started.is_err()
-        && let Some(capture) = &mut capture
-    {
-        let _ = capture.kill();
-        let _ = capture.wait();
+    if started.is_err() {
+        stop_helpers(std::iter::once(&mut console_log).chain(capture.as_mut()));
     }
     started
+}
+
+/// Stop the helpers a launch started for a QEMU that did not start.
+fn stop_helpers<'a>(helpers: impl IntoIterator<Item = &'a mut Child>) {
+    for helper in helpers {
+        let _ = helper.kill();
+        let _ = helper.wait();
+    }
 }
 
 #[cfg(test)]

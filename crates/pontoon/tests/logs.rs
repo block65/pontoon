@@ -56,3 +56,23 @@ fn tail_reads_only_the_end_of_a_large_log_and_says_so() {
     );
     assert!(all.len() <= usize::try_from(LOG_TAIL_MAX_BYTES).unwrap() + 100);
 }
+
+#[test]
+fn a_tail_short_of_lines_after_a_rotation_continues_into_the_earlier_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("console.log");
+    fs::write(dir.path().join("console.log.1"), "one\ntwo\nthree\n").unwrap();
+    fs::write(
+        &path,
+        "[pontoon: the console's earlier 16777216 bytes are in console.log.1]\r\nfour\n",
+    )
+    .unwrap();
+    assert_eq!(
+        read_log_tail(&path, 4).unwrap(),
+        "two\nthree\n[pontoon: the console's earlier 16777216 bytes are in console.log.1]\nfour\n"
+    );
+    assert_eq!(read_log_tail(&path, 1).unwrap(), "four\n");
+    // A log that does not start with the note, as after a relaunch, stands alone.
+    fs::write(&path, "four\n").unwrap();
+    assert_eq!(read_log_tail(&path, 4).unwrap(), "four\n");
+}

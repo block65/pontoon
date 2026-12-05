@@ -7,16 +7,23 @@ use crate::hostnet::Cidr;
 use crate::initrd::initrd_path;
 use crate::kernel::kernel_path;
 use crate::project::Project;
-use crate::runtime::CONSOLE_LOG;
 use crate::validate::{mount_tag, parse_memory};
 use crate::vmstate::{QEMU, qemu_name};
 use crate::yaml::{Map, Node};
 
+/// QEMU's `-sandbox` setting: every filter it offers turned on.
+pub const SANDBOX: &str = "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny";
+
 /// The name the guest agent finds its virtio-serial port by in /sys/class/virtio-ports.
 pub const AGENT_PORT_NAME: &str = "pontoon.agent";
 
-/// QEMU's argv for `vm`. `link_fd` gives, for each link network the VM is on,
-/// the descriptor number of its end of the network's socketpair.
+/// The `-add-fd` set QEMU finds the console log pipe in.
+pub const CONSOLE_FDSET: u32 = 1;
+
+/// QEMU's argv for `vm`. `console_fd` is the descriptor number of the write
+/// end of the console log pipe ([`crate::consolelog`]); `link_fd` gives, for
+/// each link network the VM is on, the descriptor number of its end of the
+/// network's socketpair.
 ///
 /// # Errors
 /// An unknown VM, a memory size that does not parse, a link network with no
@@ -24,6 +31,7 @@ pub const AGENT_PORT_NAME: &str = "pontoon.agent";
 pub fn argv(
     project: &Project,
     vm: &str,
+    console_fd: &str,
     link_fd: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Vec<String>> {
     let svc = project
@@ -52,11 +60,20 @@ pub fn argv(
         format!("guest={}", qemu_name(&project.name, vm)),
         "-pidfile".to_owned(),
         path("pid"),
+        // Guest memory is never merged with other processes' pages, which
+        // would let one VM time its way to another's memory, and stays out
+        // of QEMU's core dumps, as the secrets delivered into it should.
         "-M".to_owned(),
-        "microvm,acpi=off,pit=off,pic=off,rtc=off".to_owned(),
+        "microvm,acpi=off,pit=off,pic=off,rtc=off,mem-merge=off,dump-guest-core=off".to_owned(),
         "-enable-kvm".to_owned(),
+        // The host's CPU without nested virtualisation: no guest needs to run
+        // KVM of its own, and its absence keeps the host's nested-KVM code out of the guest's reach.
         "-cpu".to_owned(),
-        "host".to_owned(),
+        "host,-vmx,-svm".to_owned(),
+        // QEMU's seccomp filter, from start-up: no starting programs,
+        // changing user, or changing scheduling priority or CPU affinity.
+        "-sandbox".to_owned(),
+        SANDBOX.to_owned(),
         "-m".to_owned(),
         memory_mb.to_string(),
         "-smp".to_owned(),
@@ -70,12 +87,16 @@ pub fn argv(
         // The QEMU monitor, so a hung VM can still be asked `info status`.
         "-monitor".to_owned(),
         format!("unix:{},server=on,wait=off", path("monitor.sock")),
-        // Serial console (ttyS0) to a socket, and everything it prints to the console log.
+        // Serial console (ttyS0) to a socket, and everything it prints down
+        // a pipe to the VM's console log process ([`crate::consolelog`]),
+        // appending: QEMU would truncate a log it does not append to, which
+        // fails on a pipe.
+        "-add-fd".to_owned(),
+        format!("fd={console_fd},set={CONSOLE_FDSET}"),
         "-chardev".to_owned(),
         format!(
-            "socket,id=char0,path={},server=on,wait=off,logfile={}",
+            "socket,id=char0,path={},server=on,wait=off,logfile=/dev/fdset/{CONSOLE_FDSET},logappend=on",
             path("console.sock"),
-            state.join(CONSOLE_LOG).display()
         ),
         "-serial".to_owned(),
         "chardev:char0".to_owned(),

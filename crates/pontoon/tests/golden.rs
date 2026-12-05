@@ -277,7 +277,7 @@ fn outputs(case: &Path, runtime_home: &Path) -> Value {
             for dir in project.compose.volume_dirs(vm) {
                 fs::create_dir_all(dir).expect("volume directory");
             }
-            let got = argv(&project, vm, &|_| Some("{fd}".to_owned())).map_or_else(
+            let got = argv(&project, vm, "{console_fd}", &|_| Some("{fd}".to_owned())).map_or_else(
                 |error| json!(format!("error: {error:#}")),
                 |argv| json!(argv),
             );
