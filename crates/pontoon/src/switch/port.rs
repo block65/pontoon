@@ -99,7 +99,8 @@ pub struct Port {
     /// Of `bytes`, the built-in gateway's TCP segments and its other frames.
     gateway_stream: usize,
     gateway_datagram: usize,
-    /// A frame was lost because the VM is not running, since [`Port::take_gone`].
+    /// A frame was lost because the VM is not running, or the VM was found
+    /// to have started again, since [`Port::take_gone`].
     gone: bool,
     /// When the port last took a frame, or last had none queued.
     progress: Instant,
@@ -207,7 +208,8 @@ impl Port {
         }
     }
 
-    /// Whether a frame was lost because the VM is not running, since the last call.
+    /// Whether the VM that was running went, since the last call: a frame
+    /// was lost because it is not running, or it was found started again.
     pub fn take_gone(&mut self) -> bool {
         std::mem::take(&mut self.gone)
     }
@@ -307,6 +309,7 @@ impl Port {
     }
 
     fn send(&mut self, frame: &[u8], now: Instant, drops: &mut Drops) -> Sent {
+        let mut renewed = false;
         for attempt in 0..2 {
             let Some(socket) = self.connected(now, attempt > 0) else {
                 drops.vm_gone += 1;
@@ -324,13 +327,21 @@ impl Port {
             };
             if sent >= 0 {
                 self.progress = now;
+                // The socket connected before was refused, and the one at
+                // its path took the frame: the VM started again. What
+                // the gateway held for the one that ran before is not
+                // this one's, though no frame was lost.
+                self.gone |= renewed;
                 return Sent::Done;
             }
             match io::Error::last_os_error().raw_os_error() {
                 Some(libc::EAGAIN | libc::ENOBUFS) => return Sent::Full,
                 Some(libc::EINTR) => {}
                 // The peer went, or came back as a new socket: connect again.
-                Some(libc::ECONNREFUSED | libc::ENOENT | libc::ENOTCONN) => self.socket = None,
+                Some(libc::ECONNREFUSED | libc::ENOENT | libc::ENOTCONN) => {
+                    self.socket = None;
+                    renewed = true;
+                }
                 _ => {
                     drops.vm_other += 1;
                     return Sent::Lost;
@@ -385,4 +396,40 @@ fn connect(address: &Address) -> io::Result<OwnedFd> {
         return Err(io::Error::last_os_error());
     }
     Ok(socket)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixDatagram;
+
+    use super::*;
+
+    #[test]
+    fn a_vm_found_started_again_is_reported_gone_though_no_frame_was_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vm.sock");
+        let frame = [0x5a_u8; 64];
+        let mut drops = Drops::default();
+        let mut port = Port::new(Address::new(&path).unwrap());
+
+        let first = UnixDatagram::bind(&path).unwrap();
+        port.push(&frame, Instant::now(), &mut drops);
+        assert!(!port.take_gone(), "the VM it first reaches is no new one");
+
+        // QEMU ends and another starts: a new socket at the same path.
+        drop(first);
+        std::fs::remove_file(&path).unwrap();
+        let second = UnixDatagram::bind(&path).unwrap();
+        second.set_nonblocking(true).unwrap();
+        port.push(&frame, Instant::now(), &mut drops);
+        let mut buffer = [0_u8; 128];
+        assert_eq!(second.recv(&mut buffer).unwrap(), frame.len(), "delivered");
+        assert_eq!(drops, Drops::default(), "nothing was lost");
+        assert!(
+            port.take_gone(),
+            "the gateway's flows were the VM's that ran before"
+        );
+        port.push(&frame, Instant::now(), &mut drops);
+        assert!(!port.take_gone(), "said once");
+    }
 }
