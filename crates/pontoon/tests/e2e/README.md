@@ -52,7 +52,7 @@ The VM runs and is healthy; PID 1 is `/usr/bin/dash`, and the image has no
 is a tmpfs; `eth0` holds `10.20.13.10` with its default
 route via `.254`, both set by `pontoon-agent net`; the `start` script ran
 with the service environment; `pontoon exec` runs as root and as `pontoon`;
-names resolve through `.254` and public HTTPS goes out through passt; the
+names resolve through `.254` and public HTTPS goes out through it; the
 console shell is `pontoon`'s, in its home, with ttyS0 as its controlling
 terminal; the `home` volume was seeded with
 the image's dotfile; the root is a tmpfs whose `df` size is under the VM's
@@ -68,7 +68,7 @@ internet.
 
 One VM on an `egress: true` network: the VM runs; `ps` shows the uplink's
 switch and its gateway; names resolve through `.254`, and public HTTPS goes
-out through passt; the host's loopback is not behind `.254`, the host's own
+out through it; the host's loopback is not behind `.254`, the host's own
 address on its default route is denied, and `.254` answers DNS and nothing
 else (port 22 is closed). Needs the host to reach the internet.
 

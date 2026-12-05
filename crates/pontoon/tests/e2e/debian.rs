@@ -67,7 +67,7 @@ fn range() {
         assert_eq!(status, 0, "{out}");
         assert!(!out.trim().is_empty(), "{out}");
     });
-    range.check("public HTTPS goes out through passt", |r| {
+    range.check("public HTTPS goes out through .254", |r| {
         let (status, out) = r.rc(
             VM,
             "curl -sS -o /dev/null -w '%{http_code}' --max-time 15 https://example.com/",

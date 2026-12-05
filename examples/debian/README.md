@@ -7,8 +7,8 @@ The image carries no busybox, `ip` or `poweroff`.
 
 ```
 uplink 10.20.13.0/24 (egress: true)
-debian-app .10 ── switch ── .254 passt ── host sockets ── internet
- default via .254              DNS on .254 → the host's resolver
+debian-app .10 ── switch, as .254 ── host sockets ── internet
+ default via .254         DNS on .254 → the host's resolver
 ```
 
 The `app` layer installs `curl` and `ca-certificates` by Debian's names,

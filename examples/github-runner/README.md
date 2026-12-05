@@ -12,7 +12,7 @@ the lifecycle can be checked without GitHub. A deployment names
 
 ```
 uplink 10.20.14.0/24 (egress: true)
-runner .10 ── switch ── .254 passt ── internet
+runner .10 ── switch, as .254 ── internet
  /home/pontoon: a 4 GB scratch disk, empty each boot
 ```
 

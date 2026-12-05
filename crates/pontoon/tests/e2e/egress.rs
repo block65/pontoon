@@ -1,5 +1,5 @@
-//! One VM on an `egress: true` network: public HTTPS and DNS through passt at
-//! `.254`, and nothing of the host's: not its loopback, not its LAN address.
+//! One VM on an `egress: true` network: public HTTPS and DNS through the
+//! switch's gateway at `.254`, and nothing of the host's: not its loopback, not its LAN address.
 //! Needs the host to reach the internet.
 
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
@@ -24,7 +24,7 @@ fn range() {
         assert_eq!(status, 0, "{out}");
         assert!(out.contains("Address"), "{out}");
     });
-    range.check("public HTTPS goes out through passt", |r| {
+    range.check("public HTTPS goes out through .254", |r| {
         let (status, out) = r.rc(
             VM,
             "curl -sS -o /dev/null -w '%{http_code}' --max-time 15 https://example.com/",
@@ -45,8 +45,8 @@ fn range() {
     range.finish();
 }
 
-/// A listener on the host's 127.0.0.1, which passt would map `.254` to
-/// without `--no-map-gw`.
+/// A listener on the host's 127.0.0.1, which a gateway that mapped `.254`
+/// to the host would reach.
 fn host_loopback_unreachable(r: &mut Range) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a loopback listener");
     let port = listener.local_addr().expect("its address").port();
