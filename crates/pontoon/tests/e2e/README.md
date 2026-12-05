@@ -33,13 +33,46 @@ The VM runs and is healthy; `doctor` passes it at 64 MB; `eth0` holds exactly
 `10.20.1.10/24`; `pontoon exec` round-trips as root and as `pontoon`, keeps
 quoting, and reports the exit status; 20 MB streams through the agent without
 its peak RSS passing 2 MB or it being replaced; `restart` reboots it healthy;
-`ps` reports a killed QEMU `exited` and `start` brings it back; `pontoon mcp`
+the 256 MB scratch disk at `/scratch` is ext4, and the `pontoon` user writes
+96 MB to it, past the VM's RAM; `ps` reports a killed QEMU `exited` and
+`start` brings it back; `pontoon mcp`
 lists and runs `vm_exec`, `vm_cp` and `range_status`, by name and by address,
 and refuses an unknown VM and a source outside the project directory; the
 `home` volume at `/home/pontoon` is a 0700 directory of the host user's in the
 state directory, seeded with the image's `.ashrc`, keeps a file the guest
 writes, and its edit to `.ashrc`, across `restart` and `down`/`up` without
 being seeded again, and after `down --purge` is gone and seeded afresh.
+
+## debian
+
+The VM runs and is healthy; PID 1 is `/usr/bin/dash`, and the image has no
+`busybox`, `ip` or `poweroff`; `eth0` holds `10.20.13.10` with its default
+route via `.254`, both set by `pontoon-agent net`; the `start` script ran
+with the service environment; `pontoon exec` runs as root and as `pontoon`;
+names resolve through `.254` and public HTTPS goes out through passt; the
+console shell is `pontoon`'s, in its home, with ttyS0 as its controlling
+terminal; the `home` volume was seeded with
+the image's dotfile; the root is a tmpfs whose `df` size is under the VM's
+256 MB, and a write past it fails with ENOSPC, leaving the VM healthy; the
+2 GB scratch disk at `/home/pontoon/work` is ext4
+mounted with `discard`, owned by `pontoon`, takes 400 MB past the VM's RAM,
+which its host file then holds and gives back once deleted, and is empty
+after `restart` and after `down`, which deletes it, and `up`; a guest's sysrq reset ends QEMU, `ps` reports it
+`exited`, and `start` brings it back healthy. Needs the host to reach the
+internet.
+
+## github-runner
+
+The stdlib `github-runner` layer with its `run.sh` replaced by a stand-in.
+Without `GH_RUNNER_JIT` the VM stays up and says so on its console; its
+resolver is the uplink's `.254`; the runner's own `Runner.Listener --version`
+runs as `pontoon`, on its glibc dependencies, and `pontoon` owns the runner;
+after `down`, `up` with `GH_RUNNER_JIT` set starts the stand-in, which exits
+0 only when run as `pontoon` in its home and the runner's directory with the
+config as its argument and not in its environment, with `RUNNER_TOOL_CACHE`
+at `/opt/hostedtoolcache`, writable, holding a complete Temurin 21 whose
+`java` runs, and the VM's reset then ends QEMU and its console log records the exit. Needs the host to reach the
+internet.
 
 ## quickstart
 

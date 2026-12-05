@@ -41,7 +41,7 @@
           "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=inet net.ip=eth0:10.20.5.10/24 svc.start=inet",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=27m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=inet net.ip=eth0:10.20.5.10/24 svc.start=inet",
       "env_sha256": "7e625dfa40abd7c6d9e590a66712bc61b33341895cd901625bedd66e411d29ae"
     },
     "router-a": {
@@ -64,7 +64,7 @@
           "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=router-a net.ip=eth0:10.20.6.1/24,eth1:10.20.8.1/30,eth2:10.20.5.1/24 svc.pre=router-a net.route=10.20.7.0/24=10.20.8.2",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=27m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=router-a net.ip=eth0:10.20.6.1/24,eth1:10.20.8.1/30,eth2:10.20.5.1/24 svc.pre=router-a net.route=10.20.7.0/24=10.20.8.2",
       "env_sha256": "2b530aebf03c240ec5b16f66fa8d46ba68924fa008f443241ab50a7ef5a5b3ef"
     },
     "app-a": {
@@ -77,7 +77,7 @@
           "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=app-a net.ip=eth0:10.20.6.10/24 net.gw=10.20.6.1",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=27m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=app-a net.ip=eth0:10.20.6.10/24 net.gw=10.20.6.1",
       "env_sha256": "7ef2afe055151079d1ba1d8a332ea001b3d3455918a03740443cac7540d37898"
     },
     "router-b": {
@@ -95,7 +95,7 @@
           "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=router-b net.ip=eth0:10.20.8.2/30,eth1:10.20.7.1/24 svc.pre=router-b net.route=10.20.6.0/24=10.20.8.1",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=27m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=router-b net.ip=eth0:10.20.8.2/30,eth1:10.20.7.1/24 svc.pre=router-b net.route=10.20.6.0/24=10.20.8.1",
       "env_sha256": "e5e1762bf57536ebe97a5dfe41bb42f7136d28ff95f47a96b8437a61c0d01834"
     },
     "db-b": {
@@ -108,7 +108,7 @@
           "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=db-b net.ip=eth0:10.20.7.10/24 net.gw=10.20.7.1 svc.start=postgres",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=91m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=db-b net.ip=eth0:10.20.7.10/24 net.gw=10.20.7.1 svc.start=postgres",
       "env_sha256": "5f89e4f38e51a0da97ac82854f6c6411e776951e32eba23078b37a853a147761"
     },
     "svc-b": {
@@ -121,7 +121,7 @@
           "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=svc-b net.ip=eth0:10.20.7.20/24 net.gw=10.20.7.1 svc.start=svc-b",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=27m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=svc-b net.ip=eth0:10.20.7.20/24 net.gw=10.20.7.1 svc.start=svc-b",
       "env_sha256": "7e625dfa40abd7c6d9e590a66712bc61b33341895cd901625bedd66e411d29ae"
     }
   }

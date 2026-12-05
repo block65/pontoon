@@ -22,7 +22,7 @@
           "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=client net.ip=eth0:10.20.3.10/24 net.gw=10.20.3.1",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=27m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=client net.ip=eth0:10.20.3.10/24 net.gw=10.20.3.1",
       "env_sha256": "44bc2fd99a6328b3d732506669d4e1ce8b205cf6d9a19f41a45ed96a93983419"
     },
     "router": {
@@ -40,7 +40,7 @@
           "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=router net.ip=eth0:10.20.3.1/24,eth1:10.20.4.1/24 svc.pre=router",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=27m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=router net.ip=eth0:10.20.3.1/24,eth1:10.20.4.1/24 svc.pre=router",
       "env_sha256": "d7619095cd09d392178619462bccd64b71fd081d50d1cf60fdae9ac9ccc98d71"
     },
     "inet": {
@@ -53,7 +53,7 @@
           "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=inet net.ip=eth0:10.20.4.10/24 svc.start=inet",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=27m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=inet net.ip=eth0:10.20.4.10/24 svc.start=inet",
       "env_sha256": "44bc2fd99a6328b3d732506669d4e1ce8b205cf6d9a19f41a45ed96a93983419"
     }
   }

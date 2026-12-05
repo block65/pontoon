@@ -13,6 +13,7 @@ repository = "https://github.com/block65/pontoon"
 
 [workspace.dependencies]
 anyhow = { version = "1.0.104", default-features = false, features = ["std"] }
+jsonschema = { version = "0.61.2", default-features = false }
 lexopt = "0.3.2"
 libc = { version = "0.2.190", default-features = false }
 nix = { version = "0.32.0", default-features = false, features = ["user"] }

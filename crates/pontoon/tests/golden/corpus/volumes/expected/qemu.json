@@ -36,6 +36,8 @@
     "local,id=fs0,path={run_root}/desk/shell/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-fsdev",
     "local,id=mount0,path={state_root}/desk/volumes/home,security_model=none,readonly=off",
     "-device",
@@ -45,7 +47,7 @@
     "-device",
     "virtio-9p-device,fsdev=mount1,mount_tag=m1",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=shell mount.9p=m0:/home/pontoon:rw,m1:/desk/cache:ro mount.seed=m0"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=shell mount.9p=m0:/home/pontoon:rw,m1:/desk/cache:ro mount.seed=m0"
   ],
   "worker": [
     "qemu-system-x86_64",
@@ -84,11 +86,13 @@
     "local,id=fs0,path={run_root}/desk/worker/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-fsdev",
     "local,id=mount0,path={state_root}/desk/volumes/cache,security_model=none,readonly=off",
     "-device",
     "virtio-9p-device,fsdev=mount0,mount_tag=m0",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=worker mount.9p=m0:/var/cache/app:rw mount.seed=m0"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=worker mount.9p=m0:/var/cache/app:rw mount.seed=m0"
   ]
 }

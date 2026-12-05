@@ -20,7 +20,7 @@ use crate::kernel::kernel_path;
 use crate::lifecycle::{remove_tree, stop_running};
 use crate::logfile::log_contains;
 use crate::paths::{ensure_dir, give_to_owner};
-use crate::project::{ENV_CID_BASE, Project, VSOCK_CID_BASE};
+use crate::project::{CID_BASE_FILE, ENV_CID_BASE, Project, VSOCK_CID_BASE};
 use crate::ps::BOOT_TOKEN;
 use crate::qemu;
 use crate::readiness::{BOOT_TIMEOUT, HEALTH_TIMEOUT, wait_healthy, wait_ready};
@@ -203,8 +203,8 @@ fn check_launchable(project: &Project, launching: &[String]) -> Result<()> {
             check_granted(grants, vm, &names)?;
         }
         for name in &names {
-            if let Some(crate::central::Grant {
-                source: crate::central::Source::File(path),
+            if let Some(crate::global::Grant {
+                source: crate::global::Source::File(path),
                 secret,
             }) = grants.get(name)
             {
@@ -357,6 +357,37 @@ pub fn with_dependencies(project: &Project, vms: &[String]) -> Vec<String> {
         .filter(|vm| wanted.iter().any(|name| name == vm))
         .map(str::to_owned)
         .collect()
+}
+
+/// Build what launching `vms` (and, as `up` launches them, their
+/// dependencies) needs: the kernel when it is missing, then each initrd
+/// missing or built from other layers, `boot:` or init than now. A kernel
+/// is kept however old; `build-kernel --no-cache` rebuilds it.
+///
+/// # Errors
+/// A VM name is unknown, or a build fails.
+pub fn ensure_built(
+    project: &Project,
+    vms: &[String],
+    verb: &str,
+    env: &crate::environ::Environ,
+    status: &mut impl Write,
+) -> Result<()> {
+    let targets = with_dependencies(project, &project.resolve_vm_names(vms)?);
+    if !kernel_path(&project.compose).is_file() {
+        writeln!(status, "{verb}: no kernel built yet; building it")?;
+        crate::kernel::build_kernel(&project.compose, env, false, status)?;
+    }
+    let unbuilt = crate::initrd::unbuilt(&project.compose, &targets, env)?;
+    if !unbuilt.is_empty() {
+        writeln!(
+            status,
+            "{verb}: initrd missing or out of date for {}; building",
+            unbuilt.join(" ")
+        )?;
+        crate::initrd::build(&project.compose, &unbuilt, env, false, status)?;
+    }
+    Ok(())
 }
 
 /// What launching `vms` needs on the host: the kernel, their initrds, and
@@ -512,11 +543,30 @@ pub fn free_cid_base(taken: &[i64], count: i64) -> i64 {
     base
 }
 
+/// The project with a free CID block, when no config or environment sets
+/// its base and none of its VMs runs (`own` is empty): the lowest block
+/// whose CIDs no other QEMU holds. `None` keeps the project's base: a set
+/// one, or the recorded one its running VMs took.
+fn allocate_cids(project: &Project, own: &[i32]) -> Option<Project> {
+    if !project.cid_auto || !own.is_empty() {
+        return None;
+    }
+    let taken: Vec<i64> = qemu_processes()
+        .into_iter()
+        .filter_map(|(_, argv)| guest_cid(&argv))
+        .collect();
+    let count = i64::try_from(project.compose.services.len()).unwrap_or(i64::MAX);
+    let mut allocated = project.clone();
+    allocated.cid_base = free_cid_base(&taken, count);
+    Some(allocated)
+}
+
 /// Fail before launch if a vsock VM's CID is held by a QEMU outside `own`,
 /// rather than letting QEMU fail one VM at a time.
 ///
-/// CIDs are never shifted automatically: consumers address VMs by CID, so a
-/// project's CIDs change only when its config or environment says so.
+/// A set base is never shifted: consumers address VMs by CID, so those
+/// CIDs change only when the config or environment says so. An unset one
+/// was picked free by [`allocate_cids`].
 fn check_cids(project: &Project, vms: &[String], own: &[i32]) -> Result<()> {
     let in_use: Vec<(i64, i32)> = qemu_processes()
         .into_iter()
@@ -668,9 +718,17 @@ fn launch(
         .into_iter()
         .map(|(_, pid)| pid)
         .collect();
+    let allocated = allocate_cids(project, &own);
+    let project = allocated.as_ref().unwrap_or(project);
     check_cids(project, vms, &own)?;
 
     project.claim(caller.owner)?;
+    if allocated.is_some() {
+        let path = project.run_dir()?.join(CID_BASE_FILE);
+        std::fs::write(&path, format!("{}\n", project.cid_base))
+            .with_context(|| format!("cannot write {}", path.display()))?;
+        give_to_owner(&path, caller.owner)?;
+    }
     let run_as = RunAs::new(caller.owner);
     if project.compose.host_networks().next().is_some() && hostnet::has_net_admin() {
         let iptables =
@@ -770,11 +828,27 @@ fn launch_vm(
         ensure_dir(directory, owner)?;
     }
     booted::write_guest_env(project, vm, owner)?;
+    crate::boot::write_guest_boot(project, vm, owner)?;
     match delivery {
         Some(delivery) => delivery.deliver(&dir.join("share"))?,
         None => remove_tree(&dir.join("share").join(SHARE_DIR))?,
     }
     booted::write(project, vm, owner)?;
+    // Every boot's scratch disk is new and empty.
+    let image = state.join(crate::scratch::IMAGE);
+    if let Some((bytes, _)) = project
+        .compose
+        .services
+        .get(vm)
+        .and_then(Node::as_map)
+        .and_then(crate::scratch::of)
+    {
+        crate::scratch::format(&image, bytes, crate::scratch::OWNER, crate::scratch::OWNER)
+            .with_context(|| format!("{vm}: cannot create its scratch disk {}", image.display()))?;
+        give_to_owner(&image, owner)?;
+    } else {
+        crate::scratch::remove(&image)?;
+    }
     let argv = qemu::argv(project, vm, &|net| {
         links
             .iter()

@@ -36,6 +36,8 @@
     "local,id=fs0,path={run_root}/linked-range/edge-router-with-long-name/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/linked-range/edge-router-with-long-name/net0.sock,remote.type=unix,remote.path={run_root}/linked-range/.net/lan-with-a-long-name.sock",
     "-device",
@@ -51,7 +53,7 @@
     "-device",
     "virtio-net-device,netdev=net2,mac=52:54:00:00:00:02",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=edge-router-with-long-name net.ip=eth0:10.35.1.1/24,eth1:10.35.0.1/30,eth2:10.35.2.1/24 svc.pre=router net.route=10.35.9.0/24=10.35.0.2"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=edge-router-with-long-name net.ip=eth0:10.35.1.1/24,eth1:10.35.0.1/30,eth2:10.35.2.1/24 svc.pre=router net.route=10.35.9.0/24=10.35.0.2"
   ],
   "far-router": [
     "qemu-system-x86_64",
@@ -90,6 +92,8 @@
     "local,id=fs0,path={run_root}/linked-range/far-router/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "stream,id=net0,server=off,addr.type=fd,addr.str={fd}",
     "-device",
@@ -97,7 +101,7 @@
     "-device",
     "vhost-vsock-device,guest-cid=4",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=far-router net.ip=eth0:10.35.0.2/30 net.gw=10.35.0.1"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=far-router net.ip=eth0:10.35.0.2/30 net.gw=10.35.0.1"
   ],
   "host-1": [
     "qemu-system-x86_64",
@@ -136,11 +140,13 @@
     "local,id=fs0,path={run_root}/linked-range/host-1/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/linked-range/host-1/net0.sock,remote.type=unix,remote.path={run_root}/linked-range/edge-router-with-long-name/net2.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:02:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=host-1 net.ip=eth0:10.35.2.10/24 net.gw=10.35.2.1"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=987m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=host-1 net.ip=eth0:10.35.2.10/24 net.gw=10.35.2.1"
   ]
 }

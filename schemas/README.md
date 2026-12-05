@@ -4,21 +4,21 @@ These JSON Schemas describe the composition design proposal, part of which is
 implemented. They are not an exact schema for every legacy parser coercion.
 
 - [project.schema.json](project.schema.json): one project, used for local
-  `pontoon.yml`, explicit `-f` files, and each entry in central `projects`.
-- [central.schema.json](central.schema.json): the host-controlled catalog of
+  `pontoon.yml`, explicit `-f` files, and each entry in global `projects`.
+- [global.schema.json](global.schema.json): the host-controlled catalog of
   projects, profiles, secret files, and directory mappings. Its project entries
   reference `project.schema.json` directly.
 
 Both use JSON Schema Draft 2020-12. Keep the two files together so the relative
 reference resolves. No hosted schema URL is assumed. YAML language servers can
 associate files using a `yaml-language-server: $schema=...` comment, as shown in
-[the central example](../docs/design/configuration/config.proposed.yml) and
+[the global example](../docs/design/configuration/config.proposed.yml) and
 [the standalone project](../docs/design/configuration/project.proposed.yml).
 YAML must be parsed into JSON-compatible values before validation.
 
 Objects reject unknown fields, except project-level `x-` extension fields.
-A project cannot contain central directory mappings, profiles or secret
-sources; a service's `secrets` only names what it asks for. Central `secrets`
+A project cannot contain global directory mappings, profiles or secret
+sources; a service's `secrets` only names what it asks for. Global `secrets`
 name keychain items, absolute files or variables of pontoon's own environment,
 and keychain lookups always carry `application=pontoon`, which no configuration
 can set.
@@ -40,4 +40,23 @@ The schemas describe configuration before interpolation. Numeric fields require
 numbers; support for interpolated expressions in those fields remains undecided.
 Relative project paths resolve from the containing configuration file.
 Directory mappings and host secret paths are absolute. Directory input values
-in central mappings are absolute; project mount sources may reference inputs.
+in global mappings are absolute; project mount sources may reference inputs.
+
+## astru
+
+Every setting in both schemas carries an `astru` keyword for
+[astru](https://github.com/block65/astru): the power the setting hands over
+and the words for asking a person about it. `pontoon.yml` is the project
+file, which arrives by clone and pull; `config.yml` is the global one.
+Pontoon itself does not read the keyword, and validators of `pontoon.yml`
+ignore it.
+
+The schemas' `$schema` names astru's meta-schema, which is JSON Schema 2020-12
+plus one requirement: every place a value may be written carries an `astru`
+rule, or describes what it holds. An editor that follows `$schema` marks a
+setting added without one, and `cargo test` (`tests/schemas.rs`) fails on it.
+
+- `astru check --schema schemas/project.schema.json pontoon.yml` lists the
+  settings of a `pontoon.yml` that are new or changed since you approved
+  them; `astru approve` asks about each. `global.schema.json` does the same
+  for `config.yml`.

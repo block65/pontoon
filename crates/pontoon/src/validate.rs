@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 
 use crate::compose::{Link, attachments};
 use crate::hostnet::Cidr;
@@ -26,12 +26,14 @@ const TOP_KEYS: [&str; 8] = [
     "vsock",
     "attachments",
 ];
-const DEFAULTS_KEYS: [&str; 2] = ["kernel", "alpine"];
+const DEFAULTS_KEYS: [&str; 3] = ["kernel", "alpine", "debian"];
 const BUILD_KEYS: [&str; 2] = ["env", "directory"];
 const VSOCK_KEYS: [&str; 1] = ["cid_base"];
 const NETWORK_KEYS: [&str; 5] = ["subnet", "internal", "link", "egress", "host"];
-const SERVICE_KEYS: [&str; 15] = [
+const SERVICE_KEYS: [&str; 19] = [
     "layers",
+    "alpine",
+    "debian",
     "memory",
     "cpus",
     "vsock",
@@ -46,17 +48,20 @@ const SERVICE_KEYS: [&str; 15] = [
     "mounts",
     "secrets",
     "attachments",
+    "boot",
+    "scratch",
 ];
+const SCRATCH_KEYS: [&str; 2] = ["size", "target"];
 const CONSOLE_KEYS: [&str; 2] = ["user", "workdir"];
 const MOUNT_KEYS: [&str; 3] = ["source", "target", "read_only"];
 /// Guest directories pontoon itself mounts, which a mount may not cover or replace.
 const GUEST_RESERVED: [&str; 3] = ["/mnt/share", "/run/secrets", "/svc"];
 /// virtio-mmio transports QEMU gives a microvm machine with ACPI off.
 const VIRTIO_TRANSPORTS: usize = 8;
-/// Transports every VM takes: the virtio-serial device and the 9p share.
-const FIXED_TRANSPORTS: usize = 2;
+/// Transports every VM takes: the virtio-serial device, the 9p share and the balloon.
+const FIXED_TRANSPORTS: usize = 3;
 /// Kernel command-line keys pontoon writes; the rest are the user's.
-const RESERVED_KERNEL_ARGS: [&str; 11] = [
+const RESERVED_KERNEL_ARGS: [&str; 12] = [
     "console",
     "net.ifnames",
     "rdinit",
@@ -68,6 +73,7 @@ const RESERVED_KERNEL_ARGS: [&str; 11] = [
     crate::agent_proto::PORTS_ARG,
     "console.user",
     "console.dir",
+    crate::scratch::ARG,
 ];
 const ATTACHMENT_KEYS: [&str; 3] = ["ipv4_address", "gateway", "capture"];
 const HEALTHCHECK_KEYS: [&str; 5] = ["test", "interval", "timeout", "retries", "start_period"];
@@ -91,13 +97,13 @@ pub fn top_level_keys(root: &Map) -> Result<()> {
     }
     if root.contains("exports") {
         bail!(
-            "exports is read only in a central project, under projects in \
+            "exports is read only in a global project, under projects in \
              $XDG_CONFIG_HOME/pontoon/config.yml, which runs as one shared instance"
         );
     }
     if root.contains("inputs") {
         bail!(
-            "inputs is read only in a central project, under projects in \
+            "inputs is read only in a global project, under projects in \
              $XDG_CONFIG_HOME/pontoon/config.yml, where a directory mapping gives each its value"
         );
     }
@@ -480,7 +486,7 @@ fn mount_source(
             match inputs.get(name) {
                 Some(path) => Ok(Named::Path(path.clone())),
                 None if inputs.is_empty() => bail!(
-                    "{place}.source: input {} is not declared; only a central project in \
+                    "{place}.source: input {} is not declared; only a global project in \
                      $XDG_CONFIG_HOME/pontoon/config.yml declares inputs",
                     repr_str(name)
                 ),
@@ -643,7 +649,7 @@ pub fn host_file_unreachable(what: &str, path: &Path, services: &Map) -> Result<
     Ok(())
 }
 
-/// No mount of a central project exposes what the host keeps from guests:
+/// No mount of a global project exposes what the host keeps from guests:
 /// none may hold pontoon's configuration directory `config_dir` (its grants,
 /// layers and secret files) or be writable inside it, and none may hold a
 /// `protected` path (a `file` secret's source, the kernel).
@@ -686,7 +692,7 @@ pub fn unexposed(services: &Map, config_dir: &Path, protected: &[PathBuf]) -> Re
 }
 
 /// Every network attachment, mount, the console and exec agent's port, the
-/// 9p share and a vsock device each take one of the microvm machine's
+/// 9p share, the balloon, a scratch disk and a vsock device each take one of the microvm machine's
 /// virtio-mmio transports, of which QEMU gives it 8.
 ///
 /// # Errors
@@ -704,12 +710,13 @@ pub fn transports(services: &Map) -> Result<()> {
                 _ => 0,
             };
         let vsock = usize::from(svc.get("vsock").and_then(Node::as_bool) == Some(true));
-        let needed = FIXED_TRANSPORTS + networks + mounts + vsock;
+        let scratch = usize::from(svc.get("scratch").is_some());
+        let needed = FIXED_TRANSPORTS + networks + mounts + vsock + scratch;
         if needed > VIRTIO_TRANSPORTS {
             bail!(
                 "{vm}: needs {needed} virtio devices ({networks} networks and attachments, {mounts} mounts, \
-                 {vsock} vsock and {FIXED_TRANSPORTS} of pontoon's own), but QEMU's microvm \
-                 machine has {VIRTIO_TRANSPORTS}; drop some networks or mounts"
+                 {vsock} vsock, {scratch} scratch and {FIXED_TRANSPORTS} of pontoon's own), but QEMU's \
+                 microvm machine has {VIRTIO_TRANSPORTS}; drop some networks or mounts"
             );
         }
     }
@@ -1080,6 +1087,80 @@ pub fn addresses(services: &Map) -> Result<()> {
                 );
             }
             seen.push((net, addr, vm));
+        }
+    }
+    Ok(())
+}
+
+/// A service's `scratch: {size, target}`: a size pontoon formats (`20g`),
+/// held as the text written, and a plain guest directory clear of pontoon's
+/// own, covering none of the service's mounts and inside no read-only one.
+///
+/// # Errors
+/// A malformed entry, a size out of range, or a target that overlaps.
+pub fn scratch(services: &mut Map) -> Result<()> {
+    for (vm, svc) in services.iter_mut() {
+        let vm = vm.to_text();
+        let Some(svc) = svc.as_map_mut() else {
+            continue;
+        };
+        // (target, writable) of each mount.
+        let mount_targets: Vec<(String, bool)> = match svc.get("mounts") {
+            Some(Node::Seq(mounts)) => mounts
+                .iter()
+                .filter_map(|mount| {
+                    let mount = mount.as_map()?;
+                    let writable = mount.get("read_only").and_then(Node::as_bool) == Some(false);
+                    Some((mount.get("target")?.as_str()?.to_owned(), writable))
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let Some(node) = svc.get_mut("scratch") else {
+            continue;
+        };
+        let Some(scratch) = node.as_map_mut() else {
+            bail!(
+                "{vm}: scratch must be a mapping of size and target, got {}",
+                node.repr()
+            );
+        };
+        known_keys(scratch, &SCRATCH_KEYS, &format!("{vm}.scratch"), "scratch")?;
+        let size = scratch
+            .get_mut("size")
+            .ok_or_else(|| anyhow!("{vm}: scratch needs a size, such as 20g"))?;
+        let text = size
+            .scalar_text()
+            .filter(|_| !size.is_null())
+            .map(str::to_owned);
+        let bytes = text
+            .as_deref()
+            .and_then(parse_memory)
+            .and_then(|mb| mb.checked_mul(1 << 20));
+        let Some((text, bytes)) = text.zip(bytes) else {
+            bail!(
+                "{vm}: scratch.size must be a size such as 512m or 20g, got {}",
+                size.repr()
+            );
+        };
+        if !(crate::scratch::MIN_BYTES..=crate::scratch::MAX_BYTES).contains(&bytes) {
+            bail!("{vm}: scratch.size {text} must be from 64m to 16t");
+        }
+        *size = Node::string(&text);
+        let Some(target) = scratch.get("target").and_then(Node::as_str) else {
+            bail!("{vm}: scratch needs a target, the guest directory it is mounted at");
+        };
+        guest_dir(target, &format!("{vm}: scratch.target"))?;
+        // The init mounts the disk after the 9p mounts: it may sit inside a
+        // writable one, where its directory can be made, but no mount may
+        // sit inside it, where the disk would hide it.
+        for (mount, writable) in &mount_targets {
+            if Path::new(mount).starts_with(target) {
+                bail!("{vm}: scratch.target {target} would cover the mount at {mount}");
+            }
+            if Path::new(target).starts_with(mount) && !writable {
+                bail!("{vm}: scratch.target {target} is inside the read-only mount at {mount}");
+            }
         }
     }
     Ok(())

@@ -10,6 +10,12 @@ use std::process::{Command, Output};
 /// An image exports as a PAX tar of its context, owned by root but for
 /// /home/pontoon (1000:1000), with a hard link, a symlink and a long name.
 const FAKE_DOCKER: &str = r#"#!/bin/sh
+if [ "$1 $2 $3" = "buildx imagetools inspect" ]; then
+  eval "image=\${$#}"
+  echo "$image" >> "$FAKE_DOCKER_DIR/resolved"
+  echo "{\"mediaType\": \"application/vnd.oci.image.index.v1+json\", \"digest\": \"${FAKE_DIGEST:-sha256:abababababababababababababababababababababababababababababababab}\"}"
+  exit
+fi
 echo "$*" >> "$FAKE_DOCKER_DIR/log"
 [ -n "$FAKE_DOCKER_FAIL" ] && exit 1
 for arg; do
@@ -113,6 +119,26 @@ impl Fixture {
     }
 }
 
+/// The digest the fake docker resolves every base image to.
+const DIGEST: &str = "sha256:abababababababababababababababababababababababababababababababab";
+
+/// `dockerfile` with the refresh time its package step records as `N`.
+fn timeless(dockerfile: &str) -> String {
+    let mut out = String::new();
+    let mut rest = dockerfile;
+    while let Some(at) = rest.find("echo ") {
+        out.push_str(&rest[..at + 5]);
+        rest = &rest[at + 5..];
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0 && rest[digits..].starts_with(" > /etc/pontoon-refreshed") {
+            out.push('N');
+            rest = &rest[digits..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 fn write_exec(path: &Path, text: &str) {
     fs::write(path, text).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
@@ -174,14 +200,17 @@ fn build_packs_every_layer_into_an_initrd() {
 
     let dockerfile = fs::read_to_string(fixture.build_dir().join("ctx-vm/Dockerfile")).unwrap();
     assert_eq!(
-        dockerfile,
-        "FROM alpine:3.21
+        timeless(&dockerfile),
+        format!(
+            "FROM alpine:3.21@{DIGEST}
 RUN mkdir -p /mnt/share /svc && adduser -D pontoon
 RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\
+        apk -U upgrade --cache-dir=/var/cache/apk && \\
         apk add --cache-dir=/var/cache/apk \\
         curl \\
         openssh \\
-        zsh
+        zsh && \\
+        echo N > /etc/pontoon-refreshed
 RUN echo built
 COPY configs/app/etc/app.conf /etc/app.conf
 COPY configs/ssh-hardened/etc/ssh/sshd_config /etc/ssh/sshd_config
@@ -191,6 +220,7 @@ COPY --chmod=755 init /init
 COPY --chmod=755 pontoon-agent /sbin/pontoon-agent
 COPY --chmod=755 binaries/app/tool /usr/local/bin/tool
 "
+        )
     );
     let listing = initrd_listing(&fixture.build_dir().join("initrd-vm.gz"));
     for entry in [
@@ -538,4 +568,414 @@ fn build_options_are_checked() {
         Some(2)
     );
     assert_eq!(fixture.docker_log(), "");
+}
+
+#[test]
+fn a_service_with_boot_windows_gets_tmux() {
+    let fixture = Fixture::new(&format!("{ONE_VM}    boot: [claude]\n"));
+    fixture.file("layers/app/layer.yml", APP_LAYER);
+    fixture.file("layers/app/etc/app.conf", "setting=1\n");
+    write_exec(&fixture.dir.path().join("tool"), "#!/bin/sh\n");
+    let output = fixture.build(&["build"], &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let dockerfile = fs::read_to_string(fixture.build_dir().join("ctx-vm/Dockerfile")).unwrap();
+    assert!(
+        dockerfile.contains("        tmux \\\n") || dockerfile.contains("        tmux\n"),
+        "{dockerfile}"
+    );
+}
+
+/// Build `compose` with the app layer `layer`: the output, and `vm`'s Dockerfile if one was written.
+fn built_from(compose: &str, layer: &str) -> (Output, Option<String>) {
+    let fixture = Fixture::new(compose);
+    fixture.file("layers/app/layer.yml", layer);
+    let output = fixture.build(&["build"], &[]);
+    let dockerfile = fs::read_to_string(fixture.build_dir().join("ctx-vm/Dockerfile")).ok();
+    (output, dockerfile)
+}
+
+const APP_VM: &str = "\
+services:
+  vm:
+    layers: [app]
+";
+
+#[test]
+fn a_vm_builds_on_the_alpine_its_layer_service_or_defaults_name() {
+    let cases = [
+        (APP_VM.to_owned(), "packages: [curl]\n", "FROM alpine:3.21@"),
+        (
+            format!("defaults: {{alpine: 3.20}}\n{APP_VM}"),
+            "packages: [curl]\n",
+            "FROM alpine:3.20@",
+        ),
+        (
+            format!("defaults: {{alpine: 3.20}}\n{APP_VM}    alpine: 3.10\n"),
+            "packages: [curl]\n",
+            "FROM alpine:3.10@",
+        ),
+        (
+            format!("defaults: {{alpine: 3.20}}\n{APP_VM}"),
+            "alpine: 3.15\npackages: [curl]\n",
+            "FROM alpine:3.15@",
+        ),
+        (
+            format!("{APP_VM}    alpine: \"3.15\"\n"),
+            "alpine: 3.15\n",
+            "FROM alpine:3.15@",
+        ),
+    ];
+    for (compose, layer, want) in cases {
+        let (output, dockerfile) = built_from(&compose, layer);
+        assert!(
+            output.status.success(),
+            "{compose}{layer}: {}",
+            stderr(&output)
+        );
+        let dockerfile = dockerfile.unwrap();
+        assert!(
+            dockerfile.starts_with(want),
+            "{compose}{layer}: {dockerfile}"
+        );
+    }
+}
+
+/// Every Alpine fetches current indexes and upgrades the base's packages
+/// before adding its own, the old apk that installs only from fetched
+/// indexes among them; with nothing named, it still upgrades.
+#[test]
+fn an_alpine_upgrades_from_fresh_indexes_before_it_adds() {
+    let (output, dockerfile) = built_from(APP_VM, "alpine: 3.6\npackages: [curl]\n");
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(timeless(&dockerfile.unwrap()).contains(
+        "RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\\n        \
+             apk -U upgrade --cache-dir=/var/cache/apk && \\\n        \
+             apk add --cache-dir=/var/cache/apk \\\n        curl && \\\n        \
+             echo N > /etc/pontoon-refreshed\n"
+    ));
+    let (_, dockerfile) = built_from(APP_VM, "{}\n");
+    let dockerfile = dockerfile.unwrap();
+    assert!(dockerfile.contains("apk -U upgrade"), "{dockerfile}");
+    assert!(!dockerfile.contains("apk add"), "{dockerfile}");
+}
+
+#[test]
+fn a_vm_builds_on_the_debian_its_layer_service_or_defaults_name() {
+    let cases = [
+        (
+            format!("defaults: {{debian: trixie}}\n{APP_VM}"),
+            "packages: [curl]\n",
+        ),
+        (
+            format!("defaults: {{alpine: 3.20}}\n{APP_VM}    debian: trixie\n"),
+            "packages: [curl]\n",
+        ),
+        (
+            format!("defaults: {{alpine: 3.20}}\n{APP_VM}"),
+            "debian: trixie\npackages: [curl]\n",
+        ),
+    ];
+    for (compose, layer) in cases {
+        let (output, dockerfile) = built_from(&compose, layer);
+        assert!(
+            output.status.success(),
+            "{compose}{layer}: {}",
+            stderr(&output)
+        );
+        assert!(
+            timeless(&dockerfile.unwrap()).starts_with(&format!(
+                "FROM debian:trixie-slim@{DIGEST}
+RUN mkdir -p /mnt/share /svc && useradd -m -u 1000 -U -s /bin/sh pontoon
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \\
+        --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \\
+        rm -f /etc/apt/apt.conf.d/docker-clean && apt-get update && \\
+        DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y --no-install-recommends && \\
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\
+        curl && \\
+        echo N > /etc/pontoon-refreshed
+"
+            )),
+            "{compose}{layer}"
+        );
+    }
+    // A release YAML reads as a number is the text written. With no
+    // packages named the base is upgraded and nothing installed: the stdlib
+    // init runs on the image's own userland, and no busybox comes with it.
+    let (output, dockerfile) = built_from(&format!("{APP_VM}    debian: 13\n"), "{}\n");
+    assert!(output.status.success(), "{}", stderr(&output));
+    let dockerfile = dockerfile.unwrap();
+    assert!(
+        dockerfile.starts_with(&format!("FROM debian:13-slim@{DIGEST}\n")),
+        "{dockerfile}"
+    );
+    assert!(dockerfile.contains("apt-get dist-upgrade"), "{dockerfile}");
+    assert!(!dockerfile.contains("apt-get install"), "{dockerfile}");
+    assert!(!dockerfile.contains("busybox"), "{dockerfile}");
+}
+
+#[test]
+fn a_vm_is_built_on_one_base() {
+    let fixture = Fixture::new("services:\n  vm:\n    layers: [app, deb]\n");
+    fixture.file("layers/app/layer.yml", "alpine: 3.21\n");
+    fixture.file("layers/deb/layer.yml", "debian: trixie\n");
+    let output = fixture.build(&["build"], &[]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains(
+            "vm: layer deb builds on Debian trixie, but layer app on Alpine 3.21; a VM is built \
+             on one base, so they need separate VMs"
+        ),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(fixture.docker_log(), "");
+
+    let cases = [
+        (
+            format!("{APP_VM}    alpine: 3.21\n"),
+            "debian: trixie\n",
+            "vm: alpine is 3.21, but its layer app builds on Debian trixie",
+        ),
+        (
+            format!("{APP_VM}    alpine: 3.21\n    debian: trixie\n"),
+            "{}\n",
+            "vm: alpine and debian both name a base; a VM is built on one",
+        ),
+        (
+            "defaults: {alpine: 3.21, debian: trixie}\nservices:\n  vm: {layers: [app]}\n"
+                .to_owned(),
+            "{}\n",
+            "defaults.alpine and debian both name a base",
+        ),
+        (
+            APP_VM.to_owned(),
+            "alpine: 3.21\ndebian: trixie\n",
+            "alpine and debian both name a base; a layer builds on one",
+        ),
+        (
+            format!("{APP_VM}    debian: \"trixie AS x\"\n"),
+            "{}\n",
+            "must be a Debian release such as trixie or 13, got 'trixie AS x'",
+        ),
+    ];
+    for (compose, layer, want) in cases {
+        let (output, _) = built_from(&compose, layer);
+        assert_eq!(output.status.code(), Some(1), "{compose}{layer}");
+        assert!(
+            stderr(&output).contains(want),
+            "{compose}{layer}: {}",
+            stderr(&output)
+        );
+    }
+}
+
+#[test]
+fn alpine_releases_that_disagree_or_cannot_be_one_are_refused() {
+    let fixture = Fixture::new("services:\n  vm:\n    layers: [app, old]\n");
+    fixture.file("layers/app/layer.yml", "alpine: 3.21\n");
+    fixture.file("layers/old/layer.yml", "alpine: 3.1\n");
+    let output = fixture.build(&["build"], &[]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains(
+            "vm: layer old builds on Alpine 3.1, but layer app on Alpine 3.21; a VM is built on \
+             one base, so they need separate VMs"
+        ),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(fixture.docker_log(), "");
+
+    let cases = [
+        (
+            format!("{APP_VM}    alpine: 3.20\n"),
+            "alpine: 3.1\n",
+            "vm: alpine is 3.20, but its layer app builds on Alpine 3.1",
+        ),
+        (
+            format!("{APP_VM}    alpine: \"3.21 AS x\"\n"),
+            "packages: [curl]\n",
+            "must be an Alpine release such as 3.21 or edge, got '3.21 AS x'",
+        ),
+        (
+            "defaults: {alpine: [3]}\nservices:\n  vm: {layers: [app]}\n".to_owned(),
+            "packages: [curl]\n",
+            "defaults.alpine must be an Alpine release",
+        ),
+        (
+            APP_VM.to_owned(),
+            "alpine: \"3.21\\nRUN x\"\n",
+            "must be an Alpine release such as 3.21 or edge",
+        ),
+    ];
+    for (compose, layer, want) in cases {
+        let (output, _) = built_from(&compose, layer);
+        assert_eq!(output.status.code(), Some(1), "{compose}{layer}");
+        assert!(
+            stderr(&output).contains(want),
+            "{compose}{layer}: {}",
+            stderr(&output)
+        );
+    }
+}
+
+#[test]
+fn a_layers_run_commands_read_its_sources_which_the_image_does_not_get() {
+    let fixture = Fixture::new(APP_VM);
+    fixture.file(
+        "layers/app/layer.yml",
+        "sources: [src/main.go, go.mod]\nrun: [cd /layer && go build -o /usr/local/bin/app ./src]\n",
+    );
+    fixture.file("layers/app/src/main.go", "package main\n");
+    fixture.file("layers/app/go.mod", "module app\n");
+    let output = fixture.build(&["build"], &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let ctx = fixture.build_dir().join("ctx-vm");
+    let dockerfile = fs::read_to_string(ctx.join("Dockerfile")).unwrap();
+    assert!(
+        dockerfile.contains(
+            "RUN --mount=type=bind,source=sources/app,target=/layer,rw \
+             cd /layer && go build -o /usr/local/bin/app ./src\n"
+        ),
+        "{dockerfile}"
+    );
+    assert!(!dockerfile.contains("COPY sources/"), "{dockerfile}");
+    assert_eq!(
+        fs::read_to_string(ctx.join("sources/app/src/main.go")).unwrap(),
+        "package main\n"
+    );
+
+    for (layer, want) in [
+        (
+            "sources: [go.mod]\n",
+            "sources are read only by run commands",
+        ),
+        (
+            "sources: [/etc/passwd]\nrun: [true]\n",
+            "must be a relative path",
+        ),
+        (
+            "sources: [nope.go]\nrun: [true]\n",
+            "vm: layer app: source ",
+        ),
+    ] {
+        let (output, _) = built_from(APP_VM, layer);
+        assert_eq!(output.status.code(), Some(1), "{layer}");
+        assert!(
+            stderr(&output).contains(want),
+            "{layer}: {}",
+            stderr(&output)
+        );
+    }
+}
+
+#[test]
+fn an_initrd_is_out_of_date_once_its_context_changes() {
+    let fixture = one_vm();
+    let output = fixture.build(&["build"], &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let unbuilt = || {
+        let mut env = pontoon::environ::Environ::default();
+        env.set(
+            "XDG_CACHE_HOME",
+            fixture.dir.path().join("cache").display().to_string(),
+        );
+        let compose = pontoon::compose::Compose::load(
+            &fixture.project().join("pontoon.yml"),
+            &env,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        pontoon::initrd::unbuilt(&compose, &["vm".to_owned()], &env).unwrap()
+    };
+    assert_eq!(unbuilt(), Vec::<String>::new());
+
+    fixture.file("layers/app/etc/app.conf", "setting=2\n");
+    assert_eq!(unbuilt(), ["vm"]);
+    fixture.file("layers/app/etc/app.conf", "setting=1\n");
+    assert_eq!(unbuilt(), Vec::<String>::new());
+
+    // Its context gone, an initrd is taken as current.
+    fs::remove_dir_all(fixture.build_dir().join("ctx-vm")).unwrap();
+    fixture.file("layers/app/etc/app.conf", "setting=3\n");
+    assert_eq!(unbuilt(), Vec::<String>::new());
+}
+
+/// A build pins each base image to the digest it resolves and reuses the
+/// pin; `--refresh` resolves it again with a new time, which changes the
+/// package step, and each VM's record says what it was built from.
+#[test]
+fn build_pins_base_images_and_refresh_moves_the_pin() {
+    let fixture = one_vm();
+    let output = fixture.build(&["build"], &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let lock = fixture.build_dir().join("bases.lock.json");
+    let pinned: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&lock).unwrap()).unwrap();
+    assert_eq!(pinned["alpine:3.21"]["digest"], DIGEST);
+    let refreshed = pinned["alpine:3.21"]["refreshed"].as_u64().unwrap();
+    let record: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(fixture.build_dir().join("image-vm.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(record["base"], "alpine:3.21");
+    assert_eq!(record["digest"], DIGEST);
+    let dockerfile = || fs::read_to_string(fixture.build_dir().join("ctx-vm/Dockerfile")).unwrap();
+    let first = dockerfile();
+
+    // A plain build asks the registry nothing and writes the same context.
+    fs::remove_file(fixture.dir.path().join("docker/resolved")).unwrap();
+    let output = fixture.build(&["build"], &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!fixture.dir.path().join("docker/resolved").exists());
+    assert_eq!(dockerfile(), first);
+
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let newer = "sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+    let output = fixture.build(&["build", "--refresh"], &[("FAKE_DIGEST", newer)]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("build: alpine:3.21 is cdcdcdcdcdcd"),
+        "{}",
+        stderr(&output)
+    );
+    let pinned: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&lock).unwrap()).unwrap();
+    assert_eq!(pinned["alpine:3.21"]["digest"], newer);
+    assert!(pinned["alpine:3.21"]["refreshed"].as_u64().unwrap() > refreshed);
+    let after = dockerfile();
+    assert!(
+        after.starts_with(&format!("FROM alpine:3.21@{newer}\n")),
+        "{after}"
+    );
+    assert_eq!(timeless(&after).replace(newer, DIGEST), timeless(&first));
+    assert_ne!(
+        after.replace(newer, DIGEST),
+        first,
+        "the package step's time moved"
+    );
+}
+
+/// A base whose digest cannot be resolved builds unpinned with a warning,
+/// but a refresh that cannot resolve fails.
+#[test]
+fn an_unresolvable_base_builds_unpinned_but_fails_a_refresh() {
+    let fixture = one_vm();
+    let output = fixture.build(&["build"], &[("FAKE_DIGEST", "none")]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("building from the unpinned alpine:3.21"),
+        "{}",
+        stderr(&output)
+    );
+    let dockerfile = fs::read_to_string(fixture.build_dir().join("ctx-vm/Dockerfile")).unwrap();
+    assert!(dockerfile.starts_with("FROM alpine:3.21\n"), "{dockerfile}");
+    assert!(!dockerfile.contains("pontoon-refreshed"), "{dockerfile}");
+    let output = fixture.build(&["build", "--refresh"], &[("FAKE_DIGEST", "none")]);
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("cannot resolve alpine:3.21"),
+        "{}",
+        stderr(&output)
+    );
 }

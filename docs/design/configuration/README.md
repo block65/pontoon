@@ -1,15 +1,15 @@
-# Central projects and attachments — design proposal
+# Global projects and attachments — design proposal
 
 [config.proposed.yml](config.proposed.yml) describes two directory-selected VM
 instances using one shared HTTP proxy project. It is a schema sketch, not a
 runnable example; [examples/shared-egress](../../../examples/shared-egress/README.md)
 is the runnable one. The [JSON Schemas](../../../schemas/README.md) formalize
 its structure; [project.proposed.yml](project.proposed.yml) shows a standalone
-project. The CLI implements all of it: central `secrets`, profiles' `grants`
+project. The CLI implements all of it: global `secrets`, profiles' `grants`
 and `attachments`, `projects` with directory `inputs`, `exports` and
 `attachments`, service `mounts` and `attachments`, attachment outputs in
 `environment`, and `directories`, including patterns; see the
-[README](../../../README.md#central-projects). Layers stay names, resolved
+[README](../../../README.md#global-projects). Layers stay names, resolved
 under `layers/` beside `config.yml`, rather than the paths sketched here.
 "Implementation decisions" below records what this proposal left open.
 
@@ -56,7 +56,7 @@ not selected by name.
 
 ## Selection and authority
 
-For a centrally mapped directory, the host mapping selects both the definition
+For a globally mapped directory, the host mapping selects both the definition
 and profile. A local `pontoon.yml` cannot silently override that selection.
 Unmapped directories retain local file discovery. An explicit `-f` selects a
 project definition but cannot supply its own trusted grants or secret registry.
@@ -72,7 +72,7 @@ directory. Moving a checkout requires changing its mapping. Conflicting
 canonical mappings are errors. Canonicalization alone does not prevent path
 replacement races; runtime mounting needs its own path handling.
 
-The central registry, referenced layers, and credential files must be outside
+The global registry, referenced layers, and credential files must be outside
 consumer-writable mounts. Workspace access grants no permission to modify
 those files. Profiles help the host operator select grants; they do not isolate
 processes running as that same host user. A guest must not receive the host

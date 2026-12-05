@@ -1,0 +1,13 @@
+# curl to try the uplink. Packages are Debian's, installed with apt-get.
+packages:
+  - ca-certificates
+  - curl
+# The gateway as resolver: .254 forwards DNS to the host's own.
+configs:
+  - etc/resolv.conf
+# A dotfile in the image's home, which the empty home volume is seeded with.
+run:
+  - echo 'debian seed' > /home/pontoon/.seeded
+# Sourced by the init, so it runs under dash with the service environment.
+start: |
+  echo "$GREETING" > /run/app-started

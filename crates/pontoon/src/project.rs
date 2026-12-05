@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 
-use crate::central::{Grants, Host, Mapping};
 use crate::compose::{Compose, attachments};
 use crate::environ::Environ;
+use crate::global::{Grants, Host, Mapping};
 use crate::network;
 use crate::paths::{resolve, runtime_root, state_root, valid_name};
 use crate::yaml::{Kind, Node, Scalar, repr_str};
@@ -21,6 +21,8 @@ pub const ENV_PROJECT_NAME: &str = "PONTOON_PROJECT_NAME";
 pub const ENV_CID_BASE: &str = "PONTOON_CID_BASE";
 /// CIDs 0 (hypervisor), 1 (local) and 2 (host) are reserved; guests start at 3.
 pub const VSOCK_CID_BASE: i64 = 3;
+/// The project's runtime file recording the CID base a launch picked.
+pub const CID_BASE_FILE: &str = "cid_base";
 /// `AF_UNIX` `sun_path` is 108 bytes including the terminating NUL.
 pub const UNIX_PATH_MAX: usize = 107;
 
@@ -33,6 +35,9 @@ pub struct Project {
     pub compose: Compose,
     /// The first vsock CID; each service's is this plus its position.
     pub cid_base: i64,
+    /// Whether neither `PONTOON_CID_BASE` nor `vsock.cid_base` sets the base,
+    /// so a launch picks a free block and records it in [`CID_BASE_FILE`].
+    pub cid_auto: bool,
     /// The project's runtime directory: sockets, pidfiles, shares.
     pub run_dir: Result<PathBuf, String>,
     /// The project's state directory: logs, captures and volumes.
@@ -172,7 +177,7 @@ impl Project {
         Self::scoped(name, compose, grants, env)
     }
 
-    /// Scope the central project `mapping` instantiates to its instance: the
+    /// Scope the global project `mapping` instantiates to its instance: the
     /// instance names it, and the mapping's profile grants it.
     ///
     /// `-p` and `PONTOON_PROJECT_NAME` may repeat the instance's name, never
@@ -209,18 +214,18 @@ impl Project {
         Self::scoped(mapping.instance.clone(), compose, grants, env)
     }
 
-    /// The shared project `provider` names: a central project with exports,
+    /// The shared project `provider` names: a global project with exports,
     /// run as the one instance its name names, with no profile's grants.
     ///
     /// # Errors
-    /// As [`Compose::central`] and [`Project::new`].
+    /// As [`Compose::global`] and [`Project::new`].
     pub fn provider(
         host: &Host,
         provider: &Mapping,
         env: &Environ,
         warnings: &mut Vec<String>,
     ) -> Result<Self> {
-        let compose = Compose::central(host, provider, env, warnings)?;
+        let compose = Compose::global(host, provider, env, warnings)?;
         Self::scoped(
             provider.instance.clone(),
             compose,
@@ -239,14 +244,30 @@ impl Project {
             .map(|root| root.join(&name))
             .map_err(|error| error.to_string());
         compose.place(&name, state_dir.as_deref().map_err(String::as_str))?;
-        let cid_base = resolve_cid_base(env.get(ENV_CID_BASE), &compose.vsock)?;
+        let mut cid_base = resolve_cid_base(env.get(ENV_CID_BASE), &compose.vsock)?;
+        let cid_auto = env.get(ENV_CID_BASE).is_none_or(str::is_empty)
+            && compose
+                .vsock
+                .as_map()
+                .and_then(|vsock| vsock.get("cid_base"))
+                .is_none();
         let run_dir = runtime_root(env)
             .map(|root| root.join(&name))
             .map_err(|error| error.to_string());
+        if cid_auto
+            && let Ok(dir) = &run_dir
+            && let Some(recorded) = std::fs::read_to_string(dir.join(CID_BASE_FILE))
+                .ok()
+                .and_then(|text| text.trim().parse::<i64>().ok())
+                .filter(|base| *base >= VSOCK_CID_BASE)
+        {
+            cid_base = recorded;
+        }
         let project = Self {
             name,
             compose,
             cid_base,
+            cid_auto,
             run_dir,
             state_dir,
             grants,

@@ -1,0 +1,4 @@
+# Ruby from the VM's Alpine release, with Bundler.
+packages:
+  - ruby
+  - ruby-bundler

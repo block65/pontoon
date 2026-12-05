@@ -1,0 +1,27 @@
+{
+  "name": "scratch",
+  "profile": null,
+  "mapping": null,
+  "defaults": {
+    "kernel": "{kernel}/vmlinuz"
+  },
+  "networks": {},
+  "services": {
+    "runner": {
+      "layers": [
+        "base"
+      ],
+      "memory": "4g",
+      "scratch": {
+        "size": "30g",
+        "target": "/home/pontoon/_work"
+      },
+      "environment": {
+        "PONTOON_PROJECT_DIR": "/scratch"
+      }
+    }
+  },
+  "secrets": {},
+  "build": {},
+  "vsock": {}
+}

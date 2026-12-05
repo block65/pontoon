@@ -3,6 +3,7 @@
 use anyhow::{Context as _, Result, anyhow, bail};
 
 use crate::compose::attachments;
+use crate::hostnet::Cidr;
 use crate::initrd::initrd_path;
 use crate::kernel::kernel_path;
 use crate::project::Project;
@@ -93,9 +94,28 @@ pub fn argv(
         format!("local,id=fs0,path={},security_model=none", path("share")),
         "-device".to_owned(),
         "virtio-9p-device,fsdev=fs0,mount_tag=hostshare".to_owned(),
+        // Pages the guest frees go back to the host, so a VM holds what it
+        // uses rather than its high-water mark; deflate-on-oom lets the guest
+        // reclaim them before its OOM killer runs.
+        "-device".to_owned(),
+        "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on".to_owned(),
     ]
     .into();
     argv.extend(directories(vm, svc)?);
+    if crate::scratch::of(svc).is_some() {
+        // Disposable data: no host flush (cache=unsafe), and blocks the guest
+        // frees or zeroes go back to the host file's holes.
+        let image = state.join(crate::scratch::IMAGE).display().to_string();
+        argv.extend([
+            "-drive".to_owned(),
+            format!(
+                "file={},format=raw,if=none,id=scratch,cache=unsafe,discard=unmap,detect-zeroes=unmap",
+                image.replace(',', ",,")
+            ),
+            "-device".to_owned(),
+            format!("virtio-blk-device,drive=scratch,serial={}", crate::scratch::SERIAL),
+        ]);
+    }
     argv.extend(netdevs);
     if svc.get("vsock").is_some_and(Node::truthy) {
         let cid = project.cid(vm).unwrap_or_default();
@@ -218,10 +238,88 @@ pub fn netdev(project: &Project, vm: &str, iface: usize, net: &str) -> Result<Op
 /// Each interface is `ethN` in attachment order and takes its network's
 /// prefix length (24 when the network gives no subnet).
 #[must_use]
+/// The root filesystem's arguments. A tmpfs capped by
+/// [`crate::doctor::root_cap_mb`], so a full root fails with ENOSPC and `df /`
+/// reports it; the cap goes in `initramfs_options`, which kernels before 6.18
+/// ignore, leaving tmpfs's default of half the RAM, which a small VM's image
+/// overflows. Those, and a kernel whose version cannot be read, get ramfs,
+/// which has no cap. Unlimited inodes: tmpfs's default, one per two pages of
+/// RAM, is fewer than a Debian image's files on a small VM.
+fn root_args(project: &Project, vm: &str, svc: &Map) -> Vec<String> {
+    let compose = &project.compose;
+    let tmpfs = compose.kernel_written.is_none()
+        || crate::kernel::version(&kernel_path(compose)).is_some_and(|version| version >= (6, 18));
+    if !tmpfs {
+        return vec!["rootfstype=ramfs".to_owned()];
+    }
+    let mem_mb = svc
+        .get("memory")
+        .and_then(|memory| parse_memory(&memory.to_text()))
+        .unwrap_or(256);
+    let initrd = initrd_path(compose, vm);
+    // REASON: sizes in MB are far below f64's exact integer range.
+    #[allow(clippy::cast_precision_loss)]
+    let rootfs_mb = crate::doctor::gzip_isize(&initrd)
+        .filter(|bytes| *bytes > 0)
+        .map(|bytes| bytes as f64 / f64::from(1 << 20));
+    let cap = crate::doctor::root_cap_mb(mem_mb, rootfs_mb);
+    vec![
+        "rootfstype=tmpfs".to_owned(),
+        format!("initramfs_options=size={cap}m,nr_inodes=0"),
+    ]
+}
+
+/// The kernel argument that sets the guest's TCP receive buffer sizes.
+const TCP_RMEM_ARG: &str = "sysctl.net.ipv4.tcp_rmem";
+/// A VM whose default route is passt's gets a TCP receive window of at most
+/// 512 KiB. passt ends each connection there, and sends the guest as much
+/// as its window allows as fast as it can; a window larger than the switch
+/// queues for a VM makes the switch stop reading passt, which delays the
+/// VM's connections. The hop is local, so the smaller window costs no
+/// throughput: passt's own socket keeps the host's full window toward the
+/// server. A service's `kernel_args` may set it otherwise.
+const TCP_RMEM: &str = "4096 131072 524288";
+
+/// The default route through `gateway` on `gateway_net`, and what a route
+/// through passt brings: a smaller TCP window and passt's resolver.
+fn gateway_args(
+    project: &Project,
+    svc: &Map,
+    gateway: &Node,
+    gateway_net: Option<&str>,
+) -> Vec<String> {
+    let mut args = vec![format!("net.gw={}", gateway.to_text())];
+    let user_set = svc
+        .get("kernel_args")
+        .and_then(Node::as_map)
+        .is_some_and(|args| args.str_keys().any(|key| key == TCP_RMEM_ARG));
+    let through_passt = gateway_net.is_some_and(|net| {
+        project.compose.network_flag(net, "egress") && !project.compose.network_flag(net, "host")
+    });
+    if through_passt && !user_set {
+        args.push(format!("{TCP_RMEM_ARG}=\"{TCP_RMEM}\""));
+    }
+    // passt answers DNS at .254, forwarding it to the host's resolver; a
+    // host network's .254 is the host, which its egress rules shut, and
+    // another gateway, a router VM, may serve no DNS. So `net.dns` names
+    // a resolver only where pontoon provides one.
+    let passt_address = gateway_net
+        .and_then(|net| project.compose.networks.get(net))
+        .and_then(Node::as_map)
+        .and_then(|cfg| cfg.get("subnet"))
+        .and_then(|subnet| Cidr::parse(&subnet.to_text()))
+        .map(crate::switch::gateway_address);
+    if through_passt && passt_address.is_some_and(|at| at.to_string() == gateway.to_text()) {
+        args.push(format!("net.dns={}", gateway.to_text()));
+    }
+    args
+}
+
 pub fn kernel_cmdline(project: &Project, vm: &str) -> Option<String> {
     let svc = project.compose.services.get(vm)?.as_map()?;
     let mut addresses = Vec::new();
     let mut gateway = None;
+    let mut gateway_net = None;
     for (iface, (net, attachment)) in attachments(svc).enumerate() {
         let attachment = attachment.as_map();
         let field = |key: &str| attachment.and_then(|cfg| cfg.get(key));
@@ -238,6 +336,7 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Option<String> {
         }
         if let Some(gw) = field("gateway") {
             gateway = Some(gw);
+            gateway_net = Some(net);
         }
     }
     for (iface, record) in crate::attach::interfaces(project, vm).unwrap_or_default() {
@@ -247,16 +346,23 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Option<String> {
         "console=ttyS0".to_owned(),
         "net.ifnames=0".to_owned(),
         "rdinit=/init".to_owned(),
-        // With SHMEM, rootfs defaults to tmpfs capped at half of RAM, which a
-        // small VM's initramfs overflows; ramfs has no cap.
-        "rootfstype=ramfs".to_owned(),
+        // Free page reporting's default order (a 4 MB block) holds back until
+        // a guest has 128 MB above its low watermark, which a small VM never
+        // has; at order 5 (128 KB) it reports once about 4 MB is free.
+        "page_reporting.page_reporting_order=5".to_owned(),
+        // A guest reboot (`reboot -f`, sysrq b, the init's boot failure)
+        // resets by triple fault, which QEMU's -no-reboot turns into an exit.
+        // The kernel's default falls through to the BIOS method, an indirect
+        // call into real-mode code that faults on hosts enforcing IBT.
+        "reboot=t".to_owned(),
         format!("net.hostname={vm}"),
     ];
+    parts.splice(3..3, root_args(project, vm, svc));
     if !addresses.is_empty() {
         parts.push(format!("net.ip={}", addresses.join(",")));
     }
     if let Some(gateway) = gateway.filter(|gw| gw.truthy()) {
-        parts.push(format!("net.gw={}", gateway.to_text()));
+        parts.extend(gateway_args(project, svc, gateway, gateway_net));
     }
     let mounted: Vec<String> = mounts(svc)
         .enumerate()
@@ -275,6 +381,9 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Option<String> {
         .collect();
     if !seeded.is_empty() {
         parts.push(format!("mount.seed={}", seeded.join(",")));
+    }
+    if let Some((_, target)) = crate::scratch::of(svc) {
+        parts.push(format!("{}={target}", crate::scratch::ARG));
     }
     let published: Vec<String> = crate::publish::ports(svc)
         .iter()

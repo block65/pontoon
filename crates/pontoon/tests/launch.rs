@@ -734,6 +734,54 @@ fn a_cid_another_qemu_holds_is_refused_before_launch() {
     assert!(range.pid("a").is_none());
 }
 
+fn an_unset_cid_base_takes_a_free_block_and_keeps_it_while_running() {
+    let topology = "services:\n  a: {layers: [base], vsock: true}\n  b: {layers: [base]}\n";
+    let range = Range::new(topology);
+    // CID 3, the default base, is held; other QEMUs on the host may hold more.
+    let _other = Impostor::start(&["-device", "vhost-vsock-device,guest-cid=3"]);
+    std::thread::sleep(Duration::from_millis(100));
+    range.ok(&["up", "a"], &[]);
+    let cid_of = |vm: &str| -> i64 {
+        range.record(vm)["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|arg| {
+                arg.as_str()?
+                    .split(',')
+                    .find_map(|o| o.strip_prefix("guest-cid="))
+            })
+            .find_map(|cid| cid.parse().ok())
+            .unwrap()
+    };
+    let base = cid_of("a");
+    assert!(base > 3, "{base}");
+    let recorded = fs::read_to_string(range.run_dir().join("cid_base")).unwrap();
+    assert_eq!(recorded.trim(), base.to_string());
+
+    // A VM launched beside a running one takes the recorded block, not a new one.
+    range.ok(&["up", "b"], &[]);
+    assert_eq!(
+        fs::read_to_string(range.run_dir().join("cid_base")).unwrap(),
+        recorded
+    );
+}
+
+fn boot_windows_are_staged_in_the_share() {
+    let topology = "services:\n  a:\n    layers: [base]\n    boot: [claude, {name: server, run: 'cargo leptos watch'}]\n";
+    let range = Range::new(topology);
+    range.ok(&["up"], &[]);
+    let dir = range.run_dir().join("a/share/.pontoon-boot");
+    assert_eq!(
+        fs::read_to_string(dir.join("01")).unwrap(),
+        "claude\nclaude\n"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("02")).unwrap(),
+        "server\ncargo leptos watch\n"
+    );
+}
+
 fn a_qemu_left_without_its_pidfile_is_refused_before_launch() {
     let range = Range::new(TOPOLOGY);
     let orphan = Impostor::start(&["-name", &format!("guest=pontoon.{}.c", range.name)]);
@@ -748,19 +796,29 @@ fn a_qemu_left_without_its_pidfile_is_refused_before_launch() {
     );
 }
 
-fn missing_kernel_or_initrd_is_reported_before_anything_runs() {
+fn missing_kernel_or_initrd_is_built_before_anything_runs() {
     let range = Range::new(TOPOLOGY);
+    // A docker that fails: the build is attempted, and its failure stops the launch.
+    let bin = range.dir.path().join("failing-docker");
+    fs::create_dir(&bin).unwrap();
+    let docker = bin.join("docker");
+    fs::write(&docker, "#!/bin/sh\necho \"docker $*\" >&2\nexit 1\n").unwrap();
+    fs::set_permissions(&docker, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let path = [("PATH", path.as_str())];
+
     fs::remove_file(range.dir.path().join("vm/build/initrd-b.gz")).unwrap();
-    let out = range.fails(&["up"], &[]);
+    let out = range.fails(&["up"], &path);
     assert!(
-        out.contains("error: initrds not built for: b — run `pontoon build` first"),
+        out.contains("up: initrd missing or out of date for b; building"),
         "{out}"
     );
+    assert!(out.contains("docker "), "{out}");
     fs::remove_file(range.kernel()).unwrap();
+    let out = range.fails(&["start"], &path);
     assert!(
-        range
-            .fails(&["up"], &[])
-            .contains("run `pontoon build-kernel` first")
+        out.contains("start: no kernel built yet; building it"),
+        "{out}"
     );
     assert!(range.pid("a").is_none());
 }
@@ -993,12 +1051,20 @@ const TESTS: &[(&str, fn())] = &[
         a_cid_another_qemu_holds_is_refused_before_launch,
     ),
     (
+        "an_unset_cid_base_takes_a_free_block_and_keeps_it_while_running",
+        an_unset_cid_base_takes_a_free_block_and_keeps_it_while_running,
+    ),
+    (
+        "boot_windows_are_staged_in_the_share",
+        boot_windows_are_staged_in_the_share,
+    ),
+    (
         "a_qemu_left_without_its_pidfile_is_refused_before_launch",
         a_qemu_left_without_its_pidfile_is_refused_before_launch,
     ),
     (
-        "missing_kernel_or_initrd_is_reported_before_anything_runs",
-        missing_kernel_or_initrd_is_reported_before_anything_runs,
+        "missing_kernel_or_initrd_is_built_before_anything_runs",
+        missing_kernel_or_initrd_is_built_before_anything_runs,
     ),
 ];
 

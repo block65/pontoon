@@ -31,10 +31,10 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use serde_json::{Map as JsonMap, Value, json};
 
 use crate::agent_client::CappedOutput;
-use crate::central::{Grant, Host, Source};
 use crate::compose::{CA_DIR, EXPORTS_DIR};
 use crate::environ::Environ;
 use crate::export::{Credential, Export, Request};
+use crate::global::{Grant, Host, Source};
 use crate::guest::{Command, EXEC_OUTPUT_HEAD_BYTES, EXEC_OUTPUT_TAIL_BYTES, Guest, Timeouts};
 use crate::launch::Caller;
 use crate::lifecycle::remove_tree;
@@ -98,6 +98,8 @@ pub struct Record {
     pub url: String,
     /// Each credential bound, by name, with the destination and header it goes in.
     pub credentials: BTreeMap<String, Credential>,
+    /// The hosts the proxy intercepts for it; `None`, every one.
+    pub intercept: Option<Vec<String>>,
     /// Credential → the secret the profile binds to it, by name.
     pub bindings: BTreeMap<String, String>,
     /// Credential → the sentinel the consumer sends for it.
@@ -137,6 +139,7 @@ impl Record {
                 .collect::<JsonMap<_, _>>(),
             "bindings": self.bindings,
             "sentinels": self.sentinels,
+            "intercept": self.intercept,
         })
     }
 
@@ -203,6 +206,17 @@ impl Record {
             credentials,
             bindings: names("bindings")?,
             sentinels: names("sentinels")?,
+            // Records written before the key existed intercept everything.
+            intercept: value
+                .get("intercept")
+                .and_then(Value::as_array)
+                .map(|hosts| {
+                    hosts
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                }),
         })
     }
 
@@ -221,7 +235,7 @@ impl Record {
     /// The registration the proxy reads: who the attachment is and where it may go.
     #[must_use]
     pub fn registration(&self) -> Value {
-        json!({
+        let mut registration = json!({
             "id": self.id,
             "consumer": self.consumer,
             "service": self.service,
@@ -240,7 +254,12 @@ impl Record {
                     }))
                 })
                 .collect::<Vec<_>>(),
-        })
+        });
+        // Only when named, so a proxy built before the key reads the rest as ever.
+        if let Some(hosts) = &self.intercept {
+            registration["intercept"] = json!(hosts);
+        }
+        registration
     }
 }
 
@@ -836,7 +855,7 @@ fn new_record(
     vm: &str,
     request: &Request,
     provider: &Provider,
-    grant: &crate::central::AttachmentGrant,
+    grant: &crate::global::AttachmentGrant,
     slot: u32,
 ) -> Result<Record> {
     let address = provider
@@ -854,6 +873,7 @@ fn new_record(
         let random = crate::random::hex::<SENTINEL_BYTES>().context("cannot make a sentinel")?;
         sentinels.insert(name.clone(), format!("pontoon-sentinel-{random}"));
     }
+    crate::export::check_intercept(request, &credentials)?;
     Ok(Record {
         id: format!("{}.{vm}.{}", project.name, request.name),
         consumer: project.name.clone(),
@@ -874,6 +894,7 @@ fn new_record(
         pidfile: project.pid_file(vm)?,
         url: provider.export.url(),
         credentials,
+        intercept: request.intercept.clone(),
         bindings: grant
             .bindings
             .iter()

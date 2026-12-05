@@ -109,7 +109,7 @@ projects:
         ports: ["{FLOWS_HOST_PORT}:{FLOWS_GUEST_PORT}"]
         environment:
           PROXY_UPSTREAM_CA_FILE: /upstream-tls/ca.crt
-          PROXY_CAPTURE_BODIES: "1"
+          PROXY_CAPTURE_BODIES: "-1"
           PROXY_FLOWS_LISTEN: "127.0.0.1:{FLOWS_GUEST_PORT}"
         kernel_args: {{svc.pre: upstream-name}}
         depends_on: {{upstream: {{condition: service_healthy}}}}

@@ -43,7 +43,7 @@
           "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=web net.ip=eth0:10.34.0.30/24",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=web net.ip=eth0:10.34.0.30/24",
       "env_sha256": "8026265d39ab605be8e8cce4b8c8a85b46cc11d6e31f4672812236a65a0b0ccf"
     },
     "db": {
@@ -56,7 +56,7 @@
           "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=db net.ip=eth0:10.34.0.10/24",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=db net.ip=eth0:10.34.0.10/24",
       "env_sha256": "8026265d39ab605be8e8cce4b8c8a85b46cc11d6e31f4672812236a65a0b0ccf"
     },
     "cache": {
@@ -69,7 +69,7 @@
           "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=cache net.ip=eth0:10.34.0.20/24",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=cache net.ip=eth0:10.34.0.20/24",
       "env_sha256": "8026265d39ab605be8e8cce4b8c8a85b46cc11d6e31f4672812236a65a0b0ccf"
     },
     "worker": {
@@ -82,7 +82,7 @@
           "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=worker net.ip=eth0:10.34.0.40/24",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=worker net.ip=eth0:10.34.0.40/24",
       "env_sha256": "8026265d39ab605be8e8cce4b8c8a85b46cc11d6e31f4672812236a65a0b0ccf"
     },
     "standalone": {
@@ -95,7 +95,7 @@
           "tap": null
         }
       ],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=standalone net.ip=eth0:10.34.0.50/24",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=standalone net.ip=eth0:10.34.0.50/24",
       "env_sha256": "8026265d39ab605be8e8cce4b8c8a85b46cc11d6e31f4672812236a65a0b0ccf"
     }
   }

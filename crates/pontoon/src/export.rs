@@ -1,4 +1,4 @@
-//! Exports: what a central project offers other projects, and the grants and
+//! Exports: what a global project offers other projects, and the grants and
 //! requests that attach a consumer to one.
 //!
 //! The one export type is `http-proxy`: the export's service runs the stdlib
@@ -38,12 +38,12 @@ pub const START_IF_NEEDED: &str = "if-needed";
 const EXPORT_KEYS: [&str; 5] = ["service", "type", "port", "network", "credentials"];
 const NETWORK_KEYS: [&str; 3] = ["isolation", "access", "subnet"];
 const CREDENTIAL_KEYS: [&str; 4] = ["host", "port", "header", "scheme"];
-const REQUEST_KEYS: [&str; 3] = ["project", "export", "start"];
+const REQUEST_KEYS: [&str; 4] = ["project", "export", "start", "intercept"];
 const GRANT_KEYS: [&str; 1] = ["bindings"];
 /// The outputs a consumer's environment may take from an attachment.
 pub const OUTPUTS: [&str; 3] = ["url", "ca_bundle_path", "sentinel"];
 
-/// An export a central project offers.
+/// An export a global project offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Export {
     /// Its name under `exports`.
@@ -122,10 +122,53 @@ fn nth_host(subnet: Cidr, n: u32) -> Option<Ipv4Addr> {
 pub struct Request {
     /// Its name under `attachments`.
     pub name: String,
-    /// The central project that exports it.
+    /// The global project that exports it.
     pub project: String,
     /// The export.
     pub export: String,
+    /// The hosts whose tunnels an `http-proxy` export intercepts, each a
+    /// lowercase host or `*.suffix`; `None` intercepts every one.
+    pub intercept: Option<Vec<String>>,
+}
+
+/// Whether `patterns` cover `host`, itself a host or `*.suffix`: every name
+/// it can be matches one of them.
+#[must_use]
+pub fn covers(patterns: &[String], host: &str) -> bool {
+    let name = host.strip_prefix("*.").unwrap_or(host);
+    patterns.iter().any(|pattern| {
+        pattern == host
+            || pattern
+                .strip_prefix("*.")
+                .is_some_and(|suffix| name.ends_with(&format!(".{suffix}")))
+    })
+}
+
+/// Refuse a request whose `intercept` leaves out a host one of its bound
+/// `credentials` goes to: the proxy swaps a sentinel only where it reads the
+/// tunnel.
+///
+/// # Errors
+/// The host left out, naming the credential.
+pub fn check_intercept(
+    request: &Request,
+    credentials: &BTreeMap<String, Credential>,
+) -> Result<()> {
+    let Some(hosts) = &request.intercept else {
+        return Ok(());
+    };
+    if let Some((name, credential)) = credentials
+        .iter()
+        .find(|(_, credential)| !covers(hosts, &credential.host))
+    {
+        bail!(
+            "attachment {}: intercept leaves out {}, where credential {name}'s sentinel is \
+             swapped for its secret; add it",
+            request.name,
+            credential.host
+        );
+    }
+    Ok(())
 }
 
 impl Request {
@@ -391,15 +434,40 @@ pub fn parse_requests(node: Option<&Node>, place: &str) -> Result<BTreeMap<Strin
                 .map(str::to_owned)
                 .ok_or_else(|| anyhow::anyhow!("{request_place}.{key} is required: {what}"))
         };
-        let project = field("project", "the central project that exports it")?;
+        let project = field("project", "the global project that exports it")?;
         let export = field("export", "the export under that project's exports")?;
         fixed(map, "start", START_IF_NEEDED, &request_place)?;
+        let intercept = match map.get("intercept") {
+            None => None,
+            Some(Node::Seq(hosts)) if !hosts.is_empty() => Some(
+                hosts
+                    .iter()
+                    .map(|host| {
+                        host.as_str()
+                            .filter(|host| valid_host(host))
+                            .map(str::to_owned)
+                            .ok_or_else(|| {
+                                anyhow::anyhow!(
+                                    "{request_place}.intercept holds lowercase host names or \
+                                     *.suffix, got {}",
+                                    host.repr()
+                                )
+                            })
+                    })
+                    .collect::<Result<_>>()?,
+            ),
+            Some(other) => bail!(
+                "{request_place}.intercept must be a nonempty list of hosts, got {}",
+                other.repr()
+            ),
+        };
         requests.insert(
             name.clone(),
             Request {
                 name,
                 project,
                 export,
+                intercept,
             },
         );
     }
@@ -657,15 +725,86 @@ http:
     }
 
     #[test]
+    fn intercept_patterns_cover_hosts_and_narrower_patterns() {
+        let patterns = [
+            "api.anthropic.com".to_owned(),
+            "*.githubusercontent.com".to_owned(),
+        ];
+        for (host, covered) in [
+            ("api.anthropic.com", true),
+            ("anthropic.com", false),
+            ("results-receiver.actions.githubusercontent.com", true),
+            ("*.actions.githubusercontent.com", true),
+            ("*.githubusercontent.com", true),
+            ("githubusercontent.com", false),
+            ("*.anthropic.com", false),
+        ] {
+            assert_eq!(covers(&patterns, host), covered, "{host}");
+        }
+    }
+
+    #[test]
+    fn an_intercept_must_cover_every_bound_credential() {
+        let request = |intercept: Option<&[&str]>| Request {
+            name: "outbound".to_owned(),
+            project: "egress".to_owned(),
+            export: "http".to_owned(),
+            intercept: intercept.map(|hosts| hosts.iter().map(|&h| h.to_owned()).collect()),
+        };
+        let credentials = BTreeMap::from([(
+            "claude".to_owned(),
+            Credential {
+                host: "api.anthropic.com".to_owned(),
+                port: 443,
+                header: "authorization".to_owned(),
+                scheme: Some("Bearer".to_owned()),
+            },
+        )]);
+        check_intercept(&request(None), &credentials).unwrap();
+        check_intercept(&request(Some(&["api.anthropic.com"])), &credentials).unwrap();
+        check_intercept(
+            &request(Some(&["*.blob.core.windows.net"])),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let error = check_intercept(&request(Some(&["*.blob.core.windows.net"])), &credentials)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("intercept leaves out api.anthropic.com, where credential claude's"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn a_request_names_project_and_export() {
         let node =
             crate::yaml::parse("outbound: {project: egress, export: http, start: if-needed}")
                 .unwrap();
         let requests = parse_requests(node.as_ref(), "attachments").unwrap();
         assert_eq!(requests["outbound"].grant_key(), "egress.http");
+        assert_eq!(requests["outbound"].intercept, None);
+        let node = crate::yaml::parse(
+            "outbound: {project: egress, export: http, intercept: [api.github.com, '*.blob.core.windows.net']}",
+        )
+        .unwrap();
+        let requests = parse_requests(node.as_ref(), "attachments").unwrap();
+        assert_eq!(
+            requests["outbound"].intercept.as_deref(),
+            Some(
+                &[
+                    "api.github.com".to_owned(),
+                    "*.blob.core.windows.net".to_owned()
+                ][..]
+            )
+        );
         for text in [
             "outbound: {project: egress, export: http, start: always}",
             "outbound: {project: egress, export: http, policy: api}",
+            "outbound: {project: egress, export: http, intercept: []}",
+            "outbound: {project: egress, export: http, intercept: api.github.com}",
+            "outbound: {project: egress, export: http, intercept: [API.github.com]}",
+            "outbound: {project: egress, export: http, intercept: ['a.*.com']}",
         ] {
             let node = crate::yaml::parse(text).unwrap();
             assert!(

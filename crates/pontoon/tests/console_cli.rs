@@ -243,14 +243,14 @@ fn a_vm_that_is_not_running_is_refused() {
     let fixture = Fixture::new();
     let mut child = fixture.pontoon(Stdio::null());
     assert_eq!(wait(&mut child).code(), Some(1));
-    assert_eq!(stderr(&mut child), "error: VM 'vm' is not running\n");
+    assert_eq!(stderr(&mut child), "error: VM 'vm' is not started\n");
 
     // A socket left behind by a QEMU that has gone.
     drop(fixture.listen());
     assert!(fixture.console_sock().exists());
     let mut child = fixture.pontoon(Stdio::null());
     assert_eq!(wait(&mut child).code(), Some(1));
-    assert_eq!(stderr(&mut child), "error: VM 'vm' is not running\n");
+    assert_eq!(stderr(&mut child), "error: VM 'vm' is not started\n");
 }
 
 #[test]

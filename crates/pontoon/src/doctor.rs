@@ -64,6 +64,27 @@ pub const MIN_HEADROOM_MB: f64 = 15.0;
 /// Ratio of rootfs to compressed initrd, for an initrd whose gzip trailer gives no size.
 pub const DECOMPRESS_RATIO: f64 = 2.3;
 
+/// The size, in MB, pontoon caps a VM's tmpfs root at: what is left of
+/// `mem_mb` once the kernel and [`MIN_HEADROOM_MB`] are set aside, so a full
+/// root fails with ENOSPC before the guest runs out of memory; but never less
+/// than the unpacked image with a quarter and 8 MB to spare, as tmpfs charges
+/// whole pages per file and an image that does not fit cannot boot. Layers'
+/// `runtime_memory` is not set aside: it counts the data their services
+/// write, which is on the root. A cap reserves nothing.
+#[must_use]
+// REASON: sizes in MB are far below f64's exact integer range.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+pub fn root_cap_mb(mem_mb: u64, rootfs_mb: Option<f64>) -> u64 {
+    let usable = mem_mb as f64 - KERNEL_FIXED_MB;
+    let room = usable - MIN_HEADROOM_MB;
+    let floor = rootfs_mb.map_or(16.0, |rootfs| rootfs * 1.25 + 8.0);
+    room.max(floor).min(usable).max(1.0).ceil() as u64
+}
+
 /// Memory left in a VM at its boot peak and once its services run.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MemoryEstimate {
@@ -151,6 +172,51 @@ struct Report<'a, W: Write> {
     ok: bool,
 }
 
+/// What `passt --version` prints, written to a file rather than a pipe:
+/// Debian's passt prints nothing into a pipe (likely its `AppArmor`
+/// profile, which revalidates inherited descriptors at exec), though it
+/// does into a file or a terminal. Where even that gives nothing, dpkg's
+/// record of the package, in passt's own words.
+fn passt_version_output(program: &std::ffi::OsStr) -> String {
+    let path = std::env::temp_dir().join(format!(".pontoon-passt-version-{}", std::process::id()));
+    let printed = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .ok()
+        .and_then(|file| {
+            std::process::Command::new(program)
+                .arg("--version")
+                .stdin(std::process::Stdio::null())
+                .stdout(file)
+                .stderr(std::process::Stdio::null())
+                .status()
+                .ok()
+        })
+        .and_then(|_| std::fs::read_to_string(&path).ok())
+        .unwrap_or_default();
+    let _ = std::fs::remove_file(&path);
+    if !printed.trim().is_empty() {
+        return printed;
+    }
+    std::process::Command::new("dpkg-query")
+        .args(["-W", "-f", "passt ${Version}\n", "passt"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map_or_else(String::new, |output| {
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        })
+}
+
+/// Whether `network up` writes host egress rules here.
+fn manages_iptables() -> bool {
+    let value = std::env::var(crate::egress::ENV_IPTABLES).ok();
+    crate::egress::enabled(value.as_deref()).unwrap_or(true)
+}
+
 /// How many datagrams a Unix socket may have queued; a socket network's frames wait there.
 const MAX_DGRAM_QLEN: &str = "/proc/sys/net/unix/max_dgram_qlen";
 /// The queue length socket networks are sized for, systemd's default; the kernel's own is 10.
@@ -202,6 +268,10 @@ impl<W: Write> Report<'_, W> {
     }
 }
 
+/// `statfs`'s `f_type` for a tmpfs (`linux/magic.h`); glibc's field is
+/// signed and musl's unsigned, so it is compared as an `i128`.
+const TMPFS_MAGIC: i128 = 0x0102_1994;
+
 /// Check every prerequisite and write the report to `out`.
 ///
 /// # Errors
@@ -211,6 +281,7 @@ pub fn doctor(project: &Project, out: &mut impl Write) -> Result<()> {
     report.system()?;
     report.build(&project.compose)?;
     report.memory(&project.compose)?;
+    report.scratch(project)?;
     report.memlock(project.compose.services().count() as u64)?;
     report.network(project)?;
     if report.ok {
@@ -261,6 +332,26 @@ impl<W: Write> Report<'_, W> {
             built == with_layers.len(),
             "pontoon build",
         )?;
+        let build_dir = crate::initrd::build_dir(compose);
+        let now = crate::imagelock::now();
+        for vm in with_layers {
+            if !initrd_path(compose, vm).exists() {
+                continue;
+            }
+            match crate::imagelock::Record::read(&build_dir, vm) {
+                Some(record) if record.age(now) > crate::imagelock::MAX_AGE => self.note(
+                    &format!("{vm}: {}", record.describe(now)),
+                    &[format!(
+                        "pontoon build --refresh {vm}, for its base image's and packages' security updates"
+                    )],
+                )?,
+                Some(record) => self.check(&format!("{vm}: {}", record.describe(now)), true, "")?,
+                None => self.note(
+                    &format!("{vm}: built before pontoon recorded its base image and packages"),
+                    &[format!("pontoon build --refresh {vm}")],
+                )?,
+            }
+        }
         Ok(())
     }
 
@@ -289,9 +380,13 @@ impl<W: Write> Report<'_, W> {
                 let _ = write!(text, " + {mb}m {name}");
                 text
             });
+            let cap = root_cap_mb(mem_mb, Some(estimate.rootfs_mb));
             let label = format!(
-                "{vm}: {mem_mb}m ram, {:.1}m rootfs → ~{:.0}m free at boot, ~{:.0}m once serving (kernel + rootfs{declared})",
-                estimate.rootfs_mb, estimate.boot_free_mb, estimate.serving_free_mb
+                "{vm}: {mem_mb}m ram, {:.1}m rootfs → ~{:.0}m free at boot, ~{:.0}m once serving (kernel + rootfs{declared}); root capped at {cap}m, ~{:.0}m of it free",
+                estimate.rootfs_mb,
+                estimate.boot_free_mb,
+                estimate.serving_free_mb,
+                f64::from(u32::try_from(cap).unwrap_or(u32::MAX)) - estimate.rootfs_mb
             );
             self.check(
                 &label,
@@ -313,6 +408,75 @@ impl<W: Write> Report<'_, W> {
                  their free figures leave out data their services write once running",
                 undeclared.join(", ")
             )?;
+        }
+        Ok(())
+    }
+
+    /// Scratch disks are sparse files in the state directory: a warning says
+    /// when it is a tmpfs, where they fill host RAM, and when their sizes together pass its free
+    /// space, which a guest writing them full would meet as I/O errors.
+    fn scratch(&mut self, project: &Project) -> Result<()> {
+        let disks: Vec<(&str, u64)> = project
+            .compose
+            .services()
+            .filter_map(|(vm, svc)| Some((vm, crate::scratch::of(svc)?.0)))
+            .collect();
+        if disks.is_empty() {
+            return Ok(());
+        }
+        self.heading("doctor: scratch")?;
+        let mut dir = project.state_dir()?.to_path_buf();
+        while !dir.exists() && dir.pop() {}
+        let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()) else {
+            return Ok(());
+        };
+        // SAFETY: zeroed statfs/statvfs are valid outputs; path is NUL-terminated.
+        let (fs, vfs) = unsafe {
+            let mut fs: libc::statfs = std::mem::zeroed();
+            let mut vfs: libc::statvfs = std::mem::zeroed();
+            if libc::statfs(path.as_ptr(), &raw mut fs) != 0
+                || libc::statvfs(path.as_ptr(), &raw mut vfs) != 0
+            {
+                return Ok(());
+            }
+            (fs, vfs)
+        };
+        let label = format!("state directory {} is on disk", dir.display());
+        if i128::from(fs.f_type) == TMPFS_MAGIC {
+            // They still work there, but take host RAM as the guests write.
+            self.note(
+                &format!("state directory {} is a tmpfs", dir.display()),
+                &[
+                    "point XDG_STATE_HOME at a disk, or scratch disks take host RAM as they fill"
+                        .to_owned(),
+                ],
+            )?;
+        } else {
+            self.check(&label, true, "")?;
+        }
+        let total: u64 = disks.iter().map(|(_, bytes)| bytes).sum();
+        let free = vfs.f_bavail.saturating_mul(vfs.f_frsize);
+        let gib = |bytes: u64| format!("{}.{}", bytes >> 30, ((bytes >> 20) % 1024) * 10 / 1024);
+        let label = format!(
+            "{} scratch disks: {}g if written full, {}g free",
+            disks
+                .iter()
+                .map(|(vm, _)| *vm)
+                .collect::<Vec<_>>()
+                .join(", "),
+            gib(total),
+            gib(free)
+        );
+        if total > free {
+            self.note(
+                &label,
+                &[
+                    "they are sparse, so they boot; a guest filling them meets I/O errors"
+                        .to_owned(),
+                ],
+            )?;
+        } else {
+            self.check(&label, true, "")?;
         }
         Ok(())
     }
@@ -359,6 +523,70 @@ impl<W: Write> Report<'_, W> {
         Ok(())
     }
 
+    /// Whether the egress gateway's passt is there, and at least
+    /// [`crate::switch::MIN_PASST`]; reported either way.
+    fn passt(&mut self) -> Result<bool> {
+        use crate::switch::{ENV_PASST, FIN_PASST, MIN_PASST, passt_program, passt_version};
+        let program = passt_program();
+        let named = std::env::var_os(ENV_PASST).is_some_and(|path| !path.is_empty());
+        let installed = if named {
+            std::path::Path::new(&program).is_file()
+        } else {
+            on_path(crate::switch::PASST)
+        };
+        let label = if named {
+            format!(
+                "passt at {} ({ENV_PASST}), the egress gateway",
+                program.to_string_lossy()
+            )
+        } else {
+            "passt in PATH (the egress gateway)".to_owned()
+        };
+        self.check(
+            &label,
+            installed,
+            &format!("install passt, set {ENV_PASST}, or give egress networks `host: true`"),
+        )?;
+        if !installed {
+            return Ok(false);
+        }
+        let output = passt_version_output(&program);
+        let (year, month, day) = MIN_PASST;
+        match passt_version(&output) {
+            Some((date, commit)) => {
+                self.check(
+                    &format!(
+                        "passt {:04}-{:02}-{:02} ({commit}), {year:04}-{month:02}-{day:02} or later",
+                        date.0, date.1, date.2
+                    ),
+                    date >= MIN_PASST,
+                    &format!(
+                        "install passt {year:04}-{month:02}-{day:02} or later (Debian 13 has it), or set {ENV_PASST} to one"
+                    ),
+                )?;
+                if date >= MIN_PASST && date < FIN_PASST {
+                    let (year, month, day) = FIN_PASST;
+                    self.note(
+                        "this passt does not resend a FIN it could not write, so while the switch \
+                         holds a VM's downloads back, one that ends at the connection's close can hang",
+                        &[format!(
+                            "set {ENV_PASST} to a passt {year:04}-{month:02}-{day:02} or later, or give \
+                             egress networks `host: true`"
+                        )],
+                    )?;
+                }
+            }
+            None => self.note(
+                &format!(
+                    "passt's version is unknown ({:?}): the gateway needs {year:04}-{month:02}-{day:02} or later",
+                    output.lines().next().unwrap_or("")
+                ),
+                &[],
+            )?,
+        }
+        Ok(true)
+    }
+
     fn network(&mut self, project: &Project) -> Result<()> {
         self.heading("doctor: network")?;
         let compose = &project.compose;
@@ -373,12 +601,7 @@ impl<W: Write> Report<'_, W> {
                 .socket_networks()
                 .any(|net| compose.network_flag(net, "egress"))
             {
-                let installed = on_path(crate::switch::PASST);
-                self.check(
-                    "passt in PATH (the egress gateway)",
-                    installed,
-                    "install passt, or give egress networks `host: true`",
-                )?;
+                let installed = self.passt()?;
                 if installed {
                     self.check(
                         "passt starts (it sandboxes itself in unprivileged user namespaces)",
@@ -394,7 +617,7 @@ impl<W: Write> Report<'_, W> {
             match queue {
                 Some(length) if length < RECOMMENDED_DGRAM_QLEN => self.note(
                     &format!(
-                        "net.unix.max_dgram_qlen is {length}: a burst of more frames than that waiting for one VM is dropped"
+                        "net.unix.max_dgram_qlen is {length}: frames toward a VM wait in the switch past that many, which slows bulk transfers"
                     ),
                     &[format!(
                         "sudo sysctl -w net.unix.max_dgram_qlen={RECOMMENDED_DGRAM_QLEN}, and set it in /etc/sysctl.conf to keep it"
@@ -418,7 +641,34 @@ impl<W: Write> Report<'_, W> {
                 Path::new("/sys/class/net").join(&bridge).exists(),
                 "sudo pontoon network up",
             )?;
+            if project.compose.network_flag(net, "egress") && manages_iptables() {
+                self.host_uplink(net)?;
+            }
         }
         Ok(())
+    }
+
+    /// Host egress leaves by the host's default routes, which `network up`
+    /// reads when it writes the rules: with none, the network's egress is
+    /// blocked, as after a boot whose `network up` ran before DHCP.
+    fn host_uplink(&mut self, net: &str) -> std::io::Result<()> {
+        use crate::egress::{ROUTES, made_by_pontoon, uplinks};
+        let routes = std::fs::read_to_string(ROUTES).unwrap_or_default();
+        let found = uplinks(&routes, &|iface| {
+            made_by_pontoon(Path::new(crate::hostnet::SYS_CLASS_NET), iface)
+        });
+        self.check(
+            &format!(
+                "host egress on {net} leaves by the host's default route ({})",
+                if found.is_empty() {
+                    "none".to_owned()
+                } else {
+                    found.join(", ")
+                }
+            ),
+            !found.is_empty(),
+            "give the host a default route, and make its boot wait for one before `network up` \
+             (ifupdown: `auto`, not `allow-hotplug`); then run `sudo pontoon network up` again",
+        )
     }
 }

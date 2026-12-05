@@ -58,6 +58,45 @@ impl User {
     }
 }
 
+/// `pontoon-agent as USER COMMAND`: become `USER` and run `COMMAND` with
+/// `/bin/sh -c`, keeping the caller's session, terminal, directory and
+/// environment but for `HOME`, `USER`, `LOGNAME` and `SHELL`. The init runs
+/// the console and boot windows through it: util-linux `su -c` starts a new
+/// session, which leaves a console shell without its terminal's job control.
+pub fn exec_as(name: &OsStr, command: &OsStr) -> std::process::ExitCode {
+    let fail = |message: String| {
+        eprintln!("pontoon-agent as: {message}");
+        std::process::ExitCode::FAILURE
+    };
+    let user = match User::lookup(name.as_bytes()) {
+        Ok(user) => user,
+        Err(message) => return fail(message),
+    };
+    let groups = user.groups();
+    // SAFETY: plain syscalls on live values; this process is single-threaded here.
+    let dropped = unsafe {
+        libc::setgroups(groups.len(), groups.as_ptr()) == 0
+            && libc::setgid(user.gid) == 0
+            && libc::setuid(user.uid) == 0
+    };
+    if !dropped {
+        return fail(format!(
+            "cannot become {:?}: {}",
+            user.name,
+            io::Error::last_os_error()
+        ));
+    }
+    let error = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(command)
+        .env("HOME", &user.home)
+        .env("USER", OsStr::from_bytes(user.name.as_bytes()))
+        .env("LOGNAME", OsStr::from_bytes(user.name.as_bytes()))
+        .env("SHELL", "/bin/sh")
+        .exec();
+    fail(format!("cannot run /bin/sh: {error}"))
+}
+
 fn exit_frame(kind: u8, value: i32, message: &str) -> Vec<u8> {
     let mut payload = vec![kind];
     payload.extend_from_slice(&value.to_be_bytes());

@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 
-use crate::central::{Host, Mapping};
 use crate::depends::{normalize_depends_on, resolve_launch_order};
 use crate::environ::Environ;
 use crate::environment::{ENV_PROJECT_DIR, ProjectVars, service_environment};
 use crate::export::{self, Export, Output, Request};
+use crate::global::{Host, Mapping};
 use crate::healthcheck::normalize_healthchecks;
 use crate::initrd;
 use crate::interpolate::{interpolate_map, unset_warnings};
@@ -29,9 +29,9 @@ pub struct Link {
     pub connector: String,
 }
 
-/// Where a central project's definition came from, and the directory that selected it.
+/// Where a global project's definition came from, and the directory that selected it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Central {
+pub struct Global {
     /// The definition's name under `projects` in `config.yml`.
     pub project: String,
     /// The mapped directory: the instance's workspace, wherever under it pontoon runs.
@@ -40,7 +40,7 @@ pub struct Central {
     pub mapped: bool,
 }
 
-/// A validated, normalised project: a pontoon.yml, or a central project a directory mapping instantiates.
+/// A validated, normalised project: a pontoon.yml, or a global project a directory mapping instantiates.
 ///
 /// The sections are kept as YAML trees, normalised as `pontoon config` shows
 /// them: environment resolved, healthchecks and `depends_on` in long form,
@@ -49,13 +49,13 @@ pub struct Central {
 #[derive(Debug, Clone)]
 pub struct Compose {
     /// The file that defines the project, symlinks resolved: the pontoon.yml,
-    /// or the `config.yml` holding a central project. It owns the project's runtime directory.
+    /// or the `config.yml` holding a global project. It owns the project's runtime directory.
     pub path: PathBuf,
     /// The directory relative paths resolve from: the pontoon.yml's (as given,
     /// made absolute), or the one holding `config.yml`.
     pub base: PathBuf,
-    /// The definition and mapped directory of a central project; none for a pontoon.yml.
-    pub central: Option<Central>,
+    /// The definition and mapped directory of a global project; none for a pontoon.yml.
+    pub global: Option<Global>,
     /// `name:` as written, if given.
     pub name_key: Option<Node>,
     /// `defaults:`, with `kernel` resolved to an absolute path.
@@ -75,7 +75,7 @@ pub struct Compose {
     /// `defaults.kernel` made absolute but with its links unresolved, as the
     /// path to check against writable mounts; `defaults.kernel` holds it resolved.
     pub kernel_written: Option<PathBuf>,
-    /// What a central project offers other projects, by name; each export's
+    /// What a global project offers other projects, by name; each export's
     /// service and network are already in `services` and `networks`.
     pub exports: BTreeMap<String, Export>,
     /// `attachments:`: what this project asks of other projects' exports, by name.
@@ -134,7 +134,7 @@ impl Compose {
         Ok(compose)
     }
 
-    /// The central project `mapping` instantiates, from the host's `config.yml`.
+    /// The global project `mapping` instantiates, from the host's `config.yml`.
     ///
     /// Relative paths resolve from the directory holding `config.yml`; values
     /// interpolate from pontoon's own environment only, since a `.env` in the
@@ -145,7 +145,7 @@ impl Compose {
     /// As [`Compose::load`], each problem prefixed with where in `config.yml` it is;
     /// also `name:`, which the mapping's instance replaces, and a mount or share
     /// that would expose pontoon's configuration directory to a guest.
-    pub fn central(
+    pub fn global(
         host: &Host,
         mapping: &Mapping,
         env: &Environ,
@@ -159,7 +159,7 @@ impl Compose {
         let check = |root: &mut Map| -> Result<BTreeMap<String, Export>> {
             if root.contains("name") {
                 bail!(
-                    "name is not read in a central project; each directory mapping names its                      instance with instance:"
+                    "name is not read in a global project; each directory mapping names its                      instance with instance:"
                 );
             }
             root.remove("inputs");
@@ -188,7 +188,7 @@ impl Compose {
         compose
             .name_default_kernel(env)
             .map_err(|error| anyhow!("{place}: {error:#}"))?;
-        compose.central = Some(Central {
+        compose.global = Some(Global {
             project: mapping.project.clone(),
             directory: mapping.directory.clone(),
             mapped: mapping.mapped,
@@ -219,22 +219,22 @@ impl Compose {
     }
 
     /// The guest init: a pontoon.yml project's own `vm/init.sh` or `init.sh`,
-    /// else the stdlib one, which every central project boots.
+    /// else the stdlib one, which every global project boots.
     #[must_use]
     pub fn init(&self) -> initrd::Source {
-        if self.central.is_some() {
+        if self.global.is_some() {
             return initrd::stdlib_init_source();
         }
         initrd::resolve_init(&self.base)
     }
 
-    /// The directory the project is for: the mapped directory of a central
+    /// The directory the project is for: the mapped directory of a global
     /// project, else the one holding its pontoon.yml.
     #[must_use]
     pub fn workspace(&self) -> &Path {
-        self.central
+        self.global
             .as_ref()
-            .map_or(&self.base, |central| &central.directory)
+            .map_or(&self.base, |global| &global.directory)
     }
 
     /// Interpolate, validate and normalise a project's top-level mapping,
@@ -245,7 +245,7 @@ impl Compose {
         base: PathBuf,
         vars: &ProjectVars,
         inputs: &BTreeMap<String, PathBuf>,
-        central: bool,
+        global: bool,
         warnings: &mut Vec<String>,
     ) -> Result<Self> {
         let mut unset = BTreeSet::new();
@@ -268,7 +268,7 @@ impl Compose {
             exports: BTreeMap::new(),
             outputs: Vec::new(),
             base,
-            central: None,
+            global: None,
             links: Vec::new(),
             launch_order: Vec::new(),
             kernel_written: None,
@@ -317,6 +317,8 @@ impl Compose {
         validate::addresses(&compose.services)?;
         validate::cpus(&compose.services)?;
         validate::console(&compose.services)?;
+        validate::scratch(&mut compose.services)?;
+        crate::boot::validate(&compose.services)?;
         validate::vsock(&compose.services)?;
         crate::publish::normalize(&mut compose.services)?;
         validate::transports(&compose.services)?;
@@ -324,9 +326,9 @@ impl Compose {
         normalize_depends_on(&mut compose.services)?;
         compose.launch_order = resolve_launch_order(&compose.services)?;
         validate::scalars(&mut compose.services)?;
-        // A project's own init reads its kernel_args its own way. A central
+        // A project's own init reads its kernel_args its own way. A global
         // project is known only after this, but its init is the stdlib one.
-        if central || matches!(compose.init(), initrd::Source::Embedded(_)) {
+        if global || matches!(compose.init(), initrd::Source::Embedded(_)) {
             validate::started_layers_listed(&compose.services)?;
         }
         Ok(compose)
@@ -360,13 +362,11 @@ impl Compose {
             *kernel = Node::string(resolve(&written).to_string_lossy());
             self.kernel_written = Some(written);
         }
-        if let Some(alpine) = self.defaults.get_mut("alpine") {
-            match alpine.scalar_text() {
-                Some(text) => *alpine = Node::string(text),
-                None => bail!(
-                    "defaults.alpine must be an Alpine release, got {}",
-                    alpine.repr()
-                ),
+        normalize_base(&mut self.defaults, "defaults.")?;
+        for (vm, svc) in self.services.iter_mut() {
+            let place = format!("{}: ", vm.to_text());
+            if let Some(svc) = svc.as_map_mut() {
+                normalize_base(svc, &place)?;
             }
         }
         Ok(())
@@ -577,8 +577,8 @@ pub fn attachments(svc: &Map) -> impl Iterator<Item = (&str, &Node)> {
         .filter_map(|(net, attachment)| Some((net.as_str()?, attachment)))
 }
 
-/// Give a central project without `build.directory` one of its own under the
-/// user's cache, so central projects' images never overwrite each other's.
+/// Give a global project without `build.directory` one of its own under the
+/// user's cache, so global projects' images never overwrite each other's.
 /// A `build` of the wrong shape is left for validation to refuse.
 fn default_build_directory(root: &mut Map, env: &Environ, project: &str) -> Result<()> {
     let build = match root.get_mut("build") {
@@ -733,4 +733,33 @@ fn section(root: &mut Map, key: &str) -> Result<Map> {
         Some(node) if node.is_null() => Ok(Map::new()),
         Some(node) => bail!("{key} must be a mapping, got {}", node.repr()),
     }
+}
+
+/// Hold the release `map` names its base by (`alpine` or `debian`), which
+/// YAML may have read as a number (`3.20`, `13`), as the text written, and
+/// check it can name a release. `place` prefixes the key in errors.
+///
+/// # Errors
+/// A release that is not a scalar or cannot name one, or both keys at once.
+fn normalize_base(map: &mut Map, place: &str) -> Result<()> {
+    let mut named: Option<&str> = None;
+    for key in crate::initrd::BASE_KEYS {
+        let Some(node) = map.get_mut(key) else {
+            continue;
+        };
+        let Some(text) = node.scalar_text().filter(|_| !node.is_null()) else {
+            bail!(
+                "{place}{key} must be {}, got {}",
+                crate::initrd::release_kind(key),
+                node.repr()
+            );
+        };
+        crate::initrd::Base::new(key, text).with_context(|| format!("{place}{key}"))?;
+        *node = Node::string(text);
+        if let Some(other) = named {
+            bail!("{place}{other} and {key} both name a base; a VM is built on one");
+        }
+        named = Some(key);
+    }
+    Ok(())
 }

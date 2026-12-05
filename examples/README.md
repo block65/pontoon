@@ -16,11 +16,13 @@ Configuration design proposals live in
 | `cache-cluster` | Cache cluster |
 | `nat-office` | A VM routing an office network out through another (NAT in the guest) |
 | `egress` | One VM on an `egress: true` network: public IPv4 and host-resolved DNS through passt, the host denied |
+| `debian` | One VM on `debian:trixie-slim`: the stdlib init on Debian's own userland, no busybox, egress, a seeded volume and a guest reset ending QEMU |
+| `github-runner` | The stdlib `github-runner` layer with a stand-in `run.sh`: an ephemeral runner whose exit ends its VM, on a scratch disk |
 | `two-sites` | Networks joined through routers |
-| `shared-egress` | Central `config.yml`: Claude Code consumers sharing one intercepting proxy, each with its own isolated attachment, sentinel and credential |
+| `shared-egress` | Global `config.yml`: Claude Code consumers sharing one intercepting proxy, each with its own isolated attachment, sentinel and credential |
 | `agent-sandbox` | Existing nginx/firewall isolation fixture with a simulated internet VM |
 
-`agent-sandbox` does not use the proposed central configuration or the new
+`agent-sandbox` does not use the proposed global configuration or the new
 Rust HTTP proxy. Its README documents its topology and checks.
 
 ## Integration tests

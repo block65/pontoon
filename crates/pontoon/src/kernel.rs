@@ -28,13 +28,35 @@ const KERNEL_DIR: &str = "kernel";
 /// a project fills with [`default_kernel`] when it names none.
 #[must_use]
 pub fn kernel_path(compose: &Compose) -> PathBuf {
-    // INVARIANT: Compose::load and Compose::central set defaults.kernel; an
+    // INVARIANT: Compose::load and Compose::global set defaults.kernel; an
     // empty path, never booted, fails the launch's existence check.
     compose
         .defaults
         .get("kernel")
         .and_then(Node::as_str)
         .map_or_else(PathBuf::new, PathBuf::from)
+}
+
+/// The (major, minor) version a bzImage at `path` says it is, from the
+/// string its boot protocol header points at (`kernel_version`, at 0x20E,
+/// offset by 0x200); None when it is no bzImage or names none.
+#[must_use]
+pub fn version(path: &std::path::Path) -> Option<(u32, u32)> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut header = [0_u8; 0x210];
+    file.read_exact(&mut header).ok()?;
+    if &header[0x202..0x206] != b"HdrS" {
+        return None;
+    }
+    let at = u64::from(u16::from_le_bytes([header[0x20E], header[0x20F]])) + 0x200;
+    let mut text = [0_u8; 32];
+    file.seek(SeekFrom::Start(at)).ok()?;
+    file.read_exact(&mut text).ok()?;
+    let text =
+        std::str::from_utf8(&text[..text.iter().position(|&b| b == b' ' || b == 0)?]).ok()?;
+    let mut parts = text.split(['.', '-', '+']);
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
 
 /// The digest of the embedded kernel build definition: every file's path,

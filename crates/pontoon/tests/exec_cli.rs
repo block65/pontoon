@@ -134,7 +134,7 @@ fn cp_needs_exactly_one_vm_side_a_known_vm_and_a_running_vm() {
         (["cp", "a", "b"], "exactly one of SRC and DEST"),
         (["cp", "vm:/a", "vm:/b"], "exactly one of SRC and DEST"),
         (["cp", "nope:/a", "b"], "unknown VM 'nope'"),
-        (["cp", "vm:/etc/hosts", "b"], "vm is not running"),
+        (["cp", "vm:/etc/hosts", "b"], "vm is not started"),
     ] {
         let output = fixture.pontoon(&args);
         assert_eq!(output.status.code(), Some(1), "{args:?}");

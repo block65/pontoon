@@ -1,0 +1,107 @@
+# An ephemeral GitHub Actions runner: one job per boot, then the VM ends.
+#
+# The host mints a just-in-time runner config for each VM (the REST API's
+# generate-jitconfig, with whatever credential the host holds) and passes it
+# as GH_RUNNER_JIT in the service's environment, e.g. `GH_RUNNER_JIT:
+# ${GH_RUNNER_JIT:-}`, then runs `pontoon up`. The runner takes one job and
+# exits, and the VM resets, which ends its QEMU (pontoon runs it with
+# -no-reboot): the host waits for that, runs `pontoon down`, and starts the
+# next. The VM never holds the org's credential, only the single-use config.
+# Without GH_RUNNER_JIT the VM stays up, for debugging.
+#
+# The runner is glibc-only, so this layer builds on Debian. Other job tooling
+# (compilers and the like) belongs in a project layer of its own; a scratch
+# disk at /home/pontoon gives jobs a hosted runner's disk without the RAM.
+#
+# As on a hosted runner, the tool cache is /opt/hostedtoolcache, in the image
+# rather than under the runner's _work on the scratch disk, and holds
+# Temurin 21, laid out as actions/runner-images' install-java-tools.sh does,
+# so actions/setup-java resolves it there instead of downloading it each job.
+# The pontoon user owns the cache, so a job's setup-* step can still add a
+# version for that boot.
+#
+# The runner updates itself when GitHub asks, so a stale pin still runs jobs
+# (each VM downloads the update first). To bump: take the version and the
+# SHA-256 between `<!-- BEGIN SHA linux-x64 -->` and its END marker from
+# https://github.com/actions/runner/releases, and set V and SHA256 below.
+debian: trixie
+packages:
+  # The runner's own dependencies (its bin/installdependencies.sh), by trixie's names.
+  - libicu76
+  - libkrb5-3
+  - liblttng-ust1t64
+  - libssl3t64
+  - zlib1g
+  # Checkout over git, downloads over HTTPS.
+  - ca-certificates
+  - curl
+  - git
+run:
+  - >-
+    V=2.338.2 &&
+    SHA256=baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40 &&
+    curl -fsSLo /tmp/runner.tar.gz
+    https://github.com/actions/runner/releases/download/v$V/actions-runner-linux-x64-$V.tar.gz &&
+    echo "$SHA256  /tmp/runner.tar.gz" | sha256sum -c - &&
+    mkdir -p /opt/actions-runner &&
+    tar -xzf /tmp/runner.tar.gz -C /opt/actions-runner &&
+    rm /tmp/runner.tar.gz &&
+    chown -R pontoon:pontoon /opt/actions-runner
+  # Temurin 21 from Adoptium's repository, which leaves the image afterwards.
+  # The cache's version is the JDK's SEMANTIC_VERSION with + as -, cut to
+  # three parts before the build (21.0.5.1-11 to 21.0.5-11) and padded to
+  # three (21-35 to 21.0.0-35), as setup-java reads it.
+  - >-
+    install -d /etc/apt/keyrings &&
+    curl -fsSL https://packages.adoptium.net/artifactory/api/gpg/key/public
+    -o /etc/apt/keyrings/adoptium.asc &&
+    echo "deb [signed-by=/etc/apt/keyrings/adoptium.asc]
+    https://packages.adoptium.net/artifactory/deb trixie main"
+    > /etc/apt/sources.list.d/adoptium.list &&
+    apt-get update &&
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends temurin-21-jdk &&
+    rm /etc/apt/sources.list.d/adoptium.list /etc/apt/keyrings/adoptium.asc &&
+    apt-get clean && rm -rf /var/lib/apt/lists/* &&
+    jdk=/usr/lib/jvm/temurin-21-jdk-amd64 &&
+    v=$(sed -n 's/^SEMANTIC_VERSION="*\([^"]*\)"*$/\1/p' $jdk/release | tr + -) &&
+    v=$(echo "$v" | sed -E
+    's/^([0-9]+\.[0-9]+\.[0-9]+)(\.[0-9]+)+-/\1-/; s/^([0-9]+)-/\1.0.0-/; s/^([0-9]+\.[0-9]+)-/\1.0-/') &&
+    echo "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$' &&
+    cache=/opt/hostedtoolcache/Java_Temurin-Hotspot_jdk &&
+    mkdir -p $cache/$v &&
+    ln -s $jdk $cache/$v/x64 &&
+    touch $cache/$v/x64.complete &&
+    chown -R pontoon:pontoon /opt/hostedtoolcache
+# The runner and a job's processes, beyond the image.
+runtime_memory: 1g
+start: |
+  exec >>/var/log/github-runner.log 2>&1
+  # Status on the console too, which the host keeps in the VM's console log.
+  say() { echo "github-runner: $*" | tee /dev/console; }
+  # Resolve through the service's RUNNER_NAMESERVER, else the resolver
+  # pontoon names on the kernel cmdline (net.dns: an egress network's .254,
+  # which forwards DNS to the host's resolver), else a public resolver, as on
+  # a host network, whose egress rules shut the host.
+  nameserver=1.1.1.1
+  for arg in $(cat /proc/cmdline); do
+      case "$arg" in net.dns=*) nameserver="${arg#*=}" ;; esac
+  done
+  nameserver="${RUNNER_NAMESERVER:-$nameserver}"
+  echo "nameserver $nameserver" > /etc/resolv.conf
+  say "resolving through $nameserver"
+  if [ -z "${GH_RUNNER_JIT:-}" ]; then
+      say "no GH_RUNNER_JIT, so no runner; the VM stays up"
+      return 0
+  fi
+  # The runner reads its tool cache from its environment, and passes these
+  # on to a job's steps, as a hosted runner's do.
+  export RUNNER_TOOL_CACHE=/opt/hostedtoolcache AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache
+  export JAVA_HOME_21_X64=/usr/lib/jvm/temurin-21-jdk-amd64
+  # As pontoon, in the runner's directory; the config leaves the environment
+  # before the runner starts, so a job's steps do not inherit it.
+  cd /opt/actions-runner
+  /sbin/pontoon-agent as pontoon \
+      'jit=$GH_RUNNER_JIT; unset GH_RUNNER_JIT; exec ./run.sh --jitconfig "$jit"'
+  say "runner exited with $?; ending the VM"
+  sync
+  echo b > /proc/sysrq-trigger

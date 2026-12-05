@@ -33,8 +33,33 @@ fn stdlib_init_ships_executable() {
     let init = assets::get(STDLIB_INIT).unwrap();
     assert_eq!(init.mode, 0o755);
     let text = std::str::from_utf8(init.data).unwrap();
-    assert!(text.starts_with("#!/bin/busybox sh\n"));
+    assert!(text.starts_with("#!/bin/sh\n"));
     assert!(text.contains("BOOT_COMPLETE_V2"));
+}
+
+/// The init runs on each base's own userland: Debian's has no busybox, and
+/// neither has Debian's slim image an `ip` or a `poweroff`.
+#[test]
+fn stdlib_init_calls_no_busybox_ip_or_poweroff() {
+    let text = std::str::from_utf8(assets::get(STDLIB_INIT).unwrap().data).unwrap();
+    for line in text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+    {
+        let words: Vec<&str> = line
+            .split(|c: char| c.is_whitespace() || matches!(c, ';' | '(' | ')' | '|' | '&' | '`'))
+            .collect();
+        for tool in [
+            "busybox",
+            "/bin/busybox",
+            "ip",
+            "poweroff",
+            "reboot",
+            "halt",
+        ] {
+            assert!(!words.contains(&tool), "the init calls {tool}: {line}");
+        }
+    }
 }
 
 #[test]

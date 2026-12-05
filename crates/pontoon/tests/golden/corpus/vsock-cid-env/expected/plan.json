@@ -15,14 +15,14 @@
       "index": 0,
       "cid": 4000,
       "interfaces": [],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=first",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=first",
       "env_sha256": "283c5577f1c27d7ef44227bbefd6245725f719f6ac4bbfed609494607d6f33e3"
     },
     "second": {
       "index": 1,
       "cid": 4001,
       "interfaces": [],
-      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=second",
+      "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=second",
       "env_sha256": "283c5577f1c27d7ef44227bbefd6245725f719f6ac4bbfed609494607d6f33e3"
     }
   }

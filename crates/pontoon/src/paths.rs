@@ -13,7 +13,7 @@
 //! ```
 //!
 //! Configuration is `$XDG_CONFIG_HOME/pontoon` (`~/.config/pontoon`), and
-//! central projects' images are built under `$XDG_CACHE_HOME/pontoon`
+//! global projects' images are built under `$XDG_CACHE_HOME/pontoon`
 //! (`~/.cache/pontoon`), the sudo caller's under sudo.
 
 use std::os::unix::fs::MetadataExt;
@@ -191,7 +191,7 @@ pub fn config_root_as(env: &Environ, process_uid: u32) -> Result<PathBuf> {
     user_dir(env, process_uid, "XDG_CONFIG_HOME", &[".config"])
 }
 
-/// Directory holding what pontoon can make again: central projects' images.
+/// Directory holding what pontoon can make again: global projects' images.
 ///
 /// # Errors
 /// No home directory can be found for the user.

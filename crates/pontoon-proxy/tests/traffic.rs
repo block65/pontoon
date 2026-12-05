@@ -63,6 +63,11 @@ impl Drop for Proxy {
 
 impl Proxy {
     fn start(dir: &Path, upstream_ca: Option<&Path>) -> Result<Self> {
+        Self::start_capturing(dir, upstream_ca, "-1")
+    }
+
+    /// Start with `PROXY_CAPTURE_BODIES` set to `capture`.
+    fn start_capturing(dir: &Path, upstream_ca: Option<&Path>, capture: &str) -> Result<Self> {
         let reservation = TcpListener::bind("127.0.0.1:0")?;
         let address = reservation.local_addr()?;
         let flows_reservation = TcpListener::bind("127.0.0.1:0")?;
@@ -79,7 +84,7 @@ impl Proxy {
             .env("PROXY_ATTACHMENTS", &attachments)
             .env("PROXY_CA_DIR", &ca_dir)
             .env("PROXY_READY", &ready)
-            .env("PROXY_CAPTURE_BODIES", "1")
+            .env("PROXY_CAPTURE_BODIES", capture)
             .env("PROXY_FLOWS_LISTEN", flows.to_string())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -698,6 +703,203 @@ fn plain_http_is_captured_byte_exact_and_sentinels_stay_at_their_destination() -
             && event["fields"]["host"] == "127.0.0.1"
             && event["fields"]["attachment"] == attachment.as_str()
     })?;
+    Ok(())
+}
+
+#[test]
+fn a_capture_limit_logs_only_the_first_bytes_and_forwards_them_all() -> Result<()> {
+    install_provider();
+    let dir = tempfile::tempdir()?;
+    let upstream = TcpListener::bind("127.0.0.1:0")?;
+    let upstream_port = upstream.local_addr()?.port();
+    let mut proxy = Proxy::start_capturing(dir.path(), None, "3")?;
+    let consumer = format!("limit-{}", &token()?[..8]);
+    proxy.register(
+        CONSUMER_A,
+        &registration(&consumer, &json!([])),
+        &BTreeMap::new(),
+    )?;
+    let server = std::thread::spawn(move || -> Result<()> {
+        let (mut socket, _) = upstream.accept()?;
+        socket.set_read_timeout(Some(TIMEOUT))?;
+        let mut request = Vec::new();
+        let mut byte = [0];
+        while !request.ends_with(b"\r\n\r\n") {
+            socket.read_exact(&mut byte)?;
+            request.push(byte[0]);
+        }
+        let mut body = [0; 4];
+        socket.read_exact(&mut body)?;
+        ensure!(body == [0, 255, 13, 10], "request bytes changed");
+        // The limit falls inside the first chunk and before the second.
+        socket.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n2\r\nda\r\n7\r\nta: ok\n\r\n0\r\n\r\n")?;
+        Ok(())
+    });
+    let mut client = connect_from(CONSUMER_A, proxy.address)?;
+    write!(
+        client,
+        "POST http://127.0.0.1:{upstream_port}/messages HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 4\r\nConnection: close\r\n\r\n"
+    )?;
+    client.write_all(&[0, 255, 13, 10])?;
+    let mut response = String::new();
+    client.read_to_string(&mut response)?;
+    // Chunk boundaries may be re-encoded; every byte still reaches the client.
+    ensure!(
+        response.starts_with("HTTP/1.1 200")
+            && response.contains("\r\nda\r\n")
+            && response.contains("\r\nta: ok\n\r\n"),
+        "forwarded response: {response:?}"
+    );
+    server
+        .join()
+        .map_err(|_| anyhow::anyhow!("upstream panicked"))??;
+    let mut request_hex = String::new();
+    let mut response_hex = String::new();
+    let mut ends = BTreeMap::new();
+    while ends.len() < 2 {
+        let event = proxy.wait_for(|event| {
+            event["fields"]["body_hex"].is_string() || event["fields"]["outcome"].is_string()
+        })?;
+        let fields = &event["fields"];
+        let direction = fields["direction"]
+            .as_str()
+            .context("direction")?
+            .to_owned();
+        if let Some(chunk) = fields["body_hex"].as_str() {
+            if direction == "request" {
+                request_hex.push_str(chunk);
+            } else {
+                response_hex.push_str(chunk);
+            }
+        } else {
+            ends.insert(direction, fields.clone());
+        }
+    }
+    ensure!(request_hex == "00ff0d", "captured request: {request_hex}");
+    ensure!(
+        response_hex == "646174",
+        "captured response: {response_hex}"
+    );
+    for (direction, bytes, chunks) in [("request", 4, 1), ("response", 9, 2)] {
+        let end = &ends[direction];
+        ensure!(
+            end["outcome"] == "complete"
+                && end["bytes"] == bytes
+                && end["chunks"] == chunks
+                && end["truncated"] == true,
+            "{direction} end: {end}"
+        );
+    }
+    Ok(())
+}
+
+/// A plain TCP server on 127.0.0.1 that echoes each connection's bytes back.
+fn echo_server() -> Result<u16> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            std::thread::spawn(move || {
+                let mut buf = [0_u8; 4096];
+                while let Ok(n) = stream.read(&mut buf) {
+                    if n == 0 || stream.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    Ok(port)
+}
+
+/// CONNECT from `source` to `host:port`: the status, and the stream after it.
+fn connect_raw(proxy: &Proxy, source: Ipv4Addr, host: &str, port: u16) -> Result<(u16, TcpStream)> {
+    let mut stream = connect_from(source, proxy.address)?;
+    write!(
+        stream,
+        "CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n"
+    )?;
+    let (head, _) = read_message(&mut stream)?;
+    Ok((status(&head)?, stream))
+}
+
+#[test]
+fn an_attachment_naming_its_hosts_has_its_other_tunnels_passed_unread() -> Result<()> {
+    install_provider();
+    let dir = tempfile::tempdir()?;
+    let upstream = Upstream::start(dir.path())?;
+    let mut proxy = Proxy::start(dir.path(), Some(&upstream.ca_file))?;
+    let echo = echo_server()?;
+    let consumer = format!("c-{}", &token()?[..8]);
+    let mut scoped = registration(&consumer, &json!([]));
+    scoped["intercept"] = json!(["localhost", "*.example.test"]);
+    proxy.register(CONSUMER_A, &scoped, &BTreeMap::new())?;
+
+    // 127.0.0.1 is not among its hosts: the tunnel reaches the echo server
+    // as sent, no TLS from the proxy in between.
+    let (code, mut stream) = connect_raw(&proxy, CONSUMER_A, "127.0.0.1", echo)?;
+    ensure!(code == 200, "CONNECT outside the scope: {code}");
+    let payload = format!("raw {}\n", token()?);
+    stream.write_all(payload.as_bytes())?;
+    let mut back = vec![0_u8; payload.len()];
+    stream.read_exact(&mut back)?;
+    ensure!(
+        back == payload.as_bytes(),
+        "echoed {:?}",
+        String::from_utf8_lossy(&back)
+    );
+    drop(stream);
+    proxy.wait_for(|event| {
+        event["fields"]["message"] == "proxy passed tunnel"
+            && event["fields"]["consumer"] == consumer.as_str()
+            && event["fields"]["host"] == "127.0.0.1"
+            && event["fields"]["sent"] == payload.len()
+            && event["fields"]["received"] == payload.len()
+    })?;
+
+    // localhost is: intercepted as ever, its TLS the proxy's.
+    let mut a =
+        tunnel(&proxy, CONSUMER_A, upstream.port)?.map_err(|code| anyhow::anyhow!("{code}"))?;
+    let (code, body) = request(&mut a, upstream.port, "")?;
+    ensure!(
+        code == 200 && body == "authorization=",
+        "intercepted: {code} {body}"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_attachment_with_sentinels_gets_no_unread_tunnel() -> Result<()> {
+    install_provider();
+    let dir = tempfile::tempdir()?;
+    let upstream = Upstream::start(dir.path())?;
+    let mut proxy = Proxy::start(dir.path(), Some(&upstream.ca_file))?;
+    let echo = echo_server()?;
+    let (sentinel, secret) = (token()?, token()?);
+    let consumer = format!("c-{}", &token()?[..8]);
+    let mut scoped = registration(&consumer, &json!([bearer(upstream.port, &sentinel)]));
+    scoped["intercept"] = json!(["localhost"]);
+    proxy.register(
+        CONSUMER_A,
+        &scoped,
+        &BTreeMap::from([("api_token", secret.as_str())]),
+    )?;
+    let (code, _) = connect_raw(&proxy, CONSUMER_A, "127.0.0.1", echo)?;
+    ensure!(code == 403, "a tunnel the proxy could not read: {code}");
+    proxy.wait_for(|event| {
+        event["fields"]["message"] == "proxy denied"
+            && event["fields"]["reason"]
+                == "destination not intercepted, and sentinels must be seen"
+    })?;
+    // Its own host still swaps the sentinel.
+    let mut a =
+        tunnel(&proxy, CONSUMER_A, upstream.port)?.map_err(|code| anyhow::anyhow!("{code}"))?;
+    let (code, body) = request(&mut a, upstream.port, &format!("Bearer {sentinel}"))?;
+    ensure!(
+        code == 200 && body == format!("authorization=Bearer {secret}"),
+        "{code} {body}"
+    );
     Ok(())
 }
 

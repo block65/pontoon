@@ -1,4 +1,4 @@
-//! Central projects: definitions in the host's `config.yml`, instantiated by
+//! Global projects: definitions in the host's `config.yml`, instantiated by
 //! the directory mappings there, with their inputs, instance names and profiles.
 
 use std::fs;
@@ -6,9 +6,9 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use pontoon::central::{Host, Source};
 use pontoon::compose::Compose;
 use pontoon::environ::Environ;
+use pontoon::global::{Host, Source};
 use pontoon::project::Project;
 use pontoon::qemu::{argv, kernel_cmdline};
 use serde_json::Value;
@@ -85,7 +85,7 @@ impl Fixture {
     fn project(&self, config: &str, dir: &str, env: &Environ) -> anyhow::Result<Project> {
         let host = self.host(config)?;
         let mapping = host.mapping(&self.path(dir))?.expect("mapped");
-        let compose = Compose::central(&host, &mapping, env, &mut Vec::new())?;
+        let compose = Compose::global(&host, &mapping, env, &mut Vec::new())?;
         Project::mapped(compose, &host, &mapping, None, env)
     }
 
@@ -427,7 +427,7 @@ fn a_project_name_from_the_command_line_or_environment_may_only_repeat_the_insta
     let host = fixture.host(CONFIG).unwrap();
     let mapping = host.mapping(&fixture.path("work/widget")).unwrap().unwrap();
     let load = |cli: Option<&str>, env: &Environ| {
-        let compose = Compose::central(&host, &mapping, env, &mut Vec::new()).unwrap();
+        let compose = Compose::global(&host, &mapping, env, &mut Vec::new()).unwrap();
         Project::mapped(compose, &host, &mapping, cli, env)
     };
     let mut env = fixture.env();
@@ -500,8 +500,8 @@ fn inputs_become_mounts_and_relative_paths_resolve_from_the_config_directory() {
     let compose = &project.compose;
     assert_eq!(compose.base, fixture.path("config/pontoon"));
     assert_eq!(compose.workspace(), fixture.path("work/widget"));
-    let central = compose.central.as_ref().unwrap();
-    assert_eq!(central.project, "development");
+    let global = compose.global.as_ref().unwrap();
+    assert_eq!(global.project, "development");
     let mounts = compose
         .services
         .get("shell")
@@ -585,7 +585,7 @@ fn each_instance_keeps_its_own_volumes() {
 }
 
 #[test]
-fn a_central_project_interpolates_from_the_shell_and_never_from_the_workspace() {
+fn a_global_project_interpolates_from_the_shell_and_never_from_the_workspace() {
     let fixture = Fixture::new();
     fs::write(fixture.path("work/widget/.env"), "MEMORY=4g\n").unwrap();
     let config = CONFIG.replace(
@@ -612,7 +612,7 @@ fn a_central_project_interpolates_from_the_shell_and_never_from_the_workspace() 
 }
 
 #[test]
-fn a_central_project_cannot_expose_the_configuration_directory_or_name_itself() {
+fn a_global_project_cannot_expose_the_configuration_directory_or_name_itself() {
     let fixture = Fixture::new();
     let env = fixture.env();
     for (from, to, expected) in [
@@ -626,7 +626,7 @@ fn a_central_project_cannot_expose_the_configuration_directory_or_name_itself() 
         (
             "  plain:\n    services:",
             "  plain:\n    name: mine\n    services:",
-            "name is not read in a central project",
+            "name is not read in a global project",
         ),
         (
             "  plain:\n    services:",
@@ -707,15 +707,15 @@ fn a_pontoon_yml_takes_mounts_but_no_inputs() {
     for (yml, expected) in [
         (
             "inputs: {ws: {type: directory}}\nservices: {}\n",
-            "inputs is read only in a central project",
+            "inputs is read only in a global project",
         ),
         (
             "exports: {}\nservices: {}\n",
-            "exports is read only in a central project",
+            "exports is read only in a global project",
         ),
         (
             "services:\n  vm:\n    layers: [base]\n    mounts: [{source: {input: ws}, target: /w, read_only: true}]\n",
-            "only a central project",
+            "only a global project",
         ),
         (
             "services:\n  vm:\n    layers: [base]\n    mounts: [{source: data, target: /w}]\n",
@@ -894,7 +894,7 @@ fn no_mount_is_reached_through_a_writable_one() {
 }
 
 #[test]
-fn a_central_project_cannot_expose_a_secret_file_or_the_kernel() {
+fn a_global_project_cannot_expose_a_secret_file_or_the_kernel() {
     let fixture = Fixture::new();
     for dir in ["keys", "kern"] {
         fs::create_dir_all(fixture.path(dir)).unwrap();
@@ -930,11 +930,11 @@ fn a_service_fits_the_microvm_virtio_transports() {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let load = |count: usize| {
+    let load = |count: usize, extra: &str| {
         fs::write(
             dir.path().join("pontoon.yml"),
             format!(
-                "networks: {{lan: {{}}}}\nservices:\n  vm:\n    layers: [base]\n    networks: {{lan: {{}}}}\n    mounts: [{}]\n",
+                "networks: {{lan: {{}}}}\nservices:\n  vm:\n    layers: [base]\n    networks: {{lan: {{}}}}\n    mounts: [{}]\n{extra}",
                 mounts(count)
             ),
         )
@@ -945,17 +945,103 @@ fn a_service_fits_the_microvm_virtio_transports() {
             &mut Vec::new(),
         )
     };
-    load(5).unwrap();
-    let out = error(load(6));
+    // Serial, the 9p share and the balloon are pontoon's own: 3 + 1 + 4 = 8.
+    load(4, "").unwrap();
+    let out = error(load(5, ""));
     assert!(
-        out.contains("needs 9 virtio devices (1 networks and attachments, 6 mounts")
+        out.contains("needs 9 virtio devices (1 networks and attachments, 5 mounts, 0 vsock, 0 scratch and 3 of pontoon's own)")
             && out.contains("has 8"),
+        "{out}"
+    );
+    // A scratch disk takes one too.
+    let scratch = "    scratch: {size: 1g, target: /work}\n";
+    load(3, scratch).unwrap();
+    let out = error(load(4, scratch));
+    assert!(
+        out.contains(
+            "needs 9 virtio devices (1 networks and attachments, 4 mounts, 0 vsock, 1 scratch"
+        ),
         "{out}"
     );
 }
 
 #[test]
-fn a_central_project_boots_the_stdlib_init_and_checks_sources_at_launch() {
+fn a_scratch_disk_is_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let load = |scratch: &str| {
+        fs::write(
+            dir.path().join("pontoon.yml"),
+            format!(
+                "services:\n  vm:\n    layers: [base]\n    mounts: [{{source: /, target: /data, read_only: true}}]\n    scratch: {scratch}\n"
+            ),
+        )
+        .unwrap();
+        Compose::load(
+            &dir.path().join("pontoon.yml"),
+            &Environ::default(),
+            &mut Vec::new(),
+        )
+    };
+    let compose = load("{size: 30g, target: /home/pontoon/work}").unwrap();
+    // Inside a writable mount is fine: the init mounts the disk after it.
+    fs::write(
+        dir.path().join("pontoon.yml"),
+        "services:\n  vm:\n    layers: [base]\n    mounts: [{source: /tmp, target: /home/pontoon, read_only: false}]\n    scratch: {size: 1g, target: /home/pontoon/work}\n",
+    )
+    .unwrap();
+    Compose::load(
+        &dir.path().join("pontoon.yml"),
+        &Environ::default(),
+        &mut Vec::new(),
+    )
+    .unwrap();
+    let svc = compose
+        .services
+        .get("vm")
+        .and_then(|svc| svc.as_map())
+        .unwrap();
+    assert_eq!(
+        pontoon::scratch::of(svc),
+        Some((30 << 30, "/home/pontoon/work"))
+    );
+    for (scratch, want) in [
+        ("20g", "vm: scratch must be a mapping of size and target"),
+        ("{target: /w}", "vm: scratch needs a size"),
+        ("{size: 1g}", "vm: scratch needs a target"),
+        (
+            "{size: lots, target: /w}",
+            "vm: scratch.size must be a size such as 512m or 20g, got 'lots'",
+        ),
+        (
+            "{size: 32m, target: /w}",
+            "vm: scratch.size 32m must be from 64m to 16t",
+        ),
+        ("{size: 1g, target: /w, mode: rw}", "unknown key 'mode'"),
+        (
+            "{size: 1g, target: w}",
+            "vm: scratch.target 'w' must be an absolute guest directory",
+        ),
+        ("{size: 1g, target: /svc/x}", "overlaps /svc"),
+        (
+            "{size: 1g, target: /data/x}",
+            "vm: scratch.target /data/x is inside the read-only mount at /data",
+        ),
+        (
+            "{size: 1g, target: /data}",
+            "vm: scratch.target /data would cover the mount at /data",
+        ),
+        (
+            "{size: 1g, target: /}",
+            "must be an absolute guest directory other than /",
+        ),
+    ] {
+        let out = error(load(scratch));
+        assert!(out.contains(want), "{scratch}: {out}");
+    }
+}
+
+#[test]
+fn a_global_project_boots_the_stdlib_init_and_checks_sources_at_launch() {
     let fixture = Fixture::new();
     fs::write(fixture.path("config/pontoon/init.sh"), "#!/bin/sh\n").unwrap();
     let env = fixture.env();

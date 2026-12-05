@@ -36,12 +36,14 @@
     "local,id=fs0,path={run_root}/merge-keys/one/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/merge-keys/one/net0.sock,remote.type=unix,remote.path={run_root}/merge-keys/.net/lan.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:00:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=one net.ip=eth0:10.37.0.10/24 svc.start=web"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=27m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=one net.ip=eth0:10.37.0.10/24 svc.start=web"
   ],
   "two": [
     "qemu-system-x86_64",
@@ -80,12 +82,14 @@
     "local,id=fs0,path={run_root}/merge-keys/two/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/merge-keys/two/net0.sock,remote.type=unix,remote.path={run_root}/merge-keys/.net/lan.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:01:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=two net.ip=eth0:10.37.0.11/24 svc.start=web"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=91m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=two net.ip=eth0:10.37.0.11/24 svc.start=web"
   ],
   "three": [
     "qemu-system-x86_64",
@@ -124,11 +128,13 @@
     "local,id=fs0,path={run_root}/merge-keys/three/share,security_model=none",
     "-device",
     "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+    "-device",
+    "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
     "-netdev",
     "dgram,id=net0,local.type=unix,local.path={run_root}/merge-keys/three/net0.sock,remote.type=unix,remote.path={run_root}/merge-keys/.net/lan.sock",
     "-device",
     "virtio-net-device,netdev=net0,mac=52:54:00:00:02:00",
     "-append",
-    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=ramfs net.hostname=three net.ip=eth0:10.37.0.12/24 svc.start=web"
+    "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=27m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=three net.ip=eth0:10.37.0.12/24 svc.start=web"
   ]
 }

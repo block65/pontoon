@@ -3,12 +3,15 @@
 //! each bound to one destination, registered by pontoon under the consumer's
 //! address on the export network. It forwards every request; it guards the
 //! credentials, not where consumers may go, which is the network's concern.
+//! An attachment that names the hosts to intercept has every other tunnel
+//! passed through unread (see tunnel.rs).
 
 mod api;
 mod ca;
 mod capture;
 mod flows;
 mod registry;
+mod tunnel;
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -64,7 +67,7 @@ struct Settings {
     attachments: PathBuf,
     ca_dir: PathBuf,
     ready: PathBuf,
-    capture_bodies: bool,
+    capture_bodies: capture::Limit,
     upstream_ca: Option<PathBuf>,
     /// Where the flow protocol is served, on loopback; nowhere without one.
     flows: Option<SocketAddr>,
@@ -106,7 +109,9 @@ impl Settings {
             attachments: path("PROXY_ATTACHMENTS", DEFAULT_ATTACHMENTS),
             ca_dir: path("PROXY_CA_DIR", DEFAULT_CA_DIR),
             ready: path("PROXY_READY", DEFAULT_READY),
-            capture_bodies: env::var("PROXY_CAPTURE_BODIES").is_ok_and(|value| value == "1"),
+            capture_bodies: capture::Limit::parse(
+                env::var("PROXY_CAPTURE_BODIES").ok().as_deref(),
+            )?,
             upstream_ca: env::var_os("PROXY_UPSTREAM_CA_FILE")
                 .filter(|value| !value.is_empty())
                 .map(PathBuf::from),
@@ -399,9 +404,19 @@ impl State {
             port: authority.port_u16().unwrap_or(443),
         };
         // Every tunnel is intercepted, whatever its destination: a sentinel may
-        // be sent anywhere, and must be seen to be kept from leaving.
+        // be sent anywhere, and must be seen to be kept from leaving. An
+        // attachment without sentinels may name the hosts to intercept, and
+        // has its other tunnels passed through unread.
         match self.registration(&connection) {
             Err(denial) => {
+                return self.deny(&connection, &method, Some(&destination), &denial);
+            }
+            Ok(registration) if !registration.intercepts(&destination.host) => {
+                if registration.credentials.is_empty() {
+                    return tunnel::pass(connection, request, destination);
+                }
+                let denial =
+                    Denial::forbidden("destination not intercepted, and sentinels must be seen");
                 return self.deny(&connection, &method, Some(&destination), &denial);
             }
             // A sentinel in the tunnel's host would leave in its DNS lookup and SNI.
@@ -496,7 +511,7 @@ impl State {
             method = %method,
             host,
             path = log_path,
-            capture_bodies = capture,
+            capture_bodies = capture.field(),
             "proxy request"
         );
         let shown = self.show(
@@ -511,7 +526,7 @@ impl State {
             ident: Arc::clone(ident),
             flow_id,
             direction,
-            log: capture,
+            limit: capture,
             flows: shown.clone(),
         };
         let request = request.map(|body| capture_body(body, tap(Direction::Request)));
@@ -777,7 +792,10 @@ async fn run() -> Result<()> {
             let listener = TcpListener::bind(address)
                 .await
                 .with_context(|| format!("cannot bind {address}"))?;
-            let flows = Arc::new(Flows::new(settings.flows_memory, settings.capture_bodies));
+            let flows = Arc::new(Flows::new(
+                settings.flows_memory,
+                settings.capture_bodies != capture::Limit::Off,
+            ));
             info!(listen = %listener.local_addr()?, "flow protocol ready");
             tokio::spawn(api::serve(listener, Arc::clone(&flows)));
             Some(flows)

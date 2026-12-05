@@ -9,14 +9,20 @@ use crate::validate::parse_memory;
 use crate::yaml::{self, Map, Node, repr_str};
 
 /// The keys a layer.yml may hold.
-pub const LAYER_KEYS: [&str; 6] = [
+pub const LAYER_KEYS: [&str; 9] = [
+    "alpine",
+    "debian",
     "packages",
     "run",
+    "sources",
     "configs",
     "start",
     "binary",
     "runtime_memory",
 ];
+
+/// Where a layer's `run` commands find its `sources`, during the build only.
+pub const SOURCES_MOUNT: &str = "/layer";
 
 /// Where a layer's files come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,10 +36,16 @@ pub enum LayerSource {
 /// A layer as its layer.yml defines it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Layer {
-    /// Alpine packages to install.
+    /// The base (`alpine` or `debian`, and its release) the layer builds
+    /// on, which every VM naming it is built on.
+    pub base: Option<crate::initrd::Base>,
+    /// Packages to install, by the base distribution's names.
     pub packages: Vec<String>,
     /// Commands the image build runs after installing packages, in order.
     pub run: Vec<String>,
+    /// Files from the layer directory its `run` commands read at
+    /// [`SOURCES_MOUNT`], which the image does not get.
+    pub sources: Vec<String>,
     /// Files copied from the layer directory to the same path under `/`.
     pub configs: Vec<String>,
     /// The service start script's body.
@@ -127,6 +139,13 @@ impl Layer {
         for conf in &configs {
             check_relative(conf).with_context(|| format!("configs: {}", repr_str(conf)))?;
         }
+        let sources = strings(&root, "sources")?;
+        for source in &sources {
+            check_relative(source).with_context(|| format!("sources: {}", repr_str(source)))?;
+        }
+        if !sources.is_empty() && strings(&root, "run")?.is_empty() {
+            bail!("sources are read only by run commands, and this layer has none");
+        }
         let runtime_memory = match root.get("runtime_memory") {
             None => None,
             Some(size) => Some(parse_memory(&size.to_text()).ok_or_else(|| {
@@ -136,9 +155,32 @@ impl Layer {
                 )
             })?),
         };
+        let mut base = None;
+        for key in crate::initrd::BASE_KEYS {
+            let Some(node) = root.get(key) else { continue };
+            let text = node
+                .scalar_text()
+                .filter(|_| !node.is_null())
+                .ok_or_else(|| {
+                    anyhow!(
+                        "{key} must be {}, got {}",
+                        crate::initrd::release_kind(key),
+                        node.repr()
+                    )
+                })?;
+            if let Some(other) = &base {
+                bail!(
+                    "{} and {key} both name a base; a layer builds on one",
+                    crate::initrd::Base::key(other)
+                );
+            }
+            base = Some(crate::initrd::Base::new(key, text).context(key)?);
+        }
         Ok(Self {
+            base,
             packages: strings(&root, "packages")?,
             run: strings(&root, "run")?,
+            sources,
             configs,
             start: text_value(&root, "start")?,
             binary: text_value(&root, "binary")?,

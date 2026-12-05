@@ -27,6 +27,8 @@ services:
       - source: {volume: home}
         target: /home/pontoon
         read_only: false
+    # An empty disk on host storage at every boot, for data past its 64m of RAM.
+    scratch: {size: 256m, target: /scratch}
     kernel_args:
       svc.start: web
     # `pontoon console` lands as the pontoon user in its home.

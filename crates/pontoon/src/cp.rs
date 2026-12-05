@@ -180,7 +180,7 @@ fn run(project: &Project, src: &OsStr, dest: &OsStr) -> Result<()> {
         _ => bail!("exactly one of SRC and DEST must be VM:PATH"),
     };
     if !matches!(project.vm_state(vm)?, VmState::Running(_)) {
-        bail!("{vm} is not running");
+        bail!("{vm} is not started");
     }
     let guest = Guest::of(project, vm)?;
     copy(
