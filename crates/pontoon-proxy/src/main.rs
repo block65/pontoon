@@ -641,7 +641,15 @@ impl State {
             .map_or("/", |path| path.as_str())
             .to_owned();
         let scheme = if intercepted { "https" } else { "http" };
-        let Ok(uri) = format!("{scheme}://{host}:{}{path}", destination.port).parse::<Uri>() else {
+        // The default port stays implicit: over HTTP/2 the URI's authority is
+        // :authority, which strict servers (dl.google.com) refuse when it differs from Host.
+        let default_port = if intercepted { 443 } else { 80 };
+        let authority = if destination.port == default_port {
+            host.clone()
+        } else {
+            format!("{host}:{}", destination.port)
+        };
+        let Ok(uri) = format!("{scheme}://{authority}{path}").parse::<Uri>() else {
             return Err(Denial::new(StatusCode::BAD_REQUEST, "invalid upstream URI"));
         };
         *request.uri_mut() = uri;
@@ -651,6 +659,8 @@ impl State {
         headers.remove("proxy-authorization");
         headers.remove("proxy-connection");
         headers.remove(CONNECTION);
+        // The client sets Host from the URI (HTTP/1.1) or sends :authority (HTTP/2).
+        headers.remove(HOST);
         let mut replaced: Vec<(HeaderName, String)> = Vec::new();
         for credential in &registration.credentials {
             let bound = intercepted && credential.bound_to(host, destination.port);
