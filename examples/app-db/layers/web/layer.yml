@@ -1,0 +1,15 @@
+# psql to reach db; busybox-extras for httpd.
+packages:
+  - busybox-extras
+  - postgresql16-client
+start: |
+  mkdir -p /var/www
+  # One attempt, no retry: it succeeds only if db was serving when web started.
+  # PGHOST, PGUSER, PGPASSWORD and PGDATABASE come from the service environment.
+  if psql -tAc "select 'web booted against ' || version()" > /var/www/boot-query.txt 2>&1; then
+    echo ok > /var/www/boot-query.status
+  else
+    echo failed > /var/www/boot-query.status
+  fi
+  echo "<h1>pontoon app-db</h1>" > /var/www/index.html
+  httpd -f -h /var/www -p 80

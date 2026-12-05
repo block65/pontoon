@@ -1,0 +1,4 @@
+services:
+  a:
+    layers: [base]
+    vsock: {cid: 5}

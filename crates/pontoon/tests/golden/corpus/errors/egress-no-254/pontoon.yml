@@ -1,0 +1,4 @@
+networks:
+  out: {subnet: 10.40.0.0/25, egress: true}
+services:
+  a: {layers: [base], networks: {out: {ipv4_address: 10.40.0.2}}}

@@ -1,0 +1,18 @@
+[package]
+name = "pontoon-agent"
+version = "0.1.0"
+edition = "2024"
+description = "Guest exec agent for pontoon VMs, reached over a virtio-serial port"
+license = "MIT"
+publish = false
+
+[dependencies]
+libc = { version = "0.2.190", default-features = false }
+nix = { version = "0.32.0", default-features = false, features = ["user"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

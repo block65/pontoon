@@ -1,0 +1,1030 @@
+{
+  "$schema": "https://github.com/block65/astru/schemas/meta.schema.json",
+  "title": "Pontoon project",
+  "description": "The schema for a pontoon project definition: a pontoon.yml, or an entry under projects in the global configuration.",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]*$",
+      "description": "Not permitted in a project that the global configuration defines.",
+      "astru": {
+        "class": "filesystem",
+        "does": "name this project",
+        "means": "pontoon keeps a project's VMs and data under its name. Under a name another project uses, `down --purge` here deletes that project's data.",
+        "without": "the project is named after its folder."
+      }
+    },
+    "defaults": {
+      "type": "object",
+      "properties": {
+        "kernel": {
+          "description": "A path relative to this file. Without it, the project boots the shared default kernel.",
+          "type": "string",
+          "minLength": 1,
+          "astru": {
+            "class": "execution",
+            "does": "boot every VM with this kernel",
+            "means": "Where it is a file path, pontoon reads that file and `pontoon build-kernel` overwrites it.",
+            "without": "VMs boot pontoon's own kernel."
+          }
+        },
+        "alpine": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]+$",
+          "astru": {
+            "class": "execution",
+            "does": "build every VM on this Alpine version",
+            "means": "It is written into the image build that Docker runs on this machine.",
+            "without": "images use pontoon's default Alpine version."
+          }
+        },
+        "debian": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]+$",
+          "astru": {
+            "class": "execution",
+            "does": "build every VM on this Debian release",
+            "means": "It is written into the image build that Docker runs on this machine, from debian:<release>-slim.",
+            "without": "images build on Alpine."
+          }
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "build": {
+      "type": "object",
+      "properties": {
+        "env": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1
+          },
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number",
+              "boolean",
+              "null"
+            ],
+            "astru": {
+              "class": "execution",
+              "does": "pass the variable \"{name}\" to image builds",
+              "means": "Builds run in Docker on this machine and can read it.",
+              "without": "builds run without that variable."
+            }
+          }
+        },
+        "directory": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The output directory, relative to this file. Defaults to vm/build.",
+          "astru": {
+            "class": "filesystem",
+            "does": "keep built images in this folder",
+            "means": "pontoon creates files there and deletes its build folders there.",
+            "without": "images go to pontoon's cache folder."
+          }
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "vsock": {
+      "type": "object",
+      "properties": {
+        "cid_base": {
+          "type": "integer",
+          "minimum": 3,
+          "maximum": 4294967294
+        }
+      },
+      "required": [],
+      "additionalProperties": false,
+      "astru": {
+        "class": "network",
+        "does": "choose where VM vsock addresses start",
+        "means": "It decides which vsock addresses on this machine the VMs take.",
+        "without": "pontoon picks the addresses."
+      }
+    },
+    "services": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$",
+        "not": {
+          "enum": [
+            "compose",
+            "volumes"
+          ]
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/service"
+      },
+      "minProperties": 1,
+      "description": "Each service is one VM."
+    },
+    "networks": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9_-]*$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/network"
+      }
+    },
+    "volumes": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9_-]*$"
+      },
+      "additionalProperties": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {},
+        "additionalProperties": false,
+        "astru": {
+          "class": "filesystem",
+          "does": "keep a disk named \"{name}\" on this machine for the VMs",
+          "means": "pontoon creates and keeps a folder for it under its own state directory.",
+          "without": "services that mount it cannot start."
+        }
+      },
+      "description": "Directories that pontoon keeps for the project across restarts. A mount refers to a volume with {volume: NAME}."
+    },
+    "inputs": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9_-]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "directory"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "additionalProperties": false,
+        "astru": {
+          "class": "authority",
+          "does": "take a folder from each directory mapping, as the input \"{name}\"",
+          "means": "Mounts in this project can name the input; the mapping in config.yml says which folder on this machine it is.",
+          "without": "mounts that name it cannot start."
+        }
+      },
+      "description": "Directories that a project receives from each directory mapping that runs it. Permitted only in a project that the global configuration defines."
+    },
+    "attachments": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9_-]*$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/attachment"
+      },
+      "description": "Connections to the exports of shared projects, by name. The selected profile must grant each export."
+    },
+    "exports": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9_-]*$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/export"
+      },
+      "description": "Services that the project offers to other projects. Permitted only in a project that the global configuration defines; such a project runs as a single shared instance."
+    }
+  },
+  "required": [
+    "services"
+  ],
+  "additionalProperties": false,
+  "patternProperties": {
+    "^x-": {
+      "astru": {
+        "class": "cosmetic"
+      }
+    }
+  },
+  "$defs": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]*$",
+      "astru": {
+        "class": "authority",
+        "does": "give the VM \"{services}\" a secret from your pontoon configuration",
+        "means": "Programs in the VM can read the secret, if a profile grants it.",
+        "without": "\"{services}\" starts without the secret."
+      }
+    },
+    "absolutePath": {
+      "type": "string",
+      "pattern": "^/"
+    },
+    "port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "environment": {
+      "description": "Takes precedence over the entries of env_file.",
+      "oneOf": [
+        {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+          },
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null"
+                ]
+              },
+              {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "attachment": {
+                        "type": "string",
+                        "pattern": "^[a-z0-9][a-z0-9_-]*$"
+                      },
+                      "output": {
+                        "enum": [
+                          "url",
+                          "ca_bundle_path"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "attachment",
+                      "output"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "attachment": {
+                        "type": "string",
+                        "pattern": "^[a-z0-9][a-z0-9_-]*$"
+                      },
+                      "output": {
+                        "const": "sentinel"
+                      },
+                      "binding": {
+                        "type": "string",
+                        "pattern": "^[a-z0-9][a-z0-9_-]*$"
+                      }
+                    },
+                    "required": [
+                      "attachment",
+                      "output",
+                      "binding"
+                    ],
+                    "additionalProperties": false
+                  }
+                ],
+                "description": "A value that is taken from an attachment at each launch: the URL of the proxy, the guest path of its CA certificate, or a sentinel that the proxy replaces with the bound secret."
+              }
+            ],
+            "astru": {
+              "class": "filesystem",
+              "does": "set the environment variable \"{name}\" in the VM \"{services}\"",
+              "means": "A value written as ${NAME} is copied from your own environment into the VM.",
+              "without": "\"{services}\" starts without that variable."
+            }
+          }
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "astru": {
+              "class": "filesystem",
+              "does": "set an environment variable in the VM \"{services}\"",
+              "means": "A name with no value, or a value written as ${NAME}, is copied from your own environment into the VM.",
+              "without": "\"{services}\" starts without that variable."
+            }
+          }
+        }
+      ]
+    },
+    "envFileEntry": {
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "required": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "astru": {
+        "class": "filesystem",
+        "does": "read these files on this machine and hand their contents to the VM \"{services}\"",
+        "means": "Whatever the files hold, passwords and tokens included, becomes visible inside the VM.",
+        "without": "\"{services}\" starts without those variables."
+      }
+    },
+    "mount": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "object",
+              "properties": {
+                "input": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9_-]*$"
+                }
+              },
+              "required": [
+                "input"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "volume": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9_-]*$"
+                }
+              },
+              "required": [
+                "volume"
+              ],
+              "additionalProperties": false
+            }
+          ],
+          "description": "The directory to mount: a host path, absolute or relative to this file; {volume: NAME}, a volume of the project; or {input: NAME}, an input of the project."
+        },
+        "target": {
+          "type": "string",
+          "pattern": "^/",
+          "description": "The guest directory to mount at. Without it, the target is /<project>/<name>, where <name> is the name of the volume or input, or the last component of the source."
+        },
+        "read_only": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "source",
+        "read_only"
+      ],
+      "additionalProperties": false,
+      "astru": {
+        "class": "filesystem",
+        "does": "share a folder on this machine with the VM \"{services}\"",
+        "means": "Programs in the VM can read everything in that folder, and change it unless it is read-only.",
+        "without": "\"{services}\" starts without that folder."
+      }
+    },
+    "networkAttachment": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ipv4_address": {
+              "type": "string",
+              "minLength": 1
+            },
+            "gateway": {
+              "type": "string",
+              "minLength": 1
+            },
+            "capture": {
+              "oneOf": [
+                {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "snaplen": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 1
+                    }
+                  },
+                  "required": [],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        }
+      ],
+      "astru": {
+        "class": "network",
+        "does": "put the VM \"{services}\" on the network \"{name}\"",
+        "means": "The VM can reach whatever that network reaches.",
+        "without": "\"{services}\" starts without that network."
+      }
+    },
+    "network": {
+      "type": "object",
+      "properties": {
+        "subnet": {
+          "type": "string",
+          "minLength": 1
+        },
+        "internal": {
+          "type": "boolean"
+        },
+        "link": {
+          "type": "boolean"
+        },
+        "egress": {
+          "type": "boolean"
+        },
+        "host": {
+          "type": "boolean",
+          "description": "Whether the network uses a bridge on the host. A host bridge requires CAP_NET_ADMIN."
+        }
+      },
+      "required": [],
+      "additionalProperties": false,
+      "not": {
+        "properties": {
+          "link": {
+            "const": true
+          },
+          "host": {
+            "const": true
+          }
+        },
+        "required": [
+          "link",
+          "host"
+        ]
+      },
+      "astru": {
+        "class": "network",
+        "does": "create the network \"{name}\" on this machine",
+        "means": "With host, egress or a subnet, pontoon adds bridges and firewall rules to this machine and may turn on packet forwarding for all of it.",
+        "without": "services that name this network cannot start."
+      }
+    },
+    "healthcheck": {
+      "type": "object",
+      "properties": {
+        "test": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          ]
+        },
+        "interval": {
+          "type": "string",
+          "minLength": 1
+        },
+        "timeout": {
+          "type": "string",
+          "minLength": 1
+        },
+        "retries": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "start_period": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "test"
+      ],
+      "additionalProperties": false,
+      "astru": {
+        "class": "execution",
+        "does": "run this check inside the VM \"{services}\"",
+        "means": "The command runs in the VM, not on this machine.",
+        "without": "\"{services}\" is treated as ready as soon as it boots."
+      }
+    },
+    "service": {
+      "type": "object",
+      "properties": {
+        "layers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "astru": {
+              "class": "execution",
+              "does": "build the VM \"{services}\" from this layer",
+              "means": "A layer can run commands in Docker on this machine while it builds, can copy files from this machine into the image, and decides what runs in the VM.",
+              "without": "\"{services}\" is built from its other layers, and cannot be built if it has none."
+            }
+          },
+          "minItems": 1
+        },
+        "alpine": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]+$",
+          "astru": {
+            "class": "execution",
+            "does": "build the VM \"{services}\" on this Alpine version",
+            "means": "It is written into the image build that Docker runs on this machine, and a layer that names its own Alpine version must name the same one.",
+            "without": "\"{services}\" is built on the Alpine version its layers name, else defaults.alpine, else pontoon's default."
+          }
+        },
+        "debian": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]+$",
+          "astru": {
+            "class": "execution",
+            "does": "build the VM \"{services}\" on this Debian release",
+            "means": "It is written into the image build that Docker runs on this machine, from debian:<release>-slim, and a layer that names its own base must name the same one.",
+            "without": "\"{services}\" is built on the base its layers name, else the one defaults names, else Alpine."
+          }
+        },
+        "memory": {
+          "type": "string",
+          "minLength": 1,
+          "astru": {
+            "class": "cosmetic"
+          }
+        },
+        "cpus": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64,
+          "astru": {
+            "class": "cosmetic"
+          }
+        },
+        "vsock": {
+          "type": "boolean",
+          "astru": {
+            "class": "network",
+            "does": "give the VM \"{services}\" a direct channel to this machine (vsock)",
+            "means": "Programs in the VM can connect to vsock listeners on this machine.",
+            "without": "\"{services}\" starts without the channel."
+          }
+        },
+        "console": {
+          "type": "object",
+          "properties": {
+            "user": {
+              "type": "string",
+              "pattern": "^[a-z_][a-z0-9_-]{0,31}$",
+              "description": "Defaults to root."
+            },
+            "workdir": {
+              "type": "string",
+              "pattern": "^/[A-Za-z0-9._+@/-]+$"
+            }
+          },
+          "required": [],
+          "additionalProperties": false,
+          "description": "The shell that `pontoon console` opens on the serial console.",
+          "astru": {
+            "class": "execution",
+            "does": "set who and where `pontoon console` logs in to the VM \"{services}\"",
+            "means": "It applies inside the VM, not on this machine.",
+            "without": "the console uses the defaults."
+          }
+        },
+        "boot": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": "\\S",
+                "description": "A command; its window is named for its program.",
+                "astru": {
+                  "class": "execution",
+                  "does": "run this command at boot in the VM \"{services}\"",
+                  "means": "It runs inside the VM as the console user, not on this machine.",
+                  "without": "\"{services}\" opens no windows at boot."
+                }
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_.-]{1,32}$",
+                    "astru": {
+                      "class": "execution",
+                      "does": "name a boot window in the VM \"{services}\"",
+                      "means": "It is a label inside the VM, not on this machine.",
+                      "without": "the window cannot be opened; a named window needs one."
+                    }
+                  },
+                  "run": {
+                    "type": "string",
+                    "pattern": "\\S",
+                    "astru": {
+                      "class": "execution",
+                      "does": "run this command at boot in the VM \"{services}\"",
+                      "means": "It runs inside the VM as the console user, not on this machine.",
+                      "without": "\"{services}\" opens no windows at boot."
+                    }
+                  }
+                },
+                "required": [
+                  "name",
+                  "run"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "description": "Commands run at boot, each in a window of the console's tmux session, as the console user in its workdir."
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535
+              },
+              {
+                "type": "string",
+                "pattern": "^((\\[[0-9A-Fa-f:.]+\\]|[0-9.]+):)?([0-9]{1,5}:)?[0-9]{1,5}$"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "target": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535,
+                    "description": "The guest TCP port."
+                  },
+                  "published": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535,
+                    "description": "The host port. Defaults to the value of target."
+                  },
+                  "host_ip": {
+                    "type": "string",
+                    "description": "Defaults to 127.0.0.1."
+                  }
+                },
+                "required": [
+                  "target"
+                ],
+                "additionalProperties": false
+              }
+            ],
+            "astru": {
+              "class": "network",
+              "does": "open a port on this machine that leads into the VM \"{services}\"",
+              "means": "Other programs on this machine can connect to it; so can other machines, unless it is bound to 127.0.0.1.",
+              "without": "\"{services}\" starts, and that port is not reachable from this machine."
+            }
+          },
+          "description": "The guest TCP ports that are published on the host. An entry is PORT, HOST_PORT:PORT, HOST_IP:HOST_PORT:PORT or an object."
+        },
+        "kernel_args": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1,
+            "not": {
+              "enum": [
+                "console",
+                "net.ifnames",
+                "rdinit",
+                "net.hostname",
+                "net.ip",
+                "net.gw",
+                "mount.9p",
+                "mount.seed",
+                "pontoon.ports",
+                "console.user",
+                "console.dir"
+              ]
+            }
+          },
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ],
+            "astru": {
+              "class": "execution",
+              "does": "pass the argument \"{name}\" to the kernel of the VM \"{services}\"",
+              "means": "It changes how the VM boots.",
+              "without": "\"{services}\" boots without it."
+            }
+          },
+          "description": "Parameters that pontoon sets itself are not permitted."
+        },
+        "networks": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]*$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/networkAttachment"
+          }
+        },
+        "environment": {
+          "$ref": "#/$defs/environment"
+        },
+        "env_file": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/envFileEntry"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/envFileEntry"
+              }
+            }
+          ]
+        },
+        "healthcheck": {
+          "$ref": "#/$defs/healthcheck"
+        },
+        "depends_on": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]*$"
+              }
+            },
+            {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]*$"
+              },
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "condition": {
+                    "enum": [
+                      "service_started",
+                      "service_healthy"
+                    ]
+                  }
+                },
+                "required": [
+                  "condition"
+                ],
+                "additionalProperties": false
+              }
+            }
+          ],
+          "astru": {
+            "class": "cosmetic"
+          }
+        },
+        "secrets": {
+          "description": "The credentials that the service requests, by name. Only a profile in the global configuration can grant a credential.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/name"
+          },
+          "uniqueItems": true
+        },
+        "mounts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/mount"
+          }
+        },
+        "scratch": {
+          "type": "object",
+          "properties": {
+            "size": {
+              "type": "string",
+              "pattern": "^[0-9]+[mMgG]?$",
+              "description": "Up to this many bytes (512m, 30g), 64m to 16t. Host space is taken only as the VM writes."
+            },
+            "target": {
+              "type": "string",
+              "pattern": "^/[A-Za-z0-9._+@/-]+$",
+              "description": "The guest directory it is mounted at, owned by the pontoon user."
+            }
+          },
+          "required": [
+            "size",
+            "target"
+          ],
+          "additionalProperties": false,
+          "description": "A disk on this machine's storage for the VM's working data, empty at every boot and deleted at down, so data need not fit in the VM's RAM.",
+          "astru": {
+            "class": "filesystem",
+            "does": "give the VM \"{services}\" an empty disk on this machine at every boot",
+            "means": "pontoon creates a file of up to this size in its state directory, which grows as the VM writes, and deletes it at down.",
+            "without": "\"{services}\" keeps all its files in its RAM."
+          }
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]*$",
+            "astru": {
+              "class": "authority",
+              "does": "let the VM \"{services}\" use one of the project's connections to a shared project",
+              "means": "The VM can reach the service that project exports, with the credentials that project holds.",
+              "without": "\"{services}\" starts without that connection."
+            }
+          },
+          "uniqueItems": true,
+          "description": "Names of top-level attachments."
+        }
+      },
+      "required": [
+        "layers"
+      ],
+      "additionalProperties": false
+    },
+    "attachment": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]*$"
+        },
+        "export": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]*$"
+        },
+        "start": {
+          "const": "if-needed"
+        },
+        "intercept": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(\\*\\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"
+          },
+          "minItems": 1,
+          "uniqueItems": true,
+          "description": "The hosts whose HTTPS an http-proxy export decrypts and reads for this attachment, each a host or *.suffix; every other tunnel passes unread. Must cover each credential the attachment is granted; an attachment with credentials has no unread tunnel. Without it, every tunnel is read."
+        }
+      },
+      "required": [
+        "project",
+        "export"
+      ],
+      "additionalProperties": false,
+      "astru": {
+        "class": "authority",
+        "does": "connect this project to a shared project, as \"{name}\"",
+        "means": "Its VMs can reach a service that project exports, with the credentials that project holds.",
+        "without": "services that use this connection cannot start."
+      }
+    },
+    "export": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "http-proxy"
+        },
+        "service": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]*$"
+        },
+        "port": {
+          "$ref": "#/$defs/port",
+          "description": "Defaults to 3128."
+        },
+        "network": {
+          "type": "object",
+          "properties": {
+            "isolation": {
+              "const": "per-attachment"
+            },
+            "access": {
+              "const": "proxy-only"
+            },
+            "subnet": {
+              "type": "string",
+              "pattern": "^[0-9.]+/(1[6-9]|2[0-8])$",
+              "description": "Defaults to 10.254.0.0/24."
+            }
+          },
+          "required": [],
+          "additionalProperties": false,
+          "description": "The segment between the proxy and its consumers."
+        },
+        "credentials": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]*$"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "description": "The host and header in which the proxy places the bound secret.",
+            "properties": {
+              "host": {
+                "type": "string",
+                "pattern": "^(\\*\\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$",
+                "description": "A host, or *.suffix for the subdomains of suffix."
+              },
+              "port": {
+                "$ref": "#/$defs/port",
+                "description": "Defaults to 443."
+              },
+              "header": {
+                "type": "string",
+                "minLength": 1
+              },
+              "scheme": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Text that precedes the secret in the header, as in Bearer <secret>."
+              }
+            },
+            "required": [
+              "host",
+              "header"
+            ],
+            "additionalProperties": false
+          },
+          "description": "The credentials that a profile may bind to secrets for the consumers of this export."
+        }
+      },
+      "required": [
+        "type",
+        "service"
+      ],
+      "additionalProperties": false,
+      "description": "Its service must include the stdlib http-proxy layer.",
+      "astru": {
+        "class": "authority",
+        "does": "offer a service to other projects, as the export \"{name}\"",
+        "means": "Projects a profile grants it to connect through it, and it adds the credentials listed here to their requests.",
+        "without": "projects attached to it cannot start."
+      }
+    }
+  }
+}

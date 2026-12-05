@@ -1,0 +1,92 @@
+# yaml-language-server: $schema=../../schemas/project.schema.json
+build:
+  directory: ../../target/examples/agent-sandbox
+
+defaults:
+  alpine: "3.21"
+
+networks:
+  # The agent's network; agent's only peer is gateway. internal matters only
+  # with host: true, where it keeps the host's address off the bridge.
+  sandbox:
+    subnet: 10.20.10.0/24
+    internal: true
+  # The stand-in for the internet: inet and gateway's outside address. No
+  # egress, so nothing in the example reaches the real internet.
+  wan:
+    subnet: 10.20.11.0/24
+    internal: true
+
+services:
+  # The coding agent's VM. Its sandbox attachment is captured: the pcap holds
+  # everything it sends, still encrypted, beside gateway's decrypted log.
+  agent:
+    memory: 58m
+    cpus: 1
+    layers:
+      - agent
+    networks:
+      sandbox:
+        ipv4_address: 10.20.10.10
+        gateway: 10.20.10.1
+        capture: true
+    environment:
+      NAMESERVER: 10.20.10.1
+      # The agent layer adds gateway's CA to Alpine's bundle at boot. OpenSSL
+      # and curl read the bundle; these point the runtimes that keep their own.
+      SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
+      REQUESTS_CA_BUNDLE: /etc/ssl/certs/ca-certificates.crt
+      NODE_EXTRA_CA_CERTS: /usr/local/share/ca-certificates/sandbox-ca.crt
+    kernel_args:
+      svc.pre: agent
+    healthcheck:
+      test: ip route show default | grep -q 'via 10.20.10.1 ' && grep -q '^nameserver 10.20.10.1$$' /etc/resolv.conf
+      interval: 1s
+      timeout: 3s
+      retries: 5
+      start_period: 1s
+
+  # The policy: egress (svc.pre) installs the firewall before anything starts;
+  # gateway (svc.start) runs the allowlisting resolver and the TLS-decrypting
+  # proxy. Both log to the console, so `pontoon logs gateway` shows them.
+  gateway:
+    memory: 56m
+    cpus: 1
+    layers:
+      - egress
+      - gateway
+    networks:
+      sandbox:
+        ipv4_address: 10.20.10.1
+      wan:
+        ipv4_address: 10.20.11.1
+    environment:
+      AGENT_IFACE: eth0
+    kernel_args:
+      svc.pre: egress
+      svc.start: gateway
+    healthcheck:
+      test: nc -z 10.20.10.1 53 && nc -z 10.20.10.1 443
+      interval: 1s
+      timeout: 3s
+      retries: 5
+      start_period: 1s
+
+  # Two HTTPS sites, allowed.test and denied.test, with certificates from a
+  # "public" CA that gateway trusts upstream. No route to the sandbox network.
+  inet:
+    memory: 52m
+    cpus: 1
+    layers:
+      - inet
+    networks:
+      wan:
+        ipv4_address: 10.20.11.10
+    kernel_args:
+      svc.start: inet
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "443"]
+      interval: 1s
+      timeout: 3s
+      retries: 5
+      start_period: 1s

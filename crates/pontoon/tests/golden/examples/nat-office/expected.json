@@ -1,0 +1,367 @@
+{
+  "config": {
+    "name": "nat-office",
+    "profile": null,
+    "mapping": null,
+    "defaults": {
+      "alpine": "3.21",
+      "kernel": "{kernel}/vmlinuz"
+    },
+    "networks": {
+      "lan": {
+        "subnet": "10.20.3.0/24",
+        "internal": true
+      },
+      "wan": {
+        "subnet": "10.20.4.0/24"
+      }
+    },
+    "services": {
+      "client": {
+        "memory": "64m",
+        "cpus": 1,
+        "layers": [
+          "client"
+        ],
+        "networks": {
+          "lan": {
+            "ipv4_address": "10.20.3.10",
+            "gateway": "10.20.3.1"
+          }
+        },
+        "healthcheck": {
+          "test": "ip route show default | grep -q 'via 10.20.3.1 '",
+          "interval": 1,
+          "timeout": 3,
+          "retries": 5,
+          "start_period": 1
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/nat-office"
+        }
+      },
+      "router": {
+        "memory": "64m",
+        "cpus": 1,
+        "layers": [
+          "router"
+        ],
+        "networks": {
+          "lan": {
+            "ipv4_address": "10.20.3.1",
+            "capture": {
+              "snaplen": null
+            }
+          },
+          "wan": {
+            "ipv4_address": "10.20.4.1",
+            "capture": {
+              "snaplen": null
+            }
+          }
+        },
+        "kernel_args": {
+          "svc.pre": "router"
+        },
+        "healthcheck": {
+          "test": "test \"$(cat /proc/sys/net/ipv4/ip_forward)\" = 1 && iptables -t nat -C POSTROUTING -o eth1 -j MASQUERADE",
+          "interval": 1,
+          "timeout": 3,
+          "retries": 5,
+          "start_period": 1
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/nat-office",
+          "WAN_IFACE": "eth1"
+        }
+      },
+      "inet": {
+        "memory": "64m",
+        "cpus": 1,
+        "layers": [
+          "inet"
+        ],
+        "networks": {
+          "wan": {
+            "ipv4_address": "10.20.4.10",
+            "capture": {
+              "snaplen": null
+            }
+          }
+        },
+        "kernel_args": {
+          "svc.start": "inet"
+        },
+        "healthcheck": {
+          "test": "wget -qO- http://127.0.0.1/",
+          "interval": 1,
+          "timeout": 3,
+          "retries": 5,
+          "start_period": 1
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/nat-office"
+        }
+      }
+    },
+    "secrets": {},
+    "build": {
+      "directory": "../../target/examples/nat-office"
+    },
+    "vsock": {}
+  },
+  "plan": {
+    "project": "nat-office",
+    "cid_base": 3,
+    "launch_order": [
+      [
+        "client",
+        "router",
+        "inet"
+      ]
+    ],
+    "links": {},
+    "bridges": {},
+    "switches": {},
+    "vms": {
+      "client": {
+        "index": 0,
+        "cid": 3,
+        "interfaces": [
+          {
+            "network": "lan",
+            "mac": "52:54:00:00:00:00",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=client net.ip=eth0:10.20.3.10/24 net.gw=10.20.3.1",
+        "env_sha256": "44bc2fd99a6328b3d732506669d4e1ce8b205cf6d9a19f41a45ed96a93983419"
+      },
+      "router": {
+        "index": 1,
+        "cid": 4,
+        "interfaces": [
+          {
+            "network": "lan",
+            "mac": "52:54:00:00:01:00",
+            "tap": null
+          },
+          {
+            "network": "wan",
+            "mac": "52:54:00:00:01:01",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=router net.ip=eth0:10.20.3.1/24,eth1:10.20.4.1/24 svc.pre=router",
+        "env_sha256": "d7619095cd09d392178619462bccd64b71fd081d50d1cf60fdae9ac9ccc98d71"
+      },
+      "inet": {
+        "index": 2,
+        "cid": 5,
+        "interfaces": [
+          {
+            "network": "wan",
+            "mac": "52:54:00:00:02:00",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=inet net.ip=eth0:10.20.4.10/24 svc.start=inet",
+        "env_sha256": "44bc2fd99a6328b3d732506669d4e1ce8b205cf6d9a19f41a45ed96a93983419"
+      }
+    }
+  },
+  "qemu": {
+    "client": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.nat-office.client",
+      "-pidfile",
+      "{run_root}/nat-office/client/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "64",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/../../target/examples/nat-office/initrd-client.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/nat-office/client/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/nat-office/client/console.sock,server=on,wait=off,logfile={state_root}/nat-office/client/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/nat-office/client/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/nat-office/client/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/nat-office/client/net0.sock,remote.type=unix,remote.path={run_root}/nat-office/router/net0.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:00:00",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=client net.ip=eth0:10.20.3.10/24 net.gw=10.20.3.1"
+    ],
+    "router": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.nat-office.router",
+      "-pidfile",
+      "{run_root}/nat-office/router/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "64",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/../../target/examples/nat-office/initrd-router.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/nat-office/router/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/nat-office/router/console.sock,server=on,wait=off,logfile={state_root}/nat-office/router/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/nat-office/router/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/nat-office/router/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/nat-office/router/net0.sock,remote.type=unix,remote.path={run_root}/nat-office/client/net0.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:01:00",
+      "-object",
+      "filter-dump,id=capture0,netdev=net0,file={run_root}/nat-office/router/cap0.pipe,maxlen=65536",
+      "-netdev",
+      "dgram,id=net1,local.type=unix,local.path={run_root}/nat-office/router/net1.sock,remote.type=unix,remote.path={run_root}/nat-office/inet/net0.sock",
+      "-device",
+      "virtio-net-device,netdev=net1,mac=52:54:00:00:01:01",
+      "-object",
+      "filter-dump,id=capture1,netdev=net1,file={run_root}/nat-office/router/cap1.pipe,maxlen=65536",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=router net.ip=eth0:10.20.3.1/24,eth1:10.20.4.1/24 svc.pre=router"
+    ],
+    "inet": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.nat-office.inet",
+      "-pidfile",
+      "{run_root}/nat-office/inet/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "64",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/../../target/examples/nat-office/initrd-inet.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/nat-office/inet/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/nat-office/inet/console.sock,server=on,wait=off,logfile={state_root}/nat-office/inet/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/nat-office/inet/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/nat-office/inet/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/nat-office/inet/net0.sock,remote.type=unix,remote.path={run_root}/nat-office/router/net1.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:02:00",
+      "-object",
+      "filter-dump,id=capture0,netdev=net0,file={run_root}/nat-office/inet/cap0.pipe,maxlen=65536",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=inet net.ip=eth0:10.20.4.10/24 svc.start=inet"
+    ]
+  },
+  "env": {
+    "client": [
+      "export PONTOON_PROJECT_DIR='/nat-office'"
+    ],
+    "router": [
+      "export PONTOON_PROJECT_DIR='/nat-office'",
+      "export WAN_IFACE='eth1'"
+    ],
+    "inet": [
+      "export PONTOON_PROJECT_DIR='/nat-office'"
+    ]
+  },
+  "dockerfile": {
+    "client": [
+      "FROM alpine:3.21",
+      "RUN mkdir -p /mnt/share /svc && adduser -D pontoon",
+      "RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\",
+      "        apk -U upgrade --cache-dir=/var/cache/apk",
+      "COPY --chmod=755 init /init",
+      "COPY --chmod=755 pontoon-agent /sbin/pontoon-agent"
+    ],
+    "router": [
+      "FROM alpine:3.21",
+      "RUN mkdir -p /mnt/share /svc && adduser -D pontoon",
+      "RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\",
+      "        apk -U upgrade --cache-dir=/var/cache/apk && \\",
+      "        apk add --cache-dir=/var/cache/apk \\",
+      "        iptables",
+      "COPY --chmod=755 services/router/start.sh /svc/router/start.sh",
+      "COPY --chmod=755 init /init",
+      "COPY --chmod=755 pontoon-agent /sbin/pontoon-agent"
+    ],
+    "inet": [
+      "FROM alpine:3.21",
+      "RUN mkdir -p /mnt/share /svc && adduser -D pontoon",
+      "RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\",
+      "        apk -U upgrade --cache-dir=/var/cache/apk && \\",
+      "        apk add --cache-dir=/var/cache/apk \\",
+      "        busybox-extras",
+      "COPY --chmod=755 services/inet/start.sh /svc/inet/start.sh",
+      "COPY --chmod=755 init /init",
+      "COPY --chmod=755 pontoon-agent /sbin/pontoon-agent"
+    ]
+  }
+}

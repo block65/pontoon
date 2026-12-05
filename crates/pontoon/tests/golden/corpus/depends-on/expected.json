@@ -1,0 +1,464 @@
+{
+  "config": {
+    "name": "depends-on",
+    "profile": null,
+    "mapping": null,
+    "defaults": {
+      "kernel": "{kernel}/vmlinuz"
+    },
+    "networks": {
+      "lan": {
+        "subnet": "10.34.0.0/24"
+      }
+    },
+    "services": {
+      "web": {
+        "layers": [
+          "base"
+        ],
+        "networks": {
+          "lan": {
+            "ipv4_address": "10.34.0.30"
+          }
+        },
+        "depends_on": {
+          "db": {
+            "condition": "service_started"
+          },
+          "cache": {
+            "condition": "service_started"
+          }
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/depends-on"
+        }
+      },
+      "db": {
+        "layers": [
+          "base"
+        ],
+        "networks": {
+          "lan": {
+            "ipv4_address": "10.34.0.10"
+          }
+        },
+        "healthcheck": {
+          "test": "pg_isready",
+          "interval": 10,
+          "timeout": 5,
+          "retries": 3,
+          "start_period": 0
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/depends-on"
+        }
+      },
+      "cache": {
+        "layers": [
+          "base"
+        ],
+        "networks": {
+          "lan": {
+            "ipv4_address": "10.34.0.20"
+          }
+        },
+        "depends_on": {
+          "db": {
+            "condition": "service_healthy"
+          }
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/depends-on"
+        }
+      },
+      "worker": {
+        "layers": [
+          "base"
+        ],
+        "networks": {
+          "lan": {
+            "ipv4_address": "10.34.0.40"
+          }
+        },
+        "depends_on": {
+          "db": {
+            "condition": "service_started"
+          },
+          "web": {
+            "condition": "service_started"
+          }
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/depends-on"
+        }
+      },
+      "standalone": {
+        "layers": [
+          "base"
+        ],
+        "networks": {
+          "lan": {
+            "ipv4_address": "10.34.0.50"
+          }
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/depends-on"
+        }
+      }
+    },
+    "secrets": {},
+    "build": {},
+    "vsock": {}
+  },
+  "plan": {
+    "project": "depends-on",
+    "cid_base": 3,
+    "launch_order": [
+      [
+        "db",
+        "standalone"
+      ],
+      [
+        "cache"
+      ],
+      [
+        "web"
+      ],
+      [
+        "worker"
+      ]
+    ],
+    "links": {},
+    "bridges": {},
+    "switches": {
+      "lan": [
+        "__switch",
+        "depends-on",
+        "lan",
+        "{run_root}/depends-on/.net",
+        "--",
+        "{run_root}/depends-on/web/net0.sock",
+        "{run_root}/depends-on/db/net0.sock",
+        "{run_root}/depends-on/cache/net0.sock",
+        "{run_root}/depends-on/worker/net0.sock",
+        "{run_root}/depends-on/standalone/net0.sock"
+      ]
+    },
+    "vms": {
+      "web": {
+        "index": 0,
+        "cid": 3,
+        "interfaces": [
+          {
+            "network": "lan",
+            "mac": "52:54:00:00:00:00",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=web net.ip=eth0:10.34.0.30/24",
+        "env_sha256": "8026265d39ab605be8e8cce4b8c8a85b46cc11d6e31f4672812236a65a0b0ccf"
+      },
+      "db": {
+        "index": 1,
+        "cid": 4,
+        "interfaces": [
+          {
+            "network": "lan",
+            "mac": "52:54:00:00:01:00",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=db net.ip=eth0:10.34.0.10/24",
+        "env_sha256": "8026265d39ab605be8e8cce4b8c8a85b46cc11d6e31f4672812236a65a0b0ccf"
+      },
+      "cache": {
+        "index": 2,
+        "cid": 5,
+        "interfaces": [
+          {
+            "network": "lan",
+            "mac": "52:54:00:00:02:00",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=cache net.ip=eth0:10.34.0.20/24",
+        "env_sha256": "8026265d39ab605be8e8cce4b8c8a85b46cc11d6e31f4672812236a65a0b0ccf"
+      },
+      "worker": {
+        "index": 3,
+        "cid": 6,
+        "interfaces": [
+          {
+            "network": "lan",
+            "mac": "52:54:00:00:03:00",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=worker net.ip=eth0:10.34.0.40/24",
+        "env_sha256": "8026265d39ab605be8e8cce4b8c8a85b46cc11d6e31f4672812236a65a0b0ccf"
+      },
+      "standalone": {
+        "index": 4,
+        "cid": 7,
+        "interfaces": [
+          {
+            "network": "lan",
+            "mac": "52:54:00:00:04:00",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=standalone net.ip=eth0:10.34.0.50/24",
+        "env_sha256": "8026265d39ab605be8e8cce4b8c8a85b46cc11d6e31f4672812236a65a0b0ccf"
+      }
+    }
+  },
+  "qemu": {
+    "web": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.depends-on.web",
+      "-pidfile",
+      "{run_root}/depends-on/web/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "256",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/vm/build/initrd-web.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/depends-on/web/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/depends-on/web/console.sock,server=on,wait=off,logfile={state_root}/depends-on/web/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/depends-on/web/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/depends-on/web/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/depends-on/web/net0.sock,remote.type=unix,remote.path={run_root}/depends-on/.net/lan.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:00:00",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=web net.ip=eth0:10.34.0.30/24"
+    ],
+    "db": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.depends-on.db",
+      "-pidfile",
+      "{run_root}/depends-on/db/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "256",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/vm/build/initrd-db.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/depends-on/db/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/depends-on/db/console.sock,server=on,wait=off,logfile={state_root}/depends-on/db/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/depends-on/db/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/depends-on/db/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/depends-on/db/net0.sock,remote.type=unix,remote.path={run_root}/depends-on/.net/lan.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:01:00",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=db net.ip=eth0:10.34.0.10/24"
+    ],
+    "cache": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.depends-on.cache",
+      "-pidfile",
+      "{run_root}/depends-on/cache/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "256",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/vm/build/initrd-cache.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/depends-on/cache/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/depends-on/cache/console.sock,server=on,wait=off,logfile={state_root}/depends-on/cache/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/depends-on/cache/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/depends-on/cache/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/depends-on/cache/net0.sock,remote.type=unix,remote.path={run_root}/depends-on/.net/lan.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:02:00",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=cache net.ip=eth0:10.34.0.20/24"
+    ],
+    "worker": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.depends-on.worker",
+      "-pidfile",
+      "{run_root}/depends-on/worker/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "256",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/vm/build/initrd-worker.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/depends-on/worker/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/depends-on/worker/console.sock,server=on,wait=off,logfile={state_root}/depends-on/worker/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/depends-on/worker/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/depends-on/worker/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/depends-on/worker/net0.sock,remote.type=unix,remote.path={run_root}/depends-on/.net/lan.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:03:00",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=worker net.ip=eth0:10.34.0.40/24"
+    ],
+    "standalone": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.depends-on.standalone",
+      "-pidfile",
+      "{run_root}/depends-on/standalone/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "256",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/vm/build/initrd-standalone.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/depends-on/standalone/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/depends-on/standalone/console.sock,server=on,wait=off,logfile={state_root}/depends-on/standalone/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/depends-on/standalone/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/depends-on/standalone/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/depends-on/standalone/net0.sock,remote.type=unix,remote.path={run_root}/depends-on/.net/lan.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:04:00",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=standalone net.ip=eth0:10.34.0.50/24"
+    ]
+  },
+  "env": {
+    "web": [
+      "export PONTOON_PROJECT_DIR='/depends-on'"
+    ],
+    "db": [
+      "export PONTOON_PROJECT_DIR='/depends-on'"
+    ],
+    "cache": [
+      "export PONTOON_PROJECT_DIR='/depends-on'"
+    ],
+    "worker": [
+      "export PONTOON_PROJECT_DIR='/depends-on'"
+    ],
+    "standalone": [
+      "export PONTOON_PROJECT_DIR='/depends-on'"
+    ]
+  }
+}

@@ -1,0 +1,13 @@
+networks:
+  wire:
+    link: true
+    egress: true
+services:
+  a:
+    layers: [base]
+    networks:
+      wire:
+  b:
+    layers: [base]
+    networks:
+      wire:

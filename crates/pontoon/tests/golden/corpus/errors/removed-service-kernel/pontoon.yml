@@ -1,0 +1,4 @@
+services:
+  vm:
+    layers: [base]
+    kernel: ./other-vmlinuz

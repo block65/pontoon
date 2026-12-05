@@ -1,0 +1,5 @@
+{
+  "error": [
+    "error: invalid project name '-lead' from name:: must be lowercase letters, digits, '-' or '_', starting with a letter or digit"
+  ]
+}

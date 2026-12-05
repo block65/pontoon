@@ -1,0 +1,212 @@
+{
+  "$schema": "https://github.com/block65/astru/schemas/meta.schema.json",
+  "title": "Pontoon global configuration",
+  "description": "The schema for pontoon's global configuration file, config.yml.",
+  "type": "object",
+  "properties": {
+    "version": {
+      "const": 1,
+      "astru": {
+        "class": "cosmetic"
+      }
+    },
+    "secrets": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9_-]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "minProperties": 1,
+        "maxProperties": 1,
+        "additionalProperties": false,
+        "properties": {
+          "keychain": {
+            "description": "Read the credential from the desktop keychain. The keychain item must match these attributes.",
+            "type": "object",
+            "minProperties": 1,
+            "propertyNames": {
+              "type": "string",
+              "minLength": 1,
+              "not": {
+                "enum": [
+                  "application"
+                ]
+              },
+              "pattern": "^[^-]"
+            },
+            "additionalProperties": {
+              "type": [
+                "string",
+                "number",
+                "boolean"
+              ],
+              "pattern": "^[^-]"
+            }
+          },
+          "file": {
+            "description": "Read the credential from this file. A leading ~/ refers to the home directory of the owner.",
+            "type": "string",
+            "pattern": "^(/|~/)"
+          },
+          "environment": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+            "description": "Read the credential from this environment variable."
+          }
+        },
+        "astru": {
+          "class": "authority",
+          "does": "say where the secret \"{name}\" comes from on this machine",
+          "means": "pontoon fetches the value from there and hands it to whatever a profile grants it to.",
+          "without": "anything granted that secret starts without it."
+        }
+      },
+      "description": "Credentials, such as API keys and tokens, that the host can pass to VMs. Each entry names one credential and says where pontoon reads it from."
+    },
+    "profiles": {
+      "description": "The host selects one profile for each run.",
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9_-]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "grants": {
+            "description": "The credentials that a project under this profile may receive. Each key is the name under which a service requests the credential.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]*$"
+            },
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "secret": {
+                  "description": "The credential to pass: a key under the top-level secrets.",
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9_-]*$"
+                }
+              },
+              "required": [
+                "secret"
+              ],
+              "additionalProperties": false,
+              "astru": {
+                "class": "authority",
+                "does": "let projects run under the profile \"{profiles}\" receive a secret, as \"{name}\"",
+                "means": "A service in such a project that asks for \"{name}\" gets the secret named here.",
+                "without": "services that ask for it start without it."
+              }
+            }
+          },
+          "attachments": {
+            "description": "Keyed by <project>.<export>.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]*\\.[a-z0-9][a-z0-9_-]*$"
+            },
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "bindings": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9_-]*$"
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9_-]*$"
+                  },
+                  "description": "Maps each credential of the export to a key under the top-level secrets."
+                }
+              },
+              "required": [],
+              "additionalProperties": false,
+              "astru": {
+                "class": "authority",
+                "does": "let projects run under the profile \"{profiles}\" attach to the export \"{name}\"",
+                "means": "Those projects can connect through that export, which adds the secrets bound here to their requests.",
+                "without": "projects under that profile cannot attach to it."
+              }
+            }
+          }
+        },
+        "additionalProperties": false,
+        "description": "A project cannot select a profile or extend its grants."
+      }
+    },
+    "projects": {
+      "description": "A definition runs only as an instance that an entry under directories creates. Relative paths in a definition resolve from the directory of this file.",
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9_-]*$"
+      },
+      "additionalProperties": {
+        "$ref": "project.schema.json"
+      }
+    },
+    "directories": {
+      "description": "A mapping applies to the directory and everything below it, and the nearest mapped ancestor takes precedence. A key may contain one * in its last component; each matching directory then maps to its own instance.",
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^(/|~/|~$)",
+        "description": "A leading ~/ refers to the home directory of the owner."
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "description": "A key under projects.",
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]*$"
+          },
+          "instance": {
+            "description": "The project name of the instance, unique across mappings. In a pattern mapping, {name} stands for the part that * matched.",
+            "type": "string",
+            "pattern": "^[a-z0-9{][a-z0-9_{}-]*$"
+          },
+          "profile": {
+            "description": "A key under profiles. Without it, the instance receives no grants.",
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]*$"
+          },
+          "inputs": {
+            "description": "A value for each input that the project definition declares.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]*$"
+            },
+            "additionalProperties": {
+              "description": "A leading ~/ refers to the home directory of the owner. In a pattern mapping, {dir} stands for the matched directory.",
+              "type": "string",
+              "pattern": "^(/|~/|\\{dir\\})"
+            }
+          }
+        },
+        "required": [
+          "project"
+        ],
+        "additionalProperties": false,
+        "astru": {
+          "class": "authority",
+          "does": "take over what pontoon does in the folder {name}",
+          "means": "pontoon run there, or anywhere under it, starts the project named here with the named profile's secrets, and ignores a pontoon.yml in the folder.",
+          "without": "pontoon run there looks for a pontoon.yml instead."
+        }
+      }
+    }
+  },
+  "required": [
+    "version"
+  ],
+  "additionalProperties": false
+}

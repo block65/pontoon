@@ -1,0 +1,416 @@
+//! The flows the proxy can tell its clients about: the most recent requests
+//! with their headers, and their bodies when capture is on, held in memory
+//! within a fixed budget and announced to every subscriber as they change.
+//! Nothing here is written to the log, and a credential the proxy put into a
+//! request is never held: its header is recorded as a note naming the binding.
+
+use std::collections::VecDeque;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use hyper::HeaderMap;
+use hyper::body::Bytes;
+use hyper::header::HeaderName;
+use pontoon_proxy_proto::{
+    Body, Direction, Flow, Header, Outcome, Progress, ServerMessage, Trimmed, VERSION, Welcome,
+    encode, event,
+};
+use tokio::sync::mpsc;
+use tracing::warn;
+
+use crate::Ident;
+
+/// Most of one body held; what follows is counted, not kept.
+pub const BODY_MAX: usize = 2 * 1024 * 1024;
+/// The smallest budget: room for a few flows with both bodies at [`BODY_MAX`].
+pub const BUDGET_MIN: usize = 4 * BODY_MAX;
+/// Most flows held, whatever they cost.
+const FLOWS_MAX: usize = 5000;
+/// Events a subscriber may fall behind by before its subscription ends.
+const SUBSCRIBER_BACKLOG: usize = 1024;
+
+/// `map` as clients see it. Each header in `held` carries a credential the
+/// proxy put there: it is shown as a note naming its binding, never its value.
+#[must_use]
+pub fn headers(map: &HeaderMap, held: &[(HeaderName, String)]) -> Vec<Header> {
+    map.iter()
+        .map(|(name, value)| Header {
+            name: name.as_str().to_owned(),
+            value: held.iter().find(|(header, _)| header == name).map_or_else(
+                || String::from_utf8_lossy(value.as_bytes()).into_owned(),
+                |(_, binding)| format!("(credential {binding}, held by the proxy)"),
+            ),
+        })
+        .collect()
+}
+
+/// A request as it enters the store: forwarded, or refused with `denied`.
+pub struct Record<'a> {
+    pub ident: &'a Ident,
+    /// The flow's number in the log; a refused request has none.
+    pub flow_id: Option<u64>,
+    pub method: &'a str,
+    pub scheme: Option<&'static str>,
+    pub host: Option<&'a str>,
+    pub port: Option<u16>,
+    /// The path and query.
+    pub path: Option<&'a str>,
+    pub headers: Vec<Header>,
+    /// The status and reason of a refusal.
+    pub denied: Option<(u16, &'static str)>,
+}
+
+/// A flow as clients see it, and what is held of its bodies.
+struct Held {
+    flow: Flow,
+    request: Vec<u8>,
+    response: Vec<u8>,
+    /// Bytes of headers and bodies held, counted against the budget.
+    cost: usize,
+}
+
+impl Held {
+    fn data_mut(&mut self, direction: Direction) -> (&mut Body, &mut Vec<u8>) {
+        match direction {
+            Direction::Request => (&mut self.flow.request, &mut self.request),
+            Direction::Response => (&mut self.flow.response, &mut self.response),
+        }
+    }
+}
+
+fn headers_cost(headers: &[Header]) -> usize {
+    headers
+        .iter()
+        .map(|header| header.name.len() + header.value.len())
+        .sum()
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+struct Store {
+    /// Oldest first; identifiers ascend.
+    flows: VecDeque<Held>,
+    next_id: u64,
+    revision: u64,
+    cost: usize,
+    /// Each subscriber's queue of frames.
+    subscribers: Vec<mpsc::Sender<Bytes>>,
+}
+
+impl Store {
+    fn find(&mut self, id: u64) -> Option<&mut Held> {
+        let at = self
+            .flows
+            .binary_search_by_key(&id, |held| held.flow.id)
+            .ok()?;
+        self.flows.get_mut(at)
+    }
+
+    /// Send `kind` to every subscriber. One that has gone, or fallen
+    /// [`SUBSCRIBER_BACKLOG`] behind, is dropped: its queue closes, and its
+    /// connection tells it that it lagged.
+    fn publish(&mut self, kind: impl FnOnce() -> event::Kind) {
+        if self.subscribers.is_empty() {
+            return;
+        }
+        match encode(&ServerMessage::event(kind())) {
+            Ok(frame) => {
+                let frame = Bytes::from(frame);
+                self.subscribers
+                    .retain(|subscriber| subscriber.try_send(frame.clone()).is_ok());
+            }
+            Err(error) => warn!(%error, "a flow event does not fit a frame"),
+        }
+    }
+
+    /// Change flow `id` and announce it whole; nothing when it is no longer held.
+    fn update(&mut self, id: u64, change: impl FnOnce(&mut Held)) {
+        self.revision += 1;
+        let revision = self.revision;
+        let Some(held) = self.find(id) else { return };
+        let before = held.cost;
+        change(held);
+        held.flow.revision = revision;
+        let (after, flow) = (held.cost, held.flow.clone());
+        self.cost = self.cost - before + after;
+        self.publish(|| event::Kind::Flow(Box::new(flow)));
+    }
+
+    /// Let the oldest flows go until what is held fits `budget`.
+    fn trim(&mut self, budget: usize) {
+        let mut trimmed = false;
+        while self.flows.len() > 1 && (self.cost > budget || self.flows.len() > FLOWS_MAX) {
+            if let Some(oldest) = self.flows.pop_front() {
+                self.cost -= oldest.cost;
+                trimmed = true;
+            }
+        }
+        if trimmed && let Some(first) = self.flows.front().map(|held| held.flow.id) {
+            self.publish(|| event::Kind::Trimmed(Trimmed { first }));
+        }
+    }
+}
+
+/// The flows held for the proxy's clients.
+pub struct Flows {
+    store: Mutex<Store>,
+    budget: usize,
+    keep_bodies: bool,
+    /// When this proxy started: tells a client its flows are another run's.
+    instance: u64,
+}
+
+impl Flows {
+    /// A store of at most `budget` bytes, holding bodies when `keep_bodies`.
+    #[must_use]
+    pub fn new(budget: usize, keep_bodies: bool) -> Self {
+        Self {
+            store: Mutex::new(Store {
+                flows: VecDeque::new(),
+                next_id: 1,
+                revision: 0,
+                cost: 0,
+                subscribers: Vec::new(),
+            }),
+            budget,
+            keep_bodies,
+            instance: now_ms(),
+        }
+    }
+
+    fn store(&self) -> MutexGuard<'_, Store> {
+        self.store.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What the proxy says of itself to a client it greets.
+    #[must_use]
+    pub fn welcome(&self) -> Welcome {
+        Welcome {
+            version: VERSION,
+            instance: self.instance,
+            capture_bodies: self.keep_bodies,
+            body_max: BODY_MAX as u64,
+        }
+    }
+
+    /// Hold `record`; its identifier here, for what happens to it next.
+    pub fn open(&self, record: Record<'_>) -> u64 {
+        let now = now_ms();
+        let mut store = self.store();
+        store.revision += 1;
+        let id = store.next_id;
+        store.next_id += 1;
+        let cost = headers_cost(&record.headers);
+        let flow = Flow {
+            id,
+            revision: store.revision,
+            started_ms: now,
+            ended_ms: record.denied.map(|_| now),
+            log_flow_id: record.flow_id,
+            attachment: record.ident.attachment.clone(),
+            consumer: record.ident.consumer.clone(),
+            method: record.method.to_owned(),
+            scheme: record.scheme.map(str::to_owned),
+            host: record.host.map(str::to_owned),
+            port: record.port.map(u32::from),
+            path: record.path.map(str::to_owned),
+            request_headers: record.headers,
+            status: record.denied.map(|(status, _)| u32::from(status)),
+            response_headers: Vec::new(),
+            elapsed_ms: None,
+            error: None,
+            denied: record.denied.map(|(_, reason)| reason.to_owned()),
+            request: Body::default(),
+            response: Body::default(),
+        };
+        let announced = flow.clone();
+        store.cost += cost;
+        store.flows.push_back(Held {
+            flow,
+            request: Vec::new(),
+            response: Vec::new(),
+            cost,
+        });
+        store.publish(|| event::Kind::Flow(Box::new(announced)));
+        store.trim(self.budget);
+        id
+    }
+
+    /// The upstream answered flow `id` with `status` and `headers`.
+    pub fn responded(&self, id: u64, status: u16, headers: Vec<Header>, elapsed_ms: u64) {
+        let mut store = self.store();
+        store.update(id, |held| {
+            held.cost += headers_cost(&headers);
+            held.flow.status = Some(u32::from(status));
+            held.flow.response_headers = headers;
+            held.flow.elapsed_ms = Some(elapsed_ms);
+        });
+        store.trim(self.budget);
+    }
+
+    /// Flow `id` got no answer from upstream.
+    pub fn failed(&self, id: u64, error: String) {
+        self.store().update(id, |held| {
+            held.flow.error = Some(error);
+            held.flow.ended_ms = Some(now_ms());
+        });
+    }
+
+    /// More of one of flow `id`'s bodies passed through.
+    pub fn body_chunk(&self, id: u64, direction: Direction, data: &[u8]) {
+        let mut store = self.store();
+        let Some(held) = store.find(id) else { return };
+        let (body, kept_data) = held.data_mut(direction);
+        body.size += data.len() as u64;
+        let kept = if self.keep_bodies {
+            data.len().min(BODY_MAX - kept_data.len())
+        } else {
+            0
+        };
+        kept_data.extend_from_slice(&data[..kept]);
+        body.held = kept_data.len() as u64;
+        let progress = Progress {
+            id,
+            direction: direction as i32,
+            size: body.size,
+            held: body.held,
+        };
+        held.cost += kept;
+        store.cost += kept;
+        store.publish(|| event::Kind::Progress(progress));
+        store.trim(self.budget);
+    }
+
+    /// One of flow `id`'s bodies ended.
+    pub fn body_end(&self, id: u64, direction: Direction, outcome: Outcome) {
+        self.store().update(id, |held| {
+            held.data_mut(direction).0.outcome = outcome as i32;
+            if direction == Direction::Response {
+                held.flow.ended_ms = Some(now_ms());
+            }
+        });
+    }
+
+    /// Every flow held, oldest first, without bodies.
+    #[must_use]
+    pub fn list(&self) -> Vec<Flow> {
+        self.store()
+            .flows
+            .iter()
+            .map(|held| held.flow.clone())
+            .collect()
+    }
+
+    /// Flow `id`, when held.
+    #[must_use]
+    pub fn get(&self, id: u64) -> Option<Flow> {
+        self.store().find(id).map(|held| held.flow.clone())
+    }
+
+    /// What is held of one of flow `id`'s bodies; `None` when the flow is not.
+    #[must_use]
+    pub fn body(&self, id: u64, direction: Direction) -> Option<Bytes> {
+        let mut store = self.store();
+        let held = store.find(id)?;
+        Some(Bytes::copy_from_slice(held.data_mut(direction).1))
+    }
+
+    /// Every event from now on, each a frame ready to send. The queue closes
+    /// when the subscriber falls too far behind.
+    #[must_use]
+    pub fn subscribe(&self) -> mpsc::Receiver<Bytes> {
+        let (sender, receiver) = mpsc::channel(SUBSCRIBER_BACKLOG);
+        self.store().subscribers.push(sender);
+        receiver
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(ident: &Ident) -> Record<'_> {
+        Record {
+            ident,
+            flow_id: Some(1),
+            method: "GET",
+            scheme: Some("https"),
+            host: Some("example.test"),
+            port: Some(443),
+            path: Some("/"),
+            headers: Vec::new(),
+            denied: None,
+        }
+    }
+
+    #[test]
+    fn a_body_is_held_to_its_limit_and_counted_beyond_it() {
+        let flows = Flows::new(BUDGET_MIN, true);
+        let ident = Ident::default();
+        let id = flows.open(record(&ident));
+        let chunk = vec![7_u8; BODY_MAX / 2 + 1];
+        for _ in 0..3 {
+            flows.body_chunk(id, Direction::Response, &chunk);
+        }
+        let held = flows.body(id, Direction::Response).map(|body| body.len());
+        assert_eq!(held, Some(BODY_MAX));
+        let body = flows.get(id).expect("the flow").response;
+        assert_eq!(body.size, 3 * chunk.len() as u64);
+        assert_eq!(body.held, BODY_MAX as u64);
+    }
+
+    #[test]
+    fn the_oldest_flows_go_when_the_budget_is_spent() {
+        let flows = Flows::new(BUDGET_MIN, true);
+        let ident = Ident::default();
+        let chunk = vec![0_u8; BODY_MAX];
+        let ids: Vec<u64> = (0..6)
+            .map(|_| {
+                let id = flows.open(record(&ident));
+                flows.body_chunk(id, Direction::Request, &chunk);
+                id
+            })
+            .collect();
+        assert!(flows.body(ids[0], Direction::Request).is_none());
+        assert!(flows.body(ids[1], Direction::Request).is_none());
+        for id in &ids[2..] {
+            assert!(flows.body(*id, Direction::Request).is_some(), "flow {id}");
+        }
+        assert!(flows.store().cost <= BUDGET_MIN);
+    }
+
+    #[test]
+    fn without_capture_a_body_is_counted_and_not_held() {
+        let flows = Flows::new(BUDGET_MIN, false);
+        let ident = Ident::default();
+        let id = flows.open(record(&ident));
+        flows.body_chunk(id, Direction::Request, b"secret");
+        let held = flows.body(id, Direction::Request).map(|body| body.len());
+        assert_eq!(held, Some(0));
+        assert_eq!(flows.get(id).expect("the flow").request.size, 6);
+    }
+
+    #[test]
+    fn a_credential_header_is_shown_as_its_binding() {
+        let mut map = HeaderMap::new();
+        map.insert("authorization", "Bearer real-token".parse().expect("value"));
+        map.insert("accept", "*/*".parse().expect("value"));
+        let held = [(hyper::header::AUTHORIZATION, "api_token".to_owned())];
+        let shown = headers(&map, &held);
+        assert!(
+            shown
+                .iter()
+                .all(|header| !header.value.contains("real-token"))
+        );
+        assert!(shown.contains(&Header {
+            name: "accept".to_owned(),
+            value: "*/*".to_owned()
+        }));
+    }
+}

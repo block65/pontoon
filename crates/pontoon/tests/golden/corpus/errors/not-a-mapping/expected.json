@@ -1,0 +1,5 @@
+{
+  "error": [
+    "error: {base}/pontoon.yml: the top level must be a mapping"
+  ]
+}

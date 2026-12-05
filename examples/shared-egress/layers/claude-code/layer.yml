@@ -1,0 +1,3 @@
+packages: [bash, ca-certificates, curl, git, nodejs, npm, python3, sqlite, unzip]
+run:
+  - npm install -g @anthropic-ai/claude-code@2.1.300

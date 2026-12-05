@@ -1,0 +1,82 @@
+# yaml-language-server: $schema=../../schemas/project.schema.json
+build:
+  directory: ../../target/examples/cache-cluster
+
+defaults:
+  alpine: "3.21"
+
+networks:
+  cache:
+    subnet: 10.20.9.0/24
+
+# Shared by the three cache VMs through YAML merge keys, as compose files do;
+# pontoon reads only the keys it knows, so x- blocks are free for this.
+x-cache: &cache
+  memory: 64m
+  cpus: 1
+  layers:
+    - cache
+  kernel_args:
+    svc.start: cache
+
+# A replica is healthy once its link to the primary is up, which takes the
+# primary's full sync: up to 5 s, redis's default diskless sync delay.
+x-replica: &replica
+  <<: *cache
+  depends_on:
+    cache-1:
+      condition: service_healthy
+  environment:
+    REDIS_REPLICAOF: 10.20.9.11 6379
+  healthcheck:
+    test: redis-cli info replication | grep -q master_link_status:up
+    interval: 1s
+    timeout: 3s
+    retries: 20
+    start_period: 1s
+
+services:
+  # The primary. Its healthcheck goes to its own network address, not loopback,
+  # so it passes only once a replica could connect.
+  cache-1:
+    <<: *cache
+    networks:
+      cache:
+        ipv4_address: 10.20.9.11
+        # QEMU writes cache-1's traffic to ~/.local/state/pontoon/cache-cluster/cache-1/cache.pcap.
+        capture: true
+    healthcheck:
+      test: test "$$(redis-cli -h 10.20.9.11 ping)" = PONG
+      interval: 1s
+      timeout: 3s
+      retries: 5
+      start_period: 1s
+
+  cache-2:
+    <<: *replica
+    networks:
+      cache:
+        ipv4_address: 10.20.9.12
+
+  cache-3:
+    <<: *replica
+    networks:
+      cache:
+        ipv4_address: 10.20.9.13
+
+  # Started last, once all three caches are healthy.
+  client:
+    memory: 64m
+    cpus: 1
+    depends_on:
+      cache-1:
+        condition: service_healthy
+      cache-2:
+        condition: service_healthy
+      cache-3:
+        condition: service_healthy
+    layers:
+      - client
+    networks:
+      cache:
+        ipv4_address: 10.20.9.20

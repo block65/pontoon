@@ -1,0 +1,65 @@
+packages:
+  - postgresql16
+# The guest root is RAM, so every file in the image costs memory for as long as
+# the VM runs. These are backup, replication, upgrade and benchmark tools a
+# single test database never runs (~1.7 MB); psql, pg_dump, pg_restore, the
+# create*/drop* wrappers and the recovery tools stay.
+run:
+  - >-
+    cd /usr/libexec/postgresql16 &&
+    rm -f pgbench pg_upgrade pg_rewind pg_basebackup pg_receivewal pg_recvlogical
+    pg_verifybackup pg_waldump pg_amcheck pg_checksums pg_test_fsync pg_test_timing
+    pg_archivecleanup &&
+    find /usr/bin -type l ! -exec test -e {} \; -delete
+# PGDATA is on the guest's RAM root too, and postgres's shared memory is RAM
+# the guest cannot reclaim. The defaults (100 connections, a 16 MB buffer pool
+# that only duplicates files already in RAM) take 24 MB of shared memory, and
+# WAL may build up to max_wal_size, 64 MB, between checkpoints; these settings
+# take 8 MB and hold WAL to 4 MB of 1 MB segments.
+# Measured in a 128 MB VM with postgres idle after boot: 50 MB on top of the
+# image's files (30 MB of databases, 4 MB WAL, shared memory, the backends).
+runtime_memory: 50m
+# Configured at run time from the service environment, as the official
+# postgres image is:
+#   POSTGRES_PASSWORD           the superuser's password; required unless
+#                               POSTGRES_HOST_AUTH_METHOD is trust
+#   POSTGRES_USER               the superuser (default postgres)
+#   POSTGRES_DB                 a database created for it (default POSTGRES_USER)
+#   POSTGRES_HOST_AUTH_METHOD   pg_hba method for logins from other hosts
+#                               (default scram-sha-256); loopback is trusted
+# PGDATA is in RAM, so each boot initialises it with that boot's values.
+start: |
+  : "${POSTGRES_USER:=postgres}"
+  : "${POSTGRES_DB:=$POSTGRES_USER}"
+  : "${POSTGRES_HOST_AUTH_METHOD:=scram-sha-256}"
+  if [ -z "$POSTGRES_PASSWORD" ] && [ "$POSTGRES_HOST_AUTH_METHOD" != trust ]; then
+    echo "postgres: not started: set POSTGRES_PASSWORD, or POSTGRES_HOST_AUTH_METHOD=trust to allow logins without one" >&2
+    exit 1
+  fi
+  export POSTGRES_USER POSTGRES_DB PGDATA=/var/lib/postgresql/16/data
+  mkdir -p "$PGDATA" /run/postgresql
+  chown -R postgres:postgres /var/lib/postgresql /run/postgresql
+  if [ ! -f "$PGDATA/PG_VERSION" ]; then
+    # Values go to postgres's tools through the environment, never spliced
+    # into a command line, so any character in them is safe.
+    export PWFILE=
+    if [ -n "$POSTGRES_PASSWORD" ]; then
+      PWFILE=/run/postgresql/initdb.pw
+      (umask 077 && printf '%s\n' "$POSTGRES_PASSWORD" > "$PWFILE")
+      chown postgres "$PWFILE"
+    fi
+    su -s /bin/sh postgres -c 'initdb --wal-segsize=1 -U "$POSTGRES_USER" ${PWFILE:+--pwfile="$PWFILE"}'
+    rm -f /run/postgresql/initdb.pw
+    echo "host all all 0.0.0.0/0 $POSTGRES_HOST_AUTH_METHOD" >> "$PGDATA/pg_hba.conf"
+    cat >> "$PGDATA/postgresql.conf" <<'EOF'
+  listen_addresses = '*'
+  max_connections = 20
+  shared_buffers = 4MB
+  min_wal_size = 2MB
+  max_wal_size = 4MB
+  EOF
+  fi
+  su -s /bin/sh postgres -c 'pg_ctl -w -l /tmp/postgres.log start'
+  su -s /bin/sh postgres -c 'psql -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -v db="$POSTGRES_DB"' <<'EOF'
+  SELECT format('CREATE DATABASE %I', :'db') WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = :'db')\gexec
+  EOF

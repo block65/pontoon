@@ -1,0 +1,8 @@
+networks:
+  lan: {}
+services:
+  vm:
+    layers: [base]
+    networks:
+      lan:
+        capture: {snaplen: 0}

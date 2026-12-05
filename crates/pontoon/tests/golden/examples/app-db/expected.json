@@ -1,0 +1,268 @@
+{
+  "config": {
+    "name": "app-db",
+    "profile": null,
+    "mapping": null,
+    "defaults": {
+      "alpine": "3.21",
+      "kernel": "{kernel}/vmlinuz"
+    },
+    "networks": {
+      "app-db": {
+        "subnet": "10.20.2.0/24"
+      }
+    },
+    "services": {
+      "db": {
+        "memory": "128m",
+        "cpus": 1,
+        "layers": [
+          "postgres"
+        ],
+        "networks": {
+          "app-db": {
+            "ipv4_address": "10.20.2.10",
+            "capture": {
+              "snaplen": null
+            }
+          }
+        },
+        "kernel_args": {
+          "svc.start": "postgres"
+        },
+        "healthcheck": {
+          "test": "PGPASSWORD=\"$POSTGRES_PASSWORD\" psql -h 10.20.2.10 -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" -tAc 'select 1'",
+          "interval": 1,
+          "timeout": 3,
+          "retries": 20,
+          "start_period": 2
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/app-db",
+          "POSTGRES_USER": "app",
+          "POSTGRES_PASSWORD": "supersecret",
+          "POSTGRES_DB": "production"
+        }
+      },
+      "web": {
+        "memory": "64m",
+        "cpus": 1,
+        "depends_on": {
+          "db": {
+            "condition": "service_healthy"
+          }
+        },
+        "layers": [
+          "web"
+        ],
+        "networks": {
+          "app-db": {
+            "ipv4_address": "10.20.2.20"
+          }
+        },
+        "kernel_args": {
+          "svc.start": "web"
+        },
+        "healthcheck": {
+          "test": "wget -qO- http://127.0.0.1/",
+          "interval": 1,
+          "timeout": 3,
+          "retries": 5,
+          "start_period": 1
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/app-db",
+          "PGHOST": "10.20.2.10",
+          "PGUSER": "app",
+          "PGPASSWORD": "supersecret",
+          "PGDATABASE": "production"
+        }
+      }
+    },
+    "secrets": {},
+    "build": {
+      "directory": "../../target/examples/app-db"
+    },
+    "vsock": {}
+  },
+  "plan": {
+    "project": "app-db",
+    "cid_base": 3,
+    "launch_order": [
+      [
+        "db"
+      ],
+      [
+        "web"
+      ]
+    ],
+    "links": {},
+    "bridges": {},
+    "switches": {},
+    "vms": {
+      "db": {
+        "index": 0,
+        "cid": 3,
+        "interfaces": [
+          {
+            "network": "app-db",
+            "mac": "52:54:00:00:00:00",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=db net.ip=eth0:10.20.2.10/24 svc.start=postgres",
+        "env_sha256": "78d4e8c391aba38ba2747201657165f6b19725e53d8f8868a5b3c0393df36b93"
+      },
+      "web": {
+        "index": 1,
+        "cid": 4,
+        "interfaces": [
+          {
+            "network": "app-db",
+            "mac": "52:54:00:00:01:00",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=web net.ip=eth0:10.20.2.20/24 svc.start=web",
+        "env_sha256": "e70f1e2901f50437f97e1fae53d64d042100a048a07435842a72466a3e5c4524"
+      }
+    }
+  },
+  "qemu": {
+    "db": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.app-db.db",
+      "-pidfile",
+      "{run_root}/app-db/db/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "128",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/../../target/examples/app-db/initrd-db.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/app-db/db/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/app-db/db/console.sock,server=on,wait=off,logfile={state_root}/app-db/db/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/app-db/db/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/app-db/db/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/app-db/db/net0.sock,remote.type=unix,remote.path={run_root}/app-db/web/net0.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:00:00",
+      "-object",
+      "filter-dump,id=capture0,netdev=net0,file={run_root}/app-db/db/cap0.pipe,maxlen=65536",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=db net.ip=eth0:10.20.2.10/24 svc.start=postgres"
+    ],
+    "web": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.app-db.web",
+      "-pidfile",
+      "{run_root}/app-db/web/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "64",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/../../target/examples/app-db/initrd-web.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/app-db/web/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/app-db/web/console.sock,server=on,wait=off,logfile={state_root}/app-db/web/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/app-db/web/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/app-db/web/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/app-db/web/net0.sock,remote.type=unix,remote.path={run_root}/app-db/db/net0.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:01:00",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=web net.ip=eth0:10.20.2.20/24 svc.start=web"
+    ]
+  },
+  "env": {
+    "db": [
+      "export PONTOON_PROJECT_DIR='/app-db'",
+      "export POSTGRES_USER='app'",
+      "export POSTGRES_PASSWORD='supersecret'",
+      "export POSTGRES_DB='production'"
+    ],
+    "web": [
+      "export PONTOON_PROJECT_DIR='/app-db'",
+      "export PGHOST='10.20.2.10'",
+      "export PGUSER='app'",
+      "export PGPASSWORD='supersecret'",
+      "export PGDATABASE='production'"
+    ]
+  },
+  "dockerfile": {
+    "db": [
+      "FROM alpine:3.21",
+      "RUN mkdir -p /mnt/share /svc && adduser -D pontoon",
+      "RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\",
+      "        apk -U upgrade --cache-dir=/var/cache/apk && \\",
+      "        apk add --cache-dir=/var/cache/apk \\",
+      "        postgresql16",
+      "RUN cd /usr/libexec/postgresql16 && rm -f pgbench pg_upgrade pg_rewind pg_basebackup pg_receivewal pg_recvlogical pg_verifybackup pg_waldump pg_amcheck pg_checksums pg_test_fsync pg_test_timing pg_archivecleanup && find /usr/bin -type l ! -exec test -e {} \\; -delete",
+      "COPY --chmod=755 services/postgres/start.sh /svc/postgres/start.sh",
+      "COPY --chmod=755 init /init",
+      "COPY --chmod=755 pontoon-agent /sbin/pontoon-agent"
+    ],
+    "web": [
+      "FROM alpine:3.21",
+      "RUN mkdir -p /mnt/share /svc && adduser -D pontoon",
+      "RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\",
+      "        apk -U upgrade --cache-dir=/var/cache/apk && \\",
+      "        apk add --cache-dir=/var/cache/apk \\",
+      "        busybox-extras \\",
+      "        postgresql16-client",
+      "COPY --chmod=755 services/web/start.sh /svc/web/start.sh",
+      "COPY --chmod=755 init /init",
+      "COPY --chmod=755 pontoon-agent /sbin/pontoon-agent"
+    ]
+  }
+}

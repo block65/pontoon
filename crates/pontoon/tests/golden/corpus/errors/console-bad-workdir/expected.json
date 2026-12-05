@@ -1,0 +1,5 @@
+{
+  "error": [
+    "error: vm: console.workdir '../work' must be an absolute guest directory other than / of letters, digits and ._-+@, without . or .. parts"
+  ]
+}

@@ -1,0 +1,36 @@
+# One network of each wiring: a VM alone, two VMs wired directly, three VMs
+# on a switch, an egress network's switch, and a host network's bridge,
+# with egress by host routing. b's default route is passt's, so it is named
+# as b's resolver; c's is the host's, and a's a VM's, so neither is.
+networks:
+  solo:
+    subnet: 10.41.0.0/24
+  pair:
+    subnet: 10.41.1.0/24
+  trio:
+    subnet: 10.41.2.0/24
+  out:
+    subnet: 10.41.3.0/24
+    egress: true
+  hostlan:
+    subnet: 10.41.4.0/24
+    host: true
+    egress: true
+services:
+  a:
+    layers: [base]
+    networks:
+      solo: {ipv4_address: 10.41.0.1}
+      pair: {ipv4_address: 10.41.1.1}
+      trio: {ipv4_address: 10.41.2.1, gateway: 10.41.2.3}
+  b:
+    layers: [base]
+    networks:
+      pair: {ipv4_address: 10.41.1.2}
+      trio: {ipv4_address: 10.41.2.2}
+      out: {ipv4_address: 10.41.3.2, gateway: 10.41.3.254}
+  c:
+    layers: [base]
+    networks:
+      trio: {ipv4_address: 10.41.2.3}
+      hostlan: {ipv4_address: 10.41.4.3, gateway: 10.41.4.254}

@@ -1,0 +1,5 @@
+services:
+  vm:
+    layers: [base]
+    environment:
+      - {A: 1}

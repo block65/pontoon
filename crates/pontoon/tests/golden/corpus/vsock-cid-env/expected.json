@@ -1,0 +1,161 @@
+{
+  "config": {
+    "name": "vsock-cid-env",
+    "profile": null,
+    "mapping": null,
+    "defaults": {
+      "kernel": "{kernel}/vmlinuz"
+    },
+    "networks": {},
+    "services": {
+      "first": {
+        "layers": [
+          "base"
+        ],
+        "vsock": true,
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/vsock-cid-env"
+        }
+      },
+      "second": {
+        "layers": [
+          "base"
+        ],
+        "vsock": false,
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/vsock-cid-env"
+        }
+      }
+    },
+    "secrets": {},
+    "build": {},
+    "vsock": {
+      "cid_base": 100
+    }
+  },
+  "plan": {
+    "project": "vsock-cid-env",
+    "cid_base": 4000,
+    "launch_order": [
+      [
+        "first",
+        "second"
+      ]
+    ],
+    "links": {},
+    "bridges": {},
+    "switches": {},
+    "vms": {
+      "first": {
+        "index": 0,
+        "cid": 4000,
+        "interfaces": [],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=first",
+        "env_sha256": "283c5577f1c27d7ef44227bbefd6245725f719f6ac4bbfed609494607d6f33e3"
+      },
+      "second": {
+        "index": 1,
+        "cid": 4001,
+        "interfaces": [],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=second",
+        "env_sha256": "283c5577f1c27d7ef44227bbefd6245725f719f6ac4bbfed609494607d6f33e3"
+      }
+    }
+  },
+  "qemu": {
+    "first": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.vsock-cid-env.first",
+      "-pidfile",
+      "{run_root}/vsock-cid-env/first/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "256",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/vm/build/initrd-first.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/vsock-cid-env/first/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/vsock-cid-env/first/console.sock,server=on,wait=off,logfile={state_root}/vsock-cid-env/first/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/vsock-cid-env/first/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/vsock-cid-env/first/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-device",
+      "vhost-vsock-device,guest-cid=4000",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=first"
+    ],
+    "second": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.vsock-cid-env.second",
+      "-pidfile",
+      "{run_root}/vsock-cid-env/second/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "256",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/vm/build/initrd-second.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/vsock-cid-env/second/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/vsock-cid-env/second/console.sock,server=on,wait=off,logfile={state_root}/vsock-cid-env/second/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/vsock-cid-env/second/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/vsock-cid-env/second/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=second"
+    ]
+  },
+  "env": {
+    "first": [
+      "export PONTOON_PROJECT_DIR='/vsock-cid-env'"
+    ],
+    "second": [
+      "export PONTOON_PROJECT_DIR='/vsock-cid-env'"
+    ]
+  }
+}

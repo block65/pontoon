@@ -1,0 +1,3 @@
+# psql to reach db-b across the link; busybox has wget and nc.
+packages:
+  - postgresql16-client

@@ -1,0 +1,21 @@
+# Gateway's services, both logging to the console (`pontoon logs gateway`):
+# dnsmasq answers only the allowlisted names and logs every query; nginx
+# terminates the TLS that egress DNATs to it, with a certificate from the
+# sandbox CA for each allowed name, logs each decrypted request, and fetches
+# it again over TLS from the name's real address, verifying it against the
+# public CA.
+packages:
+  - dnsmasq
+  - nginx
+configs:
+  - etc/dnsmasq.conf
+  - etc/nginx/nginx.conf
+  - etc/sandbox/allowed.test.crt
+  - etc/sandbox/allowed.test.key
+  - etc/sandbox/public-ca.crt
+start: |
+  dnsmasq -k &
+  nginx -g 'daemon off;'
+# Measured with both serving after a run of proxied fetches: MemAvailable
+# ~5 MB under doctor's figure for the image alone.
+runtime_memory: 6m

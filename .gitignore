@@ -1,23 +1,13 @@
-__pycache__/
-*.pyc
-*.pyo
-.pytest_cache/
-.coverage
-dist/
-*.egg-info/
-.venv/
+# Build artifacts (workspace, guest agent, and example VMs)
+target/
+**/vm/staging/
+**/vm/build/
+# The proxy's protocol crate is a library: its dependents' lockfiles decide.
+crates/pontoon-proxy/proto/Cargo.lock
 
-# Build artifacts
-vm/staging/
-vm/build/
-profiles/*/vm/build/
-
-# Runtime state
-/tmp/pontoon/
-
-# Local-only notes / scratch
+# Local-only notes and scratch
 .local/
 
 # Editor / agent local config
 .claude/
-.ruff_cache/
+.mcp.json

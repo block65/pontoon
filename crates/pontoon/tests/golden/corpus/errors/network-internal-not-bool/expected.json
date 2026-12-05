@@ -1,0 +1,5 @@
+{
+  "error": [
+    "error: networks.lan.internal must be true or false, got 'false'"
+  ]
+}

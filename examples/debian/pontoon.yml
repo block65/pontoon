@@ -1,0 +1,46 @@
+# yaml-language-server: $schema=../../schemas/project.schema.json
+build:
+  directory: ../../target/examples/debian
+
+# One VM on Debian's own userland: dash, coreutils and util-linux run the
+# stdlib init, and no busybox is in the image.
+defaults:
+  debian: trixie
+
+networks:
+  uplink:
+    subnet: 10.20.13.0/24
+    egress: true
+
+# The pontoon user's home, seeded from the image's while empty.
+volumes:
+  home: {}
+
+services:
+  debian-app:
+    memory: 256m
+    cpus: 1
+    layers:
+      - app
+    networks:
+      uplink:
+        ipv4_address: 10.20.13.10
+        gateway: 10.20.13.254
+    mounts:
+      - source: {volume: home}
+        target: /home/pontoon
+        read_only: false
+    # Working data on host storage, past what the VM's 256m of RAM could hold:
+    # empty at every boot, gone at down. Inside the home volume, mounted after it.
+    scratch: {size: 2g, target: /home/pontoon/work}
+    environment:
+      GREETING: hello from debian
+    kernel_args:
+      svc.start: app
+    console: {user: pontoon, workdir: /home/pontoon}
+    healthcheck:
+      test: ["CMD", "test", "-f", "/run/app-started"]
+      interval: 2s
+      timeout: 3s
+      retries: 10
+      start_period: 1s

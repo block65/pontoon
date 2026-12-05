@@ -1,0 +1,71 @@
+[package]
+name = "pontoon-proxy-ui"
+description = "A web page of the requests through a pontoon proxy, read from the proxy's flow protocol"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/block65/pontoon"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+leptos = { version = "0.8.23" }
+leptos_meta = { version = "0.8" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+web-sys = { version = "0.3", features = ["Element", "EventSource", "HtmlElement", "Location", "MessageEvent", "Window"] }
+js-sys = "0.3"
+wasm-bindgen = { version = "0.2", optional = true }
+console_error_panic_hook = { version = "0.1", optional = true }
+
+# server-only
+anyhow = { version = "1", optional = true }
+axum = { version = "0.8", optional = true }
+brotli = { version = "9.1.2", optional = true }
+flate2 = { version = "1.1.11", optional = true }
+leptos_axum = { version = "0.8", optional = true }
+pontoon-proxy-proto = { path = "../pontoon-proxy/proto", optional = true }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync"], optional = true }
+tokio-stream = { version = "0.1.19", features = ["sync"], optional = true }
+tracing = { version = "0.1", optional = true }
+tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
+
+[features]
+hydrate = ["leptos/hydrate", "dep:console_error_panic_hook", "dep:wasm-bindgen"]
+ssr = [
+  "dep:anyhow", "dep:axum", "dep:brotli", "dep:flate2", "dep:leptos_axum",
+  "dep:pontoon-proxy-proto", "dep:tokio", "dep:tokio-stream", "dep:tracing",
+  "dep:tracing-subscriber", "leptos/ssr", "leptos_meta/ssr",
+]
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[package.metadata.leptos]
+output-name = "pontoon-proxy-ui"
+site-root = "target/site"
+site-pkg-dir = "pkg"
+style-file = "style/main.css"
+assets-dir = "public"
+site-addr = "127.0.0.1:3129"
+reload-port = 3128
+browserquery = "defaults"
+env = "DEV"
+bin-features = ["ssr"]
+bin-default-features = false
+lib-features = ["hydrate"]
+lib-default-features = false
+lib-profile-release = "wasm-release"

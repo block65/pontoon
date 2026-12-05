@@ -1,0 +1,5 @@
+{
+  "error": [
+    "error: vm.environment: list entries must be KEY=VALUE, got {'A': 1}"
+  ]
+}

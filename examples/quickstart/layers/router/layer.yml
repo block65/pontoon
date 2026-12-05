@@ -1,0 +1,5 @@
+# NAT gateway: forward IPv4 between the router's interfaces and masquerade
+# whatever leaves WAN_IFACE. Run through svc.pre, before any service starts.
+start: |
+  echo 1 > /proc/sys/net/ipv4/ip_forward
+  iptables -t nat -A POSTROUTING -o "${WAN_IFACE:?set WAN_IFACE to the WAN interface}" -j MASQUERADE

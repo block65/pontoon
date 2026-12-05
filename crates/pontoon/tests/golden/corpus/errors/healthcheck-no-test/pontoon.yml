@@ -1,0 +1,5 @@
+services:
+  vm:
+    layers: [base]
+    healthcheck:
+      interval: 1s

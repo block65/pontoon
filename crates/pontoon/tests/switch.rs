@@ -1,0 +1,539 @@
+//! `pontoon __switch` as a process: frames between the Unix datagram sockets
+//! of its ports, nothing from a stranger, and an exit once its socket goes.
+
+use std::os::unix::net::UnixDatagram;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+const WAIT: Duration = Duration::from_secs(5);
+
+fn frame(destination: [u8; 6], source: [u8; 6], payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend(destination);
+    out.extend(source);
+    out.extend([0x08, 0x06]);
+    out.extend(payload);
+    out
+}
+
+fn port(dir: &Path, name: &str) -> UnixDatagram {
+    let socket = UnixDatagram::bind(dir.join(name)).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_millis(300)))
+        .unwrap();
+    socket
+}
+
+fn received(socket: &UnixDatagram) -> Option<Vec<u8>> {
+    let mut buffer = [0_u8; 2048];
+    let length = socket.recv(&mut buffer).ok()?;
+    Some(buffer[..length].to_vec())
+}
+
+fn start(dir: &Path, ports: &[&str]) -> Child {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_pontoon"));
+    command
+        .args(["__switch", "test", "lan"])
+        .arg(dir)
+        .arg("--")
+        .args(ports.iter().map(|name| dir.join(name)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let child = command.spawn().unwrap();
+    let deadline = Instant::now() + WAIT;
+    while !dir.join("lan.sock").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the switch never bound its socket"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child
+}
+
+#[test]
+fn frames_flood_until_learned_then_go_to_one_port_and_strangers_are_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b, c) = (
+        port(dir.path(), "a.sock"),
+        port(dir.path(), "b.sock"),
+        port(dir.path(), "c.sock"),
+    );
+    let stranger = port(dir.path(), "x.sock");
+    let mut child = start(dir.path(), &["a.sock", "b.sock", "c.sock"]);
+    let switch = dir.path().join("lan.sock");
+    let (mac_a, mac_b) = ([2, 0, 0, 0, 0, 0xa], [2, 0, 0, 0, 0, 0xb]);
+
+    let hello = frame([0xff; 6], mac_a, b"from a");
+    a.send_to(&hello, &switch).unwrap();
+    assert_eq!(received(&b).as_deref(), Some(&hello[..]));
+    assert_eq!(received(&c).as_deref(), Some(&hello[..]));
+    assert_eq!(received(&a), None, "a frame never returns to its port");
+
+    let reply = frame(mac_a, mac_b, b"from b");
+    b.send_to(&reply, &switch).unwrap();
+    assert_eq!(received(&a).as_deref(), Some(&reply[..]));
+    assert_eq!(received(&c), None, "a learned destination is not flooded");
+
+    stranger
+        .send_to(&frame([0xff; 6], [2, 0, 0, 0, 0, 0xc], b"x"), &switch)
+        .unwrap();
+    assert_eq!(received(&a), None, "a socket that is no port is ignored");
+
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+const GATEWAY_MAC: [u8; 6] = [0x9a, 0x55, 0x9a, 0x55, 0x9a, 0x55];
+const GATEWAY_IP: [u8; 4] = [10, 30, 0, 254];
+
+fn arp_request(sender: ([u8; 6], [u8; 4]), target: [u8; 4]) -> Vec<u8> {
+    let mut payload = vec![0, 1, 8, 0, 6, 4, 0, 1];
+    payload.extend(sender.0);
+    payload.extend(sender.1);
+    payload.extend([0; 6]);
+    payload.extend(target);
+    frame([0xff; 6], sender.0, &payload)
+}
+
+/// A UDP DNS query for `localhost.` from `source` to the gateway's port 53.
+fn dns_query(mac: [u8; 6], source: [u8; 4], id: u16) -> Vec<u8> {
+    let mut dns = id.to_be_bytes().to_vec();
+    dns.extend([1, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+    dns.extend(b"\x09localhost\x00");
+    dns.extend([0, 1, 0, 1]);
+    let udp_length = u16::try_from(8 + dns.len()).unwrap();
+    let mut ip = vec![0x45, 0];
+    ip.extend((20 + udp_length).to_be_bytes());
+    ip.extend([0, 1, 0x40, 0, 64, 17, 0, 0]);
+    ip.extend(source);
+    ip.extend(GATEWAY_IP);
+    let sum = ip
+        .chunks(2)
+        .map(|pair| u32::from(u16::from_be_bytes([pair[0], pair[1]])))
+        .sum::<u32>();
+    let folded = (sum & 0xffff) + (sum >> 16);
+    let checksum = !u16::try_from((folded & 0xffff) + (folded >> 16)).unwrap();
+    ip[10..12].copy_from_slice(&checksum.to_be_bytes());
+    ip.extend(40053_u16.to_be_bytes());
+    ip.extend(53_u16.to_be_bytes());
+    ip.extend(udp_length.to_be_bytes());
+    ip.extend([0, 0]);
+    ip.extend(dns);
+    let mut out = Vec::new();
+    out.extend(GATEWAY_MAC);
+    out.extend(mac);
+    out.extend([0x08, 0x00]);
+    out.extend(ip);
+    out
+}
+
+/// The frames `socket` receives within `within`.
+fn all_received(socket: &UnixDatagram, within: Duration) -> Vec<Vec<u8>> {
+    let deadline = Instant::now() + within;
+    let mut frames = Vec::new();
+    while Instant::now() < deadline {
+        if let Some(frame) = received(socket) {
+            frames.push(frame);
+        }
+    }
+    frames
+}
+
+/// The pids of the processes whose parent is `parent`.
+fn children(parent: u32) -> Vec<u32> {
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| {
+            std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+                stat.rsplit_once(") ")
+                    .and_then(|(_, rest)| rest.split_whitespace().nth(1)?.parse::<u32>().ok())
+                    == Some(parent)
+            })
+        })
+        .collect()
+}
+
+/// Of `gateways`, one passt for the network's UDP and ICMP, and one for
+/// each of `vms` VMs' TCP.
+fn assert_gateway_roles(gateways: &[u32], vms: usize) {
+    let roles: Vec<String> = gateways
+        .iter()
+        .map(|pid| std::fs::read_to_string(format!("/proc/{pid}/cmdline")).unwrap_or_default())
+        .collect();
+    assert_eq!(
+        roles
+            .iter()
+            .filter(|args| args.contains("--no-tcp"))
+            .count(),
+        1,
+        "one passt for the network's UDP and ICMP: {roles:?}"
+    );
+    assert_eq!(
+        roles
+            .iter()
+            .filter(|args| args.contains("--no-udp") && args.contains("--no-icmp"))
+            .count(),
+        vms,
+        "a passt for each VM's TCP: {roles:?}"
+    );
+}
+
+#[test]
+fn an_egress_switch_puts_passt_behind_it_as_254_and_keeps_its_quirks_from_the_vms() {
+    let passt_present = Command::new("passt")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if !passt_present {
+        println!("skipped: needs passt");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (port(dir.path(), "a.sock"), port(dir.path(), "b.sock"));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pontoon"))
+        .args(["__switch", "test", "wan"])
+        .arg(dir.path())
+        .args(["--egress", "10.30.0.0/24", "--"])
+        .args([dir.path().join("a.sock"), dir.path().join("b.sock")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The pidfile is written once the gateway has started.
+    let pidfile = dir.path().join("wan.pid");
+    let deadline = Instant::now() + WAIT;
+    while std::fs::read_to_string(&pidfile).map_or(true, |text| text.trim().is_empty()) {
+        if let Some(status) = child.try_wait().unwrap() {
+            let mut error = String::new();
+            std::io::Read::read_to_string(child.stderr.as_mut().unwrap(), &mut error).unwrap();
+            if error.contains("user namespaces") {
+                println!("skipped: passt cannot start here: {error}");
+                return;
+            }
+            panic!("the switch exited with {status}: {error}");
+        }
+        assert!(Instant::now() < deadline, "the switch never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let switch = dir.path().join("wan.sock");
+    let gateways = children(child.id());
+    assert_gateway_roles(&gateways, 2);
+    let (mac_a, ip_a) = ([2, 0, 0, 0, 0, 0xa], [10, 30, 0, 2]);
+    let ip_b = [10, 30, 0, 3];
+
+    assert!(
+        all_received(&a, Duration::from_millis(500))
+            .iter()
+            .all(|frame| frame[6..12] != GATEWAY_MAC),
+        "passt's own ARP requests, the host's LAN neighbours among them, reach no VM"
+    );
+
+    a.send_to(&arp_request((mac_a, ip_a), GATEWAY_IP), &switch)
+        .unwrap();
+    let reply = all_received(&a, Duration::from_millis(500));
+    assert!(
+        reply.iter().any(|frame| frame[0..6] == mac_a
+            && frame[6..12] == GATEWAY_MAC
+            && frame[20..22] == [0, 2]
+            && frame[28..32] == GATEWAY_IP),
+        "the gateway answers ARP for .254: {reply:02x?}"
+    );
+    assert!(
+        received(&b).is_some(),
+        "the broadcast request also floods to the other VM"
+    );
+
+    a.send_to(&arp_request((mac_a, ip_a), ip_b), &switch)
+        .unwrap();
+    assert!(
+        all_received(&a, Duration::from_millis(500))
+            .iter()
+            .all(|frame| frame[6..12] != GATEWAY_MAC),
+        "passt never answers for another VM's address"
+    );
+    while received(&b).is_some() {}
+
+    a.send_to(&dns_query(mac_a, ip_a, 0x5a5a), &switch).unwrap();
+    let answers = all_received(&a, Duration::from_secs(3));
+    assert!(
+        answers.iter().any(|frame| frame.len() > 44
+            && frame[0..6] == mac_a
+            && frame[23] == 17
+            && frame[26..30] == GATEWAY_IP
+            && frame[34..36] == 53_u16.to_be_bytes()
+            && frame[42..44] == 0x5a5a_u16.to_be_bytes()),
+        "DNS to .254 is answered through the host's resolver"
+    );
+    assert_eq!(received(&b), None, "the answer goes to the asker alone");
+
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let deadline = Instant::now() + WAIT;
+    while gateways
+        .iter()
+        .any(|pid| std::path::Path::new(&format!("/proc/{pid}")).exists())
+    {
+        assert!(Instant::now() < deadline, "a passt outlived its switch");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_switch_exits_once_its_socket_is_removed_and_a_second_one_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut first = start(dir.path(), &["a.sock"]);
+    let mut second = Command::new(env!("CARGO_BIN_EXE_pontoon"))
+        .args(["__switch", "test", "lan"])
+        .arg(dir.path())
+        .args(["--", "/nowhere.sock"])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let status = second.wait().unwrap();
+    assert!(
+        !status.success(),
+        "a second switch fails rather than replace the running one"
+    );
+    assert!(dir.path().join("lan.sock").exists());
+
+    std::fs::remove_file(dir.path().join("lan.sock")).unwrap();
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Some(status) = first.try_wait().unwrap() {
+            assert!(status.success(), "{status}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "the switch outlived its socket");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A full-size frame from `source` to `destination` of `flow`'s kind,
+/// numbered `seq`: flow 0 is one non-IP flow, any other an IPv4 UDP flow of
+/// its own.
+fn numbered(destination: [u8; 6], source: [u8; 6], flow: u16, seq: u32, size: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(size);
+    out.extend(destination);
+    out.extend(source);
+    if flow == 0 {
+        out.extend([0x88, 0xb5]);
+    } else {
+        out.extend([0x08, 0x00]);
+        // IPv4, no options; UDP from 10.30.0.254:53 to 10.30.0.2:flow.
+        let total = u16::try_from(size - 14).unwrap();
+        out.extend([0x45, 0]);
+        out.extend(total.to_be_bytes());
+        out.extend([0, 0, 0x40, 0, 64, 17, 0, 0, 10, 30, 0, 254, 10, 30, 0, 2]);
+        out.extend(53_u16.to_be_bytes());
+        out.extend(flow.to_be_bytes());
+        out.extend((total - 20).to_be_bytes());
+        out.extend([0, 0]);
+    }
+    out.extend(flow.to_be_bytes());
+    out.extend(seq.to_be_bytes());
+    out.resize(size, 0x5a);
+    out
+}
+
+/// The flow and number [`numbered`] gave a frame.
+fn number(frame: &[u8]) -> (u16, u32) {
+    let at = if frame[12..14] == [0x88, 0xb5] {
+        14
+    } else {
+        42
+    };
+    (
+        u16::from_be_bytes(frame[at..at + 2].try_into().unwrap()),
+        u32::from_be_bytes(frame[at + 2..at + 6].try_into().unwrap()),
+    )
+}
+
+/// A switch with its log captured, for [`stop`].
+fn start_logged(dir: &Path, ports: &[&str]) -> Child {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_pontoon"));
+    command
+        .args(["__switch", "test", "lan"])
+        .arg(dir)
+        .arg("--")
+        .args(ports.iter().map(|name| dir.join(name)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let child = command.spawn().unwrap();
+    let deadline = Instant::now() + WAIT;
+    while !dir.join("lan.sock").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the switch never bound its socket"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child
+}
+
+/// Remove the switch's socket, so it reports its drops and exits, and
+/// return its log.
+fn stop(dir: &Path, mut child: Child) -> String {
+    std::fs::remove_file(dir.join("lan.sock")).unwrap();
+    let mut log = String::new();
+    std::io::Read::read_to_string(child.stderr.as_mut().unwrap(), &mut log).unwrap();
+    assert!(child.wait().unwrap().success(), "{log}");
+    log
+}
+
+/// The switch's last count of drops toward VMs for `why`, from its `log`.
+fn dropped(log: &str, why: &str) -> u64 {
+    log.lines()
+        .rev()
+        .find_map(|line| {
+            let (before, _) = line.split_once(&format!(" ({why})"))?;
+            before.rsplit(' ').next()?.parse().ok()
+        })
+        .unwrap_or(0)
+}
+
+/// Every frame `socket` holds now, waiting for more up to `idle`.
+fn drain(socket: &UnixDatagram, idle: Duration) -> Vec<Vec<u8>> {
+    socket.set_read_timeout(Some(idle)).unwrap();
+    let mut buffer = vec![0_u8; 2048];
+    let mut frames = Vec::new();
+    while let Ok(length) = socket.recv(&mut buffer) {
+        frames.push(buffer[..length].to_vec());
+    }
+    frames
+}
+
+/// Two ports, `b`'s address learned, so `a`'s frames to it go to it alone.
+fn pair(dir: &Path, switch: &Path) -> (UnixDatagram, UnixDatagram) {
+    let (a, b) = (port(dir, "a.sock"), port(dir, "b.sock"));
+    b.send_to(&frame([0xff; 6], MAC_B, b"hello"), switch)
+        .unwrap();
+    assert!(received(&a).is_some());
+    (a, b)
+}
+
+const MAC_A: [u8; 6] = [2, 0, 0, 0, 0, 0xa];
+const MAC_B: [u8; 6] = [2, 0, 0, 0, 0, 0xb];
+const MAC_C: [u8; 6] = [2, 0, 0, 0, 0, 0xc];
+
+/// The bug this guards against: a burst toward a guest that is not reading
+/// for a moment. A Unix datagram socket fits about 93 full-size frames in
+/// flight; the switch used to drop the rest, and with them DNS replies
+/// passt sent among a download's frames.
+#[test]
+fn a_burst_toward_a_port_that_reads_late_arrives_whole_and_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let child = start_logged(dir.path(), &["a.sock", "b.sock"]);
+    let switch = dir.path().join("lan.sock");
+    let (a, b) = pair(dir.path(), &switch);
+
+    // 3 MB at once, while b reads nothing.
+    let sent = 2000;
+    for seq in 0..sent {
+        a.send_to(&numbered(MAC_B, MAC_A, 0, seq, 1514), &switch)
+            .unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let frames = drain(&b, Duration::from_millis(500));
+    let numbers: Vec<u32> = frames.iter().map(|frame| number(frame).1).collect();
+    assert_eq!(
+        numbers.len(),
+        2000,
+        "b got {} of {sent} frames",
+        numbers.len()
+    );
+    assert!(numbers.iter().copied().eq(0..sent), "out of order");
+    let log = stop(dir.path(), child);
+    assert!(!log.contains("dropped"), "{log}");
+}
+
+/// Past its bound a port's queue gives up frames from its longest flow,
+/// counted, while a small flow behind it, such as DNS, loses nothing.
+#[test]
+fn an_overflowing_port_drops_from_its_longest_flow_and_counts_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let child = start_logged(dir.path(), &["a.sock", "b.sock"]);
+    let switch = dir.path().join("lan.sock");
+    let (a, b) = pair(dir.path(), &switch);
+
+    // About 12 MB of one flow, past the 8 MiB bound, with 40 small
+    // datagrams of flows of their own among it, while b reads nothing.
+    let bulk = 8000;
+    for seq in 0..bulk {
+        a.send_to(&numbered(MAC_B, MAC_A, 0, seq, 1514), &switch)
+            .unwrap();
+        if seq % 200 == 0 {
+            let flow = u16::try_from(1000 + seq / 200).unwrap();
+            a.send_to(&numbered(MAC_B, MAC_A, flow, seq, 90), &switch)
+                .unwrap();
+        }
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let frames = drain(&b, Duration::from_millis(500));
+    let small = frames.iter().filter(|frame| number(frame).0 != 0).count();
+    let big = frames.len() - small;
+    assert_eq!(small, 40, "every small flow's datagram arrives");
+    let log = stop(dir.path(), child);
+    let over = dropped(&log, "queue over its bound");
+    assert!(over > 0, "{log}");
+    assert_eq!(
+        big as u64 + over,
+        u64::from(bulk),
+        "every bulk frame arrived or was counted: {log}"
+    );
+}
+
+/// A port that takes nothing holds up no other: c gets everything a sends
+/// it while b never reads, and what b could not take is counted.
+#[test]
+fn a_stuck_port_stalls_no_other_and_its_drops_are_counted() {
+    let dir = tempfile::tempdir().unwrap();
+    let child = start_logged(dir.path(), &["a.sock", "b.sock", "c.sock"]);
+    let switch = dir.path().join("lan.sock");
+    let (a, b) = pair(dir.path(), &switch);
+    let c = port(dir.path(), "c.sock");
+    c.send_to(&frame([0xff; 6], MAC_C, b"hello"), &switch)
+        .unwrap();
+    while received(&a).is_some() {}
+    while received(&b).is_some() {}
+
+    let reader = std::thread::spawn(move || {
+        let mut got = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut buffer = vec![0_u8; 2048];
+        c.set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        while got.len() < 4000 && Instant::now() < deadline {
+            if let Ok(length) = c.recv(&mut buffer) {
+                got.push(number(&buffer[..length]).1);
+            }
+        }
+        got
+    });
+    for seq in 0..4000 {
+        a.send_to(&numbered(MAC_B, MAC_A, 0, seq, 1514), &switch)
+            .unwrap();
+        a.send_to(&numbered(MAC_C, MAC_A, 0, seq, 1514), &switch)
+            .unwrap();
+        if seq == 2000 {
+            // Past the stall, b's frames are dropped on arrival.
+            std::thread::sleep(Duration::from_millis(1500));
+        }
+    }
+    let got = reader.join().unwrap();
+    assert!(
+        got.iter().copied().eq(0..4000),
+        "c got {} frames",
+        got.len()
+    );
+    let log = stop(dir.path(), child);
+    assert!(dropped(&log, "stalled") > 0, "{log}");
+    drop(b);
+}

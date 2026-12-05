@@ -1,0 +1,5 @@
+networks:
+  wire: {link: true, host: true}
+services:
+  a: {layers: [base], networks: {wire: {}}}
+  b: {layers: [base], networks: {wire: {}}}

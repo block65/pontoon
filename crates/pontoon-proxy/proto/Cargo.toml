@@ -1,0 +1,19 @@
+[package]
+name = "pontoon-proxy-proto"
+description = "The pontoon proxy's flow protocol: its messages, their framing, and a client"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/block65/pontoon"
+publish = false
+
+[dependencies]
+prost = { version = "0.14.6", default-features = false, features = ["derive", "std"] }
+thiserror = { version = "2.0.21", default-features = false, features = ["std"] }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"

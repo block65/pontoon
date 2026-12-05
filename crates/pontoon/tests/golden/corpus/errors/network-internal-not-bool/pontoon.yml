@@ -1,0 +1,9 @@
+networks:
+  lan:
+    subnet: 10.0.0.0/24
+    internal: "false"
+services:
+  vm:
+    layers: [base]
+    networks:
+      lan:

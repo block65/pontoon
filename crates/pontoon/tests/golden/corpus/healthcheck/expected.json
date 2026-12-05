@@ -1,0 +1,626 @@
+{
+  "config": {
+    "name": "healthcheck",
+    "profile": null,
+    "mapping": null,
+    "defaults": {
+      "kernel": "{kernel}/vmlinuz"
+    },
+    "networks": {
+      "lan": {
+        "subnet": "10.33.0.0/24"
+      }
+    },
+    "services": {
+      "string-test": {
+        "layers": [
+          "base"
+        ],
+        "networks": {
+          "lan": {
+            "ipv4_address": "10.33.0.10"
+          }
+        },
+        "healthcheck": {
+          "test": "pg_isready",
+          "interval": 10,
+          "timeout": 5,
+          "retries": 3,
+          "start_period": 0
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/healthcheck"
+        }
+      },
+      "cmd-list": {
+        "layers": [
+          "base"
+        ],
+        "networks": {
+          "lan": {
+            "ipv4_address": "10.33.0.11"
+          }
+        },
+        "healthcheck": {
+          "test": "wget -qO- http://127.0.0.1/",
+          "interval": 90,
+          "timeout": 120,
+          "retries": 7,
+          "start_period": 45
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/healthcheck"
+        }
+      },
+      "plain-list": {
+        "layers": [
+          "base"
+        ],
+        "networks": {
+          "lan": {
+            "ipv4_address": "10.33.0.12"
+          }
+        },
+        "healthcheck": {
+          "test": "pgrep redis",
+          "interval": 1.5,
+          "timeout": 4,
+          "retries": 2,
+          "start_period": 0.25
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/healthcheck"
+        }
+      },
+      "upper-units": {
+        "layers": [
+          "base"
+        ],
+        "networks": {
+          "lan": {
+            "ipv4_address": "10.33.0.13"
+          }
+        },
+        "healthcheck": {
+          "test": "true",
+          "interval": 120,
+          "timeout": 10,
+          "start_period": 0,
+          "retries": 3
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/healthcheck"
+        }
+      },
+      "quoted-argv": {
+        "layers": [
+          "base"
+        ],
+        "networks": {
+          "lan": {
+            "ipv4_address": "10.33.0.14"
+          }
+        },
+        "healthcheck": {
+          "test": "sh -c 'redis-cli ping | grep -q PONG'",
+          "interval": 10,
+          "timeout": 5,
+          "retries": 3,
+          "start_period": 0
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/healthcheck"
+        }
+      },
+      "shell-list": {
+        "layers": [
+          "base"
+        ],
+        "networks": {
+          "lan": {
+            "ipv4_address": "10.33.0.15"
+          }
+        },
+        "healthcheck": {
+          "test": "redis-cli ping | grep -q PONG",
+          "interval": 10,
+          "timeout": 5,
+          "retries": 3,
+          "start_period": 0
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/healthcheck"
+        }
+      },
+      "disabled": {
+        "layers": [
+          "base"
+        ],
+        "networks": {
+          "lan": {
+            "ipv4_address": "10.33.0.16"
+          }
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/healthcheck"
+        }
+      }
+    },
+    "secrets": {},
+    "build": {},
+    "vsock": {}
+  },
+  "plan": {
+    "project": "healthcheck",
+    "cid_base": 3,
+    "launch_order": [
+      [
+        "string-test",
+        "cmd-list",
+        "plain-list",
+        "upper-units",
+        "quoted-argv",
+        "shell-list",
+        "disabled"
+      ]
+    ],
+    "links": {},
+    "bridges": {},
+    "switches": {
+      "lan": [
+        "__switch",
+        "healthcheck",
+        "lan",
+        "{run_root}/healthcheck/.net",
+        "--",
+        "{run_root}/healthcheck/string-test/net0.sock",
+        "{run_root}/healthcheck/cmd-list/net0.sock",
+        "{run_root}/healthcheck/plain-list/net0.sock",
+        "{run_root}/healthcheck/upper-units/net0.sock",
+        "{run_root}/healthcheck/quoted-argv/net0.sock",
+        "{run_root}/healthcheck/shell-list/net0.sock",
+        "{run_root}/healthcheck/disabled/net0.sock"
+      ]
+    },
+    "vms": {
+      "string-test": {
+        "index": 0,
+        "cid": 3,
+        "interfaces": [
+          {
+            "network": "lan",
+            "mac": "52:54:00:00:00:00",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=string-test net.ip=eth0:10.33.0.10/24",
+        "env_sha256": "8bcb9a1541acdd150e80e71c02569fc0dabd06cd538d8485390a3e1d540abc4a"
+      },
+      "cmd-list": {
+        "index": 1,
+        "cid": 4,
+        "interfaces": [
+          {
+            "network": "lan",
+            "mac": "52:54:00:00:01:00",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=cmd-list net.ip=eth0:10.33.0.11/24",
+        "env_sha256": "8bcb9a1541acdd150e80e71c02569fc0dabd06cd538d8485390a3e1d540abc4a"
+      },
+      "plain-list": {
+        "index": 2,
+        "cid": 5,
+        "interfaces": [
+          {
+            "network": "lan",
+            "mac": "52:54:00:00:02:00",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=plain-list net.ip=eth0:10.33.0.12/24",
+        "env_sha256": "8bcb9a1541acdd150e80e71c02569fc0dabd06cd538d8485390a3e1d540abc4a"
+      },
+      "upper-units": {
+        "index": 3,
+        "cid": 6,
+        "interfaces": [
+          {
+            "network": "lan",
+            "mac": "52:54:00:00:03:00",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=upper-units net.ip=eth0:10.33.0.13/24",
+        "env_sha256": "8bcb9a1541acdd150e80e71c02569fc0dabd06cd538d8485390a3e1d540abc4a"
+      },
+      "quoted-argv": {
+        "index": 4,
+        "cid": 7,
+        "interfaces": [
+          {
+            "network": "lan",
+            "mac": "52:54:00:00:04:00",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=quoted-argv net.ip=eth0:10.33.0.14/24",
+        "env_sha256": "8bcb9a1541acdd150e80e71c02569fc0dabd06cd538d8485390a3e1d540abc4a"
+      },
+      "shell-list": {
+        "index": 5,
+        "cid": 8,
+        "interfaces": [
+          {
+            "network": "lan",
+            "mac": "52:54:00:00:05:00",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=shell-list net.ip=eth0:10.33.0.15/24",
+        "env_sha256": "8bcb9a1541acdd150e80e71c02569fc0dabd06cd538d8485390a3e1d540abc4a"
+      },
+      "disabled": {
+        "index": 6,
+        "cid": 9,
+        "interfaces": [
+          {
+            "network": "lan",
+            "mac": "52:54:00:00:06:00",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=disabled net.ip=eth0:10.33.0.16/24",
+        "env_sha256": "8bcb9a1541acdd150e80e71c02569fc0dabd06cd538d8485390a3e1d540abc4a"
+      }
+    }
+  },
+  "qemu": {
+    "string-test": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.healthcheck.string-test",
+      "-pidfile",
+      "{run_root}/healthcheck/string-test/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "256",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/vm/build/initrd-string-test.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/healthcheck/string-test/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/healthcheck/string-test/console.sock,server=on,wait=off,logfile={state_root}/healthcheck/string-test/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/healthcheck/string-test/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/healthcheck/string-test/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/healthcheck/string-test/net0.sock,remote.type=unix,remote.path={run_root}/healthcheck/.net/lan.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:00:00",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=string-test net.ip=eth0:10.33.0.10/24"
+    ],
+    "cmd-list": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.healthcheck.cmd-list",
+      "-pidfile",
+      "{run_root}/healthcheck/cmd-list/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "256",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/vm/build/initrd-cmd-list.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/healthcheck/cmd-list/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/healthcheck/cmd-list/console.sock,server=on,wait=off,logfile={state_root}/healthcheck/cmd-list/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/healthcheck/cmd-list/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/healthcheck/cmd-list/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/healthcheck/cmd-list/net0.sock,remote.type=unix,remote.path={run_root}/healthcheck/.net/lan.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:01:00",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=cmd-list net.ip=eth0:10.33.0.11/24"
+    ],
+    "plain-list": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.healthcheck.plain-list",
+      "-pidfile",
+      "{run_root}/healthcheck/plain-list/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "256",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/vm/build/initrd-plain-list.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/healthcheck/plain-list/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/healthcheck/plain-list/console.sock,server=on,wait=off,logfile={state_root}/healthcheck/plain-list/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/healthcheck/plain-list/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/healthcheck/plain-list/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/healthcheck/plain-list/net0.sock,remote.type=unix,remote.path={run_root}/healthcheck/.net/lan.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:02:00",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=plain-list net.ip=eth0:10.33.0.12/24"
+    ],
+    "upper-units": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.healthcheck.upper-units",
+      "-pidfile",
+      "{run_root}/healthcheck/upper-units/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "256",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/vm/build/initrd-upper-units.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/healthcheck/upper-units/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/healthcheck/upper-units/console.sock,server=on,wait=off,logfile={state_root}/healthcheck/upper-units/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/healthcheck/upper-units/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/healthcheck/upper-units/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/healthcheck/upper-units/net0.sock,remote.type=unix,remote.path={run_root}/healthcheck/.net/lan.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:03:00",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=upper-units net.ip=eth0:10.33.0.13/24"
+    ],
+    "quoted-argv": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.healthcheck.quoted-argv",
+      "-pidfile",
+      "{run_root}/healthcheck/quoted-argv/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "256",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/vm/build/initrd-quoted-argv.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/healthcheck/quoted-argv/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/healthcheck/quoted-argv/console.sock,server=on,wait=off,logfile={state_root}/healthcheck/quoted-argv/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/healthcheck/quoted-argv/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/healthcheck/quoted-argv/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/healthcheck/quoted-argv/net0.sock,remote.type=unix,remote.path={run_root}/healthcheck/.net/lan.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:04:00",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=quoted-argv net.ip=eth0:10.33.0.14/24"
+    ],
+    "shell-list": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.healthcheck.shell-list",
+      "-pidfile",
+      "{run_root}/healthcheck/shell-list/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "256",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/vm/build/initrd-shell-list.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/healthcheck/shell-list/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/healthcheck/shell-list/console.sock,server=on,wait=off,logfile={state_root}/healthcheck/shell-list/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/healthcheck/shell-list/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/healthcheck/shell-list/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/healthcheck/shell-list/net0.sock,remote.type=unix,remote.path={run_root}/healthcheck/.net/lan.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:05:00",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=shell-list net.ip=eth0:10.33.0.15/24"
+    ],
+    "disabled": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.healthcheck.disabled",
+      "-pidfile",
+      "{run_root}/healthcheck/disabled/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "256",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/vm/build/initrd-disabled.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/healthcheck/disabled/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/healthcheck/disabled/console.sock,server=on,wait=off,logfile={state_root}/healthcheck/disabled/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/healthcheck/disabled/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/healthcheck/disabled/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/healthcheck/disabled/net0.sock,remote.type=unix,remote.path={run_root}/healthcheck/.net/lan.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:06:00",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=disabled net.ip=eth0:10.33.0.16/24"
+    ]
+  },
+  "env": {
+    "string-test": [
+      "export PONTOON_PROJECT_DIR='/healthcheck'"
+    ],
+    "cmd-list": [
+      "export PONTOON_PROJECT_DIR='/healthcheck'"
+    ],
+    "plain-list": [
+      "export PONTOON_PROJECT_DIR='/healthcheck'"
+    ],
+    "upper-units": [
+      "export PONTOON_PROJECT_DIR='/healthcheck'"
+    ],
+    "quoted-argv": [
+      "export PONTOON_PROJECT_DIR='/healthcheck'"
+    ],
+    "shell-list": [
+      "export PONTOON_PROJECT_DIR='/healthcheck'"
+    ],
+    "disabled": [
+      "export PONTOON_PROJECT_DIR='/healthcheck'"
+    ]
+  }
+}

@@ -1,0 +1,54 @@
+networks:
+  lan:
+    subnet: 10.32.0.0/24
+services:
+  map-form:
+    layers: [base]
+    networks:
+      lan:
+        ipv4_address: 10.32.0.10
+    env_file:
+      - one.env
+      - path: two.env
+      - path: missing.env
+        required: false
+    environment:
+      BOTH: environment
+      NUM: 5
+      FLAG: true
+      FROM_HOST:
+      FROM_DOTENV:
+      NOT_ANYWHERE:
+      QUOTE: "it's \"quoted\" $$HOME"
+      MULTI: "line one\nline two"
+  list-form:
+    layers: [base]
+    networks:
+      lan:
+        ipv4_address: 10.32.0.11
+    environment:
+      - A=1
+      - B=x=y
+      - EMPTY=
+      - FROM_HOST
+      - NOT_ANYWHERE
+      - ONE=${FROM_HOST}
+  single-file:
+    layers: [base]
+    networks:
+      lan:
+        ipv4_address: 10.32.0.12
+    env_file: ${WHICH:-svc}.env
+  unset-overrides-file:
+    layers: [base]
+    networks:
+      lan:
+        ipv4_address: 10.32.0.13
+    env_file: one.env
+    environment:
+      - ONE
+  no-env:
+    layers: [base]
+    networks:
+      lan:
+        ipv4_address: 10.32.0.14

@@ -1,7 +1,8 @@
-version: "1"
+# yaml-language-server: $schema=../../schemas/project.schema.json
+build:
+  directory: ../../target/examples/quickstart
 
 defaults:
-  kernel: ../../vm/build/vmlinuz
   alpine: "3.21"
 
 networks:
@@ -12,19 +13,23 @@ networks:
 
 services:
   router:
-    memory: 128m
+    memory: 64m
     cpus: 1
     layers:
       - base
+      - router
     networks:
       lan:
         ipv4_address: 10.10.0.1
       wan:
         ipv4_address: 10.10.1.1
-        masquerade: true
+    environment:
+      WAN_IFACE: eth1
+    kernel_args:
+      svc.pre: router
 
   web:
-    memory: 256m
+    memory: 64m
     cpus: 1
     layers:
       - base
@@ -33,6 +38,8 @@ services:
       lan:
         ipv4_address: 10.10.0.80
         gateway: 10.10.0.1
+    kernel_args:
+      svc.start: web
     depends_on:
       - router
     healthcheck:

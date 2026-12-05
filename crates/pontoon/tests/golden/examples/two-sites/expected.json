@@ -1,0 +1,757 @@
+{
+  "config": {
+    "name": "two-sites",
+    "profile": null,
+    "mapping": null,
+    "defaults": {
+      "alpine": "3.21",
+      "kernel": "{kernel}/vmlinuz"
+    },
+    "networks": {
+      "up": {
+        "subnet": "10.20.5.0/24"
+      },
+      "site-a": {
+        "subnet": "10.20.6.0/24",
+        "internal": true
+      },
+      "site-b": {
+        "subnet": "10.20.7.0/24",
+        "internal": true
+      },
+      "p2p": {
+        "subnet": "10.20.8.0/30",
+        "link": true
+      }
+    },
+    "services": {
+      "inet": {
+        "memory": "64m",
+        "cpus": 1,
+        "layers": [
+          "inet"
+        ],
+        "networks": {
+          "up": {
+            "ipv4_address": "10.20.5.10",
+            "capture": {
+              "snaplen": null
+            }
+          }
+        },
+        "kernel_args": {
+          "svc.start": "inet"
+        },
+        "healthcheck": {
+          "test": "wget -qO- http://127.0.0.1/",
+          "interval": 1,
+          "timeout": 3,
+          "retries": 5,
+          "start_period": 1
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/two-sites"
+        }
+      },
+      "router-a": {
+        "memory": "64m",
+        "cpus": 1,
+        "layers": [
+          "router-a"
+        ],
+        "networks": {
+          "site-a": {
+            "ipv4_address": "10.20.6.1",
+            "capture": {
+              "snaplen": null
+            }
+          },
+          "p2p": {
+            "ipv4_address": "10.20.8.1",
+            "capture": {
+              "snaplen": null
+            }
+          },
+          "up": {
+            "ipv4_address": "10.20.5.1",
+            "capture": {
+              "snaplen": null
+            }
+          }
+        },
+        "kernel_args": {
+          "svc.pre": "router-a",
+          "net.route": "10.20.7.0/24=10.20.8.2"
+        },
+        "healthcheck": {
+          "test": "test \"$(cat /proc/sys/net/ipv4/ip_forward)\" = 1 && iptables -t nat -C POSTROUTING -o eth2 -j MASQUERADE",
+          "interval": 1,
+          "timeout": 3,
+          "retries": 5,
+          "start_period": 1
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/two-sites",
+          "UP_IFACE": "eth2"
+        }
+      },
+      "app-a": {
+        "memory": "64m",
+        "cpus": 1,
+        "layers": [
+          "app-a"
+        ],
+        "networks": {
+          "site-a": {
+            "ipv4_address": "10.20.6.10",
+            "gateway": "10.20.6.1"
+          }
+        },
+        "healthcheck": {
+          "test": "ip route show default | grep -q 'via 10.20.6.1 '",
+          "interval": 1,
+          "timeout": 3,
+          "retries": 5,
+          "start_period": 1
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/two-sites",
+          "PGHOST": "10.20.7.10",
+          "PGUSER": "app",
+          "PGPASSWORD": "supersecret",
+          "PGDATABASE": "production"
+        }
+      },
+      "router-b": {
+        "memory": "64m",
+        "cpus": 1,
+        "layers": [
+          "router-b"
+        ],
+        "networks": {
+          "p2p": {
+            "ipv4_address": "10.20.8.2",
+            "capture": {
+              "snaplen": null
+            }
+          },
+          "site-b": {
+            "ipv4_address": "10.20.7.1",
+            "capture": {
+              "snaplen": null
+            }
+          }
+        },
+        "kernel_args": {
+          "svc.pre": "router-b",
+          "net.route": "10.20.6.0/24=10.20.8.1"
+        },
+        "healthcheck": {
+          "test": "test \"$(cat /proc/sys/net/ipv4/ip_forward)\" = 1 && iptables -C FORWARD -o eth0 -j DROP",
+          "interval": 1,
+          "timeout": 3,
+          "retries": 5,
+          "start_period": 1
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/two-sites",
+          "SITE_A_IFACE": "eth0",
+          "ALLOW_TCP": "10.20.6.10>10.20.7.10:5432"
+        }
+      },
+      "db-b": {
+        "memory": "128m",
+        "cpus": 1,
+        "layers": [
+          "postgres"
+        ],
+        "networks": {
+          "site-b": {
+            "ipv4_address": "10.20.7.10",
+            "gateway": "10.20.7.1",
+            "capture": {
+              "snaplen": null
+            }
+          }
+        },
+        "kernel_args": {
+          "svc.start": "postgres"
+        },
+        "healthcheck": {
+          "test": "PGPASSWORD=\"$POSTGRES_PASSWORD\" psql -h 10.20.7.10 -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" -tAc 'select 1'",
+          "interval": 1,
+          "timeout": 3,
+          "retries": 20,
+          "start_period": 2
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/two-sites",
+          "POSTGRES_USER": "app",
+          "POSTGRES_PASSWORD": "supersecret",
+          "POSTGRES_DB": "production"
+        }
+      },
+      "svc-b": {
+        "memory": "64m",
+        "cpus": 1,
+        "layers": [
+          "svc-b"
+        ],
+        "networks": {
+          "site-b": {
+            "ipv4_address": "10.20.7.20",
+            "gateway": "10.20.7.1"
+          }
+        },
+        "kernel_args": {
+          "svc.start": "svc-b"
+        },
+        "healthcheck": {
+          "test": "wget -qO- http://127.0.0.1/",
+          "interval": 1,
+          "timeout": 3,
+          "retries": 5,
+          "start_period": 1
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/two-sites"
+        }
+      }
+    },
+    "secrets": {},
+    "build": {
+      "directory": "../../target/examples/two-sites"
+    },
+    "vsock": {}
+  },
+  "plan": {
+    "project": "two-sites",
+    "cid_base": 3,
+    "launch_order": [
+      [
+        "inet",
+        "router-a",
+        "app-a",
+        "router-b",
+        "db-b",
+        "svc-b"
+      ]
+    ],
+    "links": {
+      "p2p": {
+        "listener": "router-a",
+        "connector": "router-b"
+      }
+    },
+    "bridges": {},
+    "switches": {
+      "site-b": [
+        "__switch",
+        "two-sites",
+        "site-b",
+        "{run_root}/two-sites/.net",
+        "--",
+        "{run_root}/two-sites/router-b/net1.sock",
+        "{run_root}/two-sites/db-b/net0.sock",
+        "{run_root}/two-sites/svc-b/net0.sock"
+      ]
+    },
+    "vms": {
+      "inet": {
+        "index": 0,
+        "cid": 3,
+        "interfaces": [
+          {
+            "network": "up",
+            "mac": "52:54:00:00:00:00",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=inet net.ip=eth0:10.20.5.10/24 svc.start=inet",
+        "env_sha256": "7e625dfa40abd7c6d9e590a66712bc61b33341895cd901625bedd66e411d29ae"
+      },
+      "router-a": {
+        "index": 1,
+        "cid": 4,
+        "interfaces": [
+          {
+            "network": "site-a",
+            "mac": "52:54:00:00:01:00",
+            "tap": null
+          },
+          {
+            "network": "p2p",
+            "mac": "52:54:00:00:01:01",
+            "tap": null
+          },
+          {
+            "network": "up",
+            "mac": "52:54:00:00:01:02",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=router-a net.ip=eth0:10.20.6.1/24,eth1:10.20.8.1/30,eth2:10.20.5.1/24 svc.pre=router-a net.route=10.20.7.0/24=10.20.8.2",
+        "env_sha256": "2b530aebf03c240ec5b16f66fa8d46ba68924fa008f443241ab50a7ef5a5b3ef"
+      },
+      "app-a": {
+        "index": 2,
+        "cid": 5,
+        "interfaces": [
+          {
+            "network": "site-a",
+            "mac": "52:54:00:00:02:00",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=app-a net.ip=eth0:10.20.6.10/24 net.gw=10.20.6.1",
+        "env_sha256": "7ef2afe055151079d1ba1d8a332ea001b3d3455918a03740443cac7540d37898"
+      },
+      "router-b": {
+        "index": 3,
+        "cid": 6,
+        "interfaces": [
+          {
+            "network": "p2p",
+            "mac": "52:54:00:00:03:00",
+            "tap": null
+          },
+          {
+            "network": "site-b",
+            "mac": "52:54:00:00:03:01",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=router-b net.ip=eth0:10.20.8.2/30,eth1:10.20.7.1/24 svc.pre=router-b net.route=10.20.6.0/24=10.20.8.1",
+        "env_sha256": "e5e1762bf57536ebe97a5dfe41bb42f7136d28ff95f47a96b8437a61c0d01834"
+      },
+      "db-b": {
+        "index": 4,
+        "cid": 7,
+        "interfaces": [
+          {
+            "network": "site-b",
+            "mac": "52:54:00:00:04:00",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=db-b net.ip=eth0:10.20.7.10/24 net.gw=10.20.7.1 svc.start=postgres",
+        "env_sha256": "5f89e4f38e51a0da97ac82854f6c6411e776951e32eba23078b37a853a147761"
+      },
+      "svc-b": {
+        "index": 5,
+        "cid": 8,
+        "interfaces": [
+          {
+            "network": "site-b",
+            "mac": "52:54:00:00:05:00",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=svc-b net.ip=eth0:10.20.7.20/24 net.gw=10.20.7.1 svc.start=svc-b",
+        "env_sha256": "7e625dfa40abd7c6d9e590a66712bc61b33341895cd901625bedd66e411d29ae"
+      }
+    }
+  },
+  "qemu": {
+    "inet": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.two-sites.inet",
+      "-pidfile",
+      "{run_root}/two-sites/inet/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "64",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/../../target/examples/two-sites/initrd-inet.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/two-sites/inet/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/two-sites/inet/console.sock,server=on,wait=off,logfile={state_root}/two-sites/inet/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/two-sites/inet/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/two-sites/inet/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/two-sites/inet/net0.sock,remote.type=unix,remote.path={run_root}/two-sites/router-a/net2.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:00:00",
+      "-object",
+      "filter-dump,id=capture0,netdev=net0,file={run_root}/two-sites/inet/cap0.pipe,maxlen=65536",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=inet net.ip=eth0:10.20.5.10/24 svc.start=inet"
+    ],
+    "router-a": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.two-sites.router-a",
+      "-pidfile",
+      "{run_root}/two-sites/router-a/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "64",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/../../target/examples/two-sites/initrd-router-a.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/two-sites/router-a/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/two-sites/router-a/console.sock,server=on,wait=off,logfile={state_root}/two-sites/router-a/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/two-sites/router-a/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/two-sites/router-a/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/two-sites/router-a/net0.sock,remote.type=unix,remote.path={run_root}/two-sites/app-a/net0.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:01:00",
+      "-object",
+      "filter-dump,id=capture0,netdev=net0,file={run_root}/two-sites/router-a/cap0.pipe,maxlen=65536",
+      "-netdev",
+      "stream,id=net1,server=off,addr.type=fd,addr.str={fd}",
+      "-device",
+      "virtio-net-device,netdev=net1,mac=52:54:00:00:01:01",
+      "-object",
+      "filter-dump,id=capture1,netdev=net1,file={run_root}/two-sites/router-a/cap1.pipe,maxlen=65536",
+      "-netdev",
+      "dgram,id=net2,local.type=unix,local.path={run_root}/two-sites/router-a/net2.sock,remote.type=unix,remote.path={run_root}/two-sites/inet/net0.sock",
+      "-device",
+      "virtio-net-device,netdev=net2,mac=52:54:00:00:01:02",
+      "-object",
+      "filter-dump,id=capture2,netdev=net2,file={run_root}/two-sites/router-a/cap2.pipe,maxlen=65536",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=router-a net.ip=eth0:10.20.6.1/24,eth1:10.20.8.1/30,eth2:10.20.5.1/24 svc.pre=router-a net.route=10.20.7.0/24=10.20.8.2"
+    ],
+    "app-a": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.two-sites.app-a",
+      "-pidfile",
+      "{run_root}/two-sites/app-a/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "64",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/../../target/examples/two-sites/initrd-app-a.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/two-sites/app-a/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/two-sites/app-a/console.sock,server=on,wait=off,logfile={state_root}/two-sites/app-a/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/two-sites/app-a/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/two-sites/app-a/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/two-sites/app-a/net0.sock,remote.type=unix,remote.path={run_root}/two-sites/router-a/net0.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:02:00",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=app-a net.ip=eth0:10.20.6.10/24 net.gw=10.20.6.1"
+    ],
+    "router-b": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.two-sites.router-b",
+      "-pidfile",
+      "{run_root}/two-sites/router-b/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "64",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/../../target/examples/two-sites/initrd-router-b.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/two-sites/router-b/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/two-sites/router-b/console.sock,server=on,wait=off,logfile={state_root}/two-sites/router-b/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/two-sites/router-b/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/two-sites/router-b/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "stream,id=net0,server=off,addr.type=fd,addr.str={fd}",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:03:00",
+      "-object",
+      "filter-dump,id=capture0,netdev=net0,file={run_root}/two-sites/router-b/cap0.pipe,maxlen=65536",
+      "-netdev",
+      "dgram,id=net1,local.type=unix,local.path={run_root}/two-sites/router-b/net1.sock,remote.type=unix,remote.path={run_root}/two-sites/.net/site-b.sock",
+      "-device",
+      "virtio-net-device,netdev=net1,mac=52:54:00:00:03:01",
+      "-object",
+      "filter-dump,id=capture1,netdev=net1,file={run_root}/two-sites/router-b/cap1.pipe,maxlen=65536",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=router-b net.ip=eth0:10.20.8.2/30,eth1:10.20.7.1/24 svc.pre=router-b net.route=10.20.6.0/24=10.20.8.1"
+    ],
+    "db-b": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.two-sites.db-b",
+      "-pidfile",
+      "{run_root}/two-sites/db-b/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "128",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/../../target/examples/two-sites/initrd-db-b.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/two-sites/db-b/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/two-sites/db-b/console.sock,server=on,wait=off,logfile={state_root}/two-sites/db-b/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/two-sites/db-b/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/two-sites/db-b/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/two-sites/db-b/net0.sock,remote.type=unix,remote.path={run_root}/two-sites/.net/site-b.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:04:00",
+      "-object",
+      "filter-dump,id=capture0,netdev=net0,file={run_root}/two-sites/db-b/cap0.pipe,maxlen=65536",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=db-b net.ip=eth0:10.20.7.10/24 net.gw=10.20.7.1 svc.start=postgres"
+    ],
+    "svc-b": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.two-sites.svc-b",
+      "-pidfile",
+      "{run_root}/two-sites/svc-b/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "64",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/../../target/examples/two-sites/initrd-svc-b.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/two-sites/svc-b/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/two-sites/svc-b/console.sock,server=on,wait=off,logfile={state_root}/two-sites/svc-b/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/two-sites/svc-b/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/two-sites/svc-b/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/two-sites/svc-b/net0.sock,remote.type=unix,remote.path={run_root}/two-sites/.net/site-b.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:05:00",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=svc-b net.ip=eth0:10.20.7.20/24 net.gw=10.20.7.1 svc.start=svc-b"
+    ]
+  },
+  "env": {
+    "inet": [
+      "export PONTOON_PROJECT_DIR='/two-sites'"
+    ],
+    "router-a": [
+      "export PONTOON_PROJECT_DIR='/two-sites'",
+      "export UP_IFACE='eth2'"
+    ],
+    "app-a": [
+      "export PONTOON_PROJECT_DIR='/two-sites'",
+      "export PGHOST='10.20.7.10'",
+      "export PGUSER='app'",
+      "export PGPASSWORD='supersecret'",
+      "export PGDATABASE='production'"
+    ],
+    "router-b": [
+      "export PONTOON_PROJECT_DIR='/two-sites'",
+      "export SITE_A_IFACE='eth0'",
+      "export ALLOW_TCP='10.20.6.10>10.20.7.10:5432'"
+    ],
+    "db-b": [
+      "export PONTOON_PROJECT_DIR='/two-sites'",
+      "export POSTGRES_USER='app'",
+      "export POSTGRES_PASSWORD='supersecret'",
+      "export POSTGRES_DB='production'"
+    ],
+    "svc-b": [
+      "export PONTOON_PROJECT_DIR='/two-sites'"
+    ]
+  },
+  "dockerfile": {
+    "inet": [
+      "FROM alpine:3.21",
+      "RUN mkdir -p /mnt/share /svc && adduser -D pontoon",
+      "RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\",
+      "        apk -U upgrade --cache-dir=/var/cache/apk && \\",
+      "        apk add --cache-dir=/var/cache/apk \\",
+      "        busybox-extras",
+      "COPY --chmod=755 services/inet/start.sh /svc/inet/start.sh",
+      "COPY --chmod=755 init /init",
+      "COPY --chmod=755 pontoon-agent /sbin/pontoon-agent"
+    ],
+    "router-a": [
+      "FROM alpine:3.21",
+      "RUN mkdir -p /mnt/share /svc && adduser -D pontoon",
+      "RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\",
+      "        apk -U upgrade --cache-dir=/var/cache/apk && \\",
+      "        apk add --cache-dir=/var/cache/apk \\",
+      "        iptables",
+      "COPY --chmod=755 services/router-a/start.sh /svc/router-a/start.sh",
+      "COPY --chmod=755 init /init",
+      "COPY --chmod=755 pontoon-agent /sbin/pontoon-agent"
+    ],
+    "app-a": [
+      "FROM alpine:3.21",
+      "RUN mkdir -p /mnt/share /svc && adduser -D pontoon",
+      "RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\",
+      "        apk -U upgrade --cache-dir=/var/cache/apk && \\",
+      "        apk add --cache-dir=/var/cache/apk \\",
+      "        postgresql16-client",
+      "COPY --chmod=755 init /init",
+      "COPY --chmod=755 pontoon-agent /sbin/pontoon-agent"
+    ],
+    "router-b": [
+      "FROM alpine:3.21",
+      "RUN mkdir -p /mnt/share /svc && adduser -D pontoon",
+      "RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\",
+      "        apk -U upgrade --cache-dir=/var/cache/apk && \\",
+      "        apk add --cache-dir=/var/cache/apk \\",
+      "        iptables",
+      "COPY --chmod=755 services/router-b/start.sh /svc/router-b/start.sh",
+      "COPY --chmod=755 init /init",
+      "COPY --chmod=755 pontoon-agent /sbin/pontoon-agent"
+    ],
+    "db-b": [
+      "FROM alpine:3.21",
+      "RUN mkdir -p /mnt/share /svc && adduser -D pontoon",
+      "RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\",
+      "        apk -U upgrade --cache-dir=/var/cache/apk && \\",
+      "        apk add --cache-dir=/var/cache/apk \\",
+      "        postgresql16",
+      "RUN cd /usr/libexec/postgresql16 && rm -f pgbench pg_upgrade pg_rewind pg_basebackup pg_receivewal pg_recvlogical pg_verifybackup pg_waldump pg_amcheck pg_checksums pg_test_fsync pg_test_timing pg_archivecleanup && find /usr/bin -type l ! -exec test -e {} \\; -delete",
+      "COPY --chmod=755 services/postgres/start.sh /svc/postgres/start.sh",
+      "COPY --chmod=755 init /init",
+      "COPY --chmod=755 pontoon-agent /sbin/pontoon-agent"
+    ],
+    "svc-b": [
+      "FROM alpine:3.21",
+      "RUN mkdir -p /mnt/share /svc && adduser -D pontoon",
+      "RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\",
+      "        apk -U upgrade --cache-dir=/var/cache/apk && \\",
+      "        apk add --cache-dir=/var/cache/apk \\",
+      "        busybox-extras",
+      "COPY --chmod=755 services/svc-b/start.sh /svc/svc-b/start.sh",
+      "COPY --chmod=755 init /init",
+      "COPY --chmod=755 pontoon-agent /sbin/pontoon-agent"
+    ]
+  }
+}

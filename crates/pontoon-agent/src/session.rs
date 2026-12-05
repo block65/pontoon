@@ -1,0 +1,327 @@
+//! Running one command for the host and streaming its output back.
+
+use std::ffi::{CString, OsStr, OsString};
+use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::Path;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+use crate::port::{Hangup, Port, ms_until, read_fd};
+use crate::proto::{
+    EXIT, EXIT_CODE, EXIT_FAILED, EXIT_SIGNAL, EXIT_TIMEOUT, ExecRequest, MAX_CHUNK, STDERR,
+    STDOUT, push_frame,
+};
+
+/// After the command exits, how long its pipes may stay silent before they are
+/// closed on whatever it left running in the background.
+const QUIET_AFTER_EXIT: Duration = Duration::from_millis(200);
+/// How long the host gets to take the final frames.
+const FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
+/// Pipes are only read while less than this is waiting for the host, which
+/// bounds the agent's memory whatever the command writes.
+const PENDING_LIMIT: usize = 2 * MAX_CHUNK;
+
+struct User {
+    name: CString,
+    uid: libc::uid_t,
+    gid: libc::gid_t,
+    home: OsString,
+}
+
+impl User {
+    fn lookup(name: &[u8]) -> Result<Self, String> {
+        let shown = String::from_utf8_lossy(name);
+        let c_name = CString::new(name).map_err(|_| format!("invalid user name {shown:?}"))?;
+        let text = std::str::from_utf8(name).map_err(|_| format!("invalid user name {shown:?}"))?;
+        let user = match nix::unistd::User::from_name(text) {
+            Ok(Some(user)) => user,
+            Ok(None) => return Err(format!("unknown user {shown:?}")),
+            Err(error) => return Err(format!("cannot look up user {shown:?}: {error}")),
+        };
+        Ok(Self {
+            name: c_name,
+            uid: user.uid.as_raw(),
+            gid: user.gid.as_raw(),
+            home: user.dir.into_os_string(),
+        })
+    }
+
+    /// Every group the user belongs to, its own included; only that one
+    /// when the group database cannot say.
+    fn groups(&self) -> Vec<libc::gid_t> {
+        nix::unistd::getgrouplist(&self.name, nix::unistd::Gid::from_raw(self.gid))
+            .map(|groups| groups.into_iter().map(nix::unistd::Gid::as_raw).collect())
+            .unwrap_or_else(|_| vec![self.gid])
+    }
+}
+
+/// `pontoon-agent as USER COMMAND`: become `USER` and run `COMMAND` with
+/// `/bin/sh -c`, keeping the caller's session, terminal, directory and
+/// environment but for `HOME`, `USER`, `LOGNAME` and `SHELL`. The init runs
+/// the console and boot windows through it: util-linux `su -c` starts a new
+/// session, which leaves a console shell without its terminal's job control.
+pub fn exec_as(name: &OsStr, command: &OsStr) -> std::process::ExitCode {
+    let fail = |message: String| {
+        eprintln!("pontoon-agent as: {message}");
+        std::process::ExitCode::FAILURE
+    };
+    let user = match User::lookup(name.as_bytes()) {
+        Ok(user) => user,
+        Err(message) => return fail(message),
+    };
+    let groups = user.groups();
+    // SAFETY: plain syscalls on live values; this process is single-threaded here.
+    let dropped = unsafe {
+        libc::setgroups(groups.len(), groups.as_ptr()) == 0
+            && libc::setgid(user.gid) == 0
+            && libc::setuid(user.uid) == 0
+    };
+    if !dropped {
+        return fail(format!(
+            "cannot become {:?}: {}",
+            user.name,
+            io::Error::last_os_error()
+        ));
+    }
+    let error = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(command)
+        .env("HOME", &user.home)
+        .env("USER", OsStr::from_bytes(user.name.as_bytes()))
+        .env("LOGNAME", OsStr::from_bytes(user.name.as_bytes()))
+        .env("SHELL", "/bin/sh")
+        .exec();
+    fail(format!("cannot run /bin/sh: {error}"))
+}
+
+fn exit_frame(kind: u8, value: i32, message: &str) -> Vec<u8> {
+    let mut payload = vec![kind];
+    payload.extend_from_slice(&value.to_be_bytes());
+    payload.extend_from_slice(message.as_bytes());
+    let mut frame = Vec::new();
+    push_frame(&mut frame, EXIT, &payload);
+    frame
+}
+
+fn spawn(req: &ExecRequest) -> Result<Child, String> {
+    let user = User::lookup(&req.user)?;
+    let groups = user.groups();
+    let (uid, gid) = (user.uid, user.gid);
+    let cwd = if Path::new(&user.home).is_dir() {
+        Path::new(&user.home)
+    } else {
+        Path::new("/")
+    };
+
+    let mut command = Command::new("/bin/sh");
+    command
+        .arg("-c")
+        .arg(OsStr::from_bytes(&req.command))
+        .current_dir(cwd)
+        .env("HOME", &user.home)
+        .env("USER", OsStr::from_bytes(user.name.as_bytes()))
+        .env("LOGNAME", OsStr::from_bytes(user.name.as_bytes()))
+        .env("SHELL", "/bin/sh")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for entry in &req.env {
+        if let Some(eq) = entry.iter().position(|&b| b == b'=')
+            && eq > 0
+        {
+            command.env(
+                OsStr::from_bytes(&entry[..eq]),
+                OsStr::from_bytes(&entry[eq + 1..]),
+            );
+        }
+    }
+    // SAFETY: the closure makes only async-signal-safe syscalls on memory captured before fork.
+    unsafe {
+        command.pre_exec(move || {
+            // Its own session and process group, so a timeout kills everything it started.
+            if libc::setsid() < 0
+                || libc::setgroups(groups.len(), groups.as_ptr()) != 0
+                || libc::setgid(gid) != 0
+                || libc::setuid(uid) != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command
+        .spawn()
+        .map_err(|err| format!("cannot start command as {:?}: {err}", user.name))
+}
+
+fn set_nonblocking(fd: RawFd) {
+    // SAFETY: fcntl flag changes on an fd the caller owns.
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+    }
+}
+
+fn pidfd_open(pid: u32) -> Option<OwnedFd> {
+    // SAFETY: pidfd_open takes a pid and flags and returns a new fd or -1.
+    let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
+    // SAFETY: raw is a freshly created fd nothing else owns.
+    (raw >= 0).then(|| unsafe { OwnedFd::from_raw_fd(raw as RawFd) })
+}
+
+fn kill_group(child: &Child) {
+    // SAFETY: the child called setsid, so its pid is its process group's id.
+    unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
+}
+
+/// Run `req`, streaming its output to the port, and end with its EXIT frame.
+pub fn run(port: &Port, req: &ExecRequest) -> Result<(), Hangup> {
+    let mut child = match spawn(req) {
+        Ok(child) => child,
+        Err(message) => {
+            return port.write_all(
+                &exit_frame(EXIT_FAILED, 0, &message),
+                Instant::now() + FLUSH_TIMEOUT,
+            );
+        }
+    };
+    let mut streams: [Option<OwnedFd>; 2] = [
+        child.stdout.take().map(OwnedFd::from),
+        child.stderr.take().map(OwnedFd::from),
+    ];
+    for stream in streams.iter().flatten() {
+        set_nonblocking(stream.as_raw_fd());
+    }
+    let pidfd = pidfd_open(child.id());
+
+    let deadline = Instant::now() + Duration::from_millis(u64::from(req.timeout_ms));
+    let mut pending: Vec<u8> = Vec::with_capacity(PENDING_LIMIT + MAX_CHUNK + 16);
+    let mut chunk = vec![0u8; MAX_CHUNK];
+    let mut status: Option<ExitStatus> = None;
+    let mut timed_out = false;
+    let mut quiet_until: Option<Instant> = None;
+
+    loop {
+        let now = Instant::now();
+        if status.is_none() && now >= deadline {
+            kill_group(&child);
+            timed_out = true;
+            status = child.wait().ok();
+            quiet_until = Some(now + QUIET_AFTER_EXIT);
+        }
+        if quiet_until.is_some_and(|until| now >= until) || (status.is_some() && now >= deadline) {
+            streams = [None, None];
+        }
+        if status.is_some() && streams.iter().all(Option::is_none) {
+            break;
+        }
+
+        let mut fds = [libc::pollfd {
+            fd: port.raw(),
+            events: 0,
+            revents: 0,
+        }; 4];
+        if !pending.is_empty() {
+            fds[0].events = libc::POLLOUT;
+        }
+        if pending.len() >= PENDING_LIMIT && quiet_until.is_some() {
+            // Waiting on the host, not on the pipes: their silence does not count.
+            quiet_until = Some(now + QUIET_AFTER_EXIT);
+        }
+        for (slot, stream) in streams.iter().enumerate() {
+            if let Some(stream) = stream
+                && pending.len() < PENDING_LIMIT
+            {
+                fds[1 + slot] = libc::pollfd {
+                    fd: stream.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+            } else {
+                fds[1 + slot].fd = -1;
+            }
+        }
+        fds[3].fd = match (&pidfd, status) {
+            (Some(pidfd), None) => pidfd.as_raw_fd(),
+            _ => -1,
+        };
+        fds[3].events = libc::POLLIN;
+
+        let mut wake = deadline;
+        if let Some(until) = quiet_until {
+            wake = wake.min(until);
+        }
+        let mut timeout = ms_until(wake);
+        if pidfd.is_none() && status.is_none() {
+            timeout = timeout.min(50);
+        }
+        // SAFETY: fds is a valid array of pollfd of the given length.
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
+        if ready < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            break;
+        }
+
+        if fds[0].revents & (libc::POLLHUP | libc::POLLERR) != 0 {
+            kill_group(&child);
+            let _ = child.wait();
+            return Err(Hangup);
+        }
+        if fds[0].revents & libc::POLLOUT != 0 {
+            let written = port.write_some(&pending).inspect_err(|_| {
+                kill_group(&child);
+                let _ = child.wait();
+            })?;
+            pending.drain(..written);
+        }
+
+        for slot in 0..2 {
+            if fds[1 + slot].revents == 0 {
+                continue;
+            }
+            let Some(stream) = &streams[slot] else {
+                continue;
+            };
+            match read_fd(stream.as_raw_fd(), &mut chunk) {
+                Ok(Some(0)) | Err(_) => streams[slot] = None,
+                Ok(Some(n)) => {
+                    push_frame(
+                        &mut pending,
+                        if slot == 0 { STDOUT } else { STDERR },
+                        &chunk[..n],
+                    );
+                    if status.is_some() {
+                        quiet_until = Some(Instant::now() + QUIET_AFTER_EXIT);
+                    }
+                }
+                Ok(None) => {}
+            }
+        }
+
+        if status.is_none()
+            && (fds[3].revents != 0 || pidfd.is_none())
+            && let Ok(Some(exited)) = child.try_wait()
+        {
+            status = Some(exited);
+            quiet_until = Some(Instant::now() + QUIET_AFTER_EXIT);
+        }
+    }
+
+    let frame = match (timed_out, status) {
+        (true, _) => exit_frame(EXIT_TIMEOUT, 0, ""),
+        (false, Some(exited)) => match (exited.code(), exited.signal()) {
+            (Some(code), _) => exit_frame(EXIT_CODE, code, ""),
+            (None, Some(signal)) => exit_frame(EXIT_SIGNAL, signal, ""),
+            (None, None) => exit_frame(EXIT_FAILED, 0, "unknown exit status"),
+        },
+        (false, None) => {
+            kill_group(&child);
+            let _ = child.wait();
+            exit_frame(EXIT_FAILED, 0, "lost track of the command")
+        }
+    };
+    pending.extend_from_slice(&frame);
+    port.write_all(&pending, Instant::now() + FLUSH_TIMEOUT)
+}

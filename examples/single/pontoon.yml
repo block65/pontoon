@@ -1,0 +1,43 @@
+# yaml-language-server: $schema=../../schemas/project.schema.json
+build:
+  directory: ../../target/examples/single
+
+defaults:
+  alpine: "3.21"
+
+networks:
+  single:
+    subnet: 10.20.1.0/24
+
+# The pontoon user's home outlives restart and down; `down --purge` removes it.
+volumes:
+  home: {}
+
+services:
+  single-web:
+    memory: 64m
+    cpus: 1
+    layers:
+      - base
+      - web
+    networks:
+      single:
+        ipv4_address: 10.20.1.10
+    mounts:
+      - source: {volume: home}
+        target: /home/pontoon
+        read_only: false
+    # An empty disk on host storage at every boot, for data past its 64m of RAM.
+    scratch: {size: 256m, target: /scratch}
+    kernel_args:
+      svc.start: web
+    # `pontoon console` lands as the pontoon user in its home.
+    console: {user: pontoon, workdir: /home/pontoon}
+    # Its web server on the host: http://127.0.0.1:47180/.
+    ports: ["47180:80"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/"]
+      interval: 2s
+      timeout: 3s
+      retries: 5
+      start_period: 1s

@@ -1,0 +1,159 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/block65/astru/schemas/meta.schema.json",
+  "title": "astru meta-schema",
+  "description": "JSON Schema 2020-12 for a config file in which every setting carries an astru rule: the power the setting carries and the words for asking a person about it.",
+  "allOf": [
+    {
+      "$ref": "https://json-schema.org/draft/2020-12/schema"
+    },
+    {
+      "$ref": "#/$defs/place"
+    }
+  ],
+  "$defs": {
+    "place": {
+      "description": "A place in the config file where a value may be written. It carries a rule, or describes what it holds.",
+      "not": {
+        "const": true
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        }
+      ],
+      "if": {
+        "type": "object",
+        "not": {
+          "anyOf": [
+            { "required": ["astru"] },
+            { "required": ["$ref"] },
+            { "required": ["properties"] },
+            { "required": ["patternProperties"] },
+            { "required": ["additionalProperties"] },
+            { "required": ["items"] },
+            { "required": ["prefixItems"] },
+            { "required": ["oneOf"] },
+            { "required": ["anyOf"] },
+            { "required": ["allOf"] }
+          ]
+        }
+      },
+      "then": {
+        "required": ["astru"]
+      }
+    },
+    "node": {
+      "description": "A schema. With a rule, the whole value is one setting and nothing beneath needs a rule; without one, every place beneath needs a rule. Each definition needs its rules either way.",
+      "if": {
+        "type": "object",
+        "required": ["astru"]
+      },
+      "then": {
+        "properties": {
+          "astru": {
+            "$ref": "#/$defs/rule"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "properties": {
+            "additionalProperties": {
+              "$ref": "#/$defs/place"
+            }
+          },
+          "patternProperties": {
+            "additionalProperties": {
+              "$ref": "#/$defs/place"
+            }
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/place"
+          },
+          "items": {
+            "$ref": "#/$defs/place"
+          },
+          "prefixItems": {
+            "items": {
+              "$ref": "#/$defs/place"
+            }
+          },
+          "oneOf": {
+            "items": {
+              "$ref": "#/$defs/place"
+            }
+          },
+          "anyOf": {
+            "items": {
+              "$ref": "#/$defs/place"
+            }
+          },
+          "allOf": {
+            "items": {
+              "$ref": "#/$defs/node"
+            }
+          }
+        }
+      },
+      "properties": {
+        "$defs": {
+          "additionalProperties": {
+            "$ref": "#/$defs/node"
+          }
+        }
+      }
+    },
+    "rule": {
+      "description": "Makes the whole value at this place one setting, which a person approves as a whole.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["class"],
+      "properties": {
+        "class": {
+          "description": "The power the setting carries. authority: grants or pre-approves access. instruct: text that an agent obeys. execution: runs a program. network: reaches or opens the network. filesystem: reaches files on the machine. cosmetic: none of these.",
+          "enum": [
+            "authority",
+            "instruct",
+            "execution",
+            "network",
+            "filesystem",
+            "cosmetic"
+          ]
+        },
+        "does": {
+          "type": "string",
+          "minLength": 1,
+          "description": "What the setting does, as a phrase that completes '<file> wants to …'. {name} stands for the last key on the path to the setting, and {<key>} for the key chosen beneath <key>."
+        },
+        "means": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Why the setting matters, as a sentence. The same placeholders apply."
+        },
+        "without": {
+          "type": "string",
+          "minLength": 1,
+          "description": "What happens if the person declines, as a phrase that completes 'Without it: …'. The same placeholders apply."
+        }
+      },
+      "dependentRequired": {
+        "does": ["means", "without"],
+        "means": ["does", "without"],
+        "without": ["does", "means"]
+      },
+      "if": {
+        "properties": {
+          "class": {
+            "not": {
+              "const": "cosmetic"
+            }
+          }
+        }
+      },
+      "then": {
+        "required": ["does", "means", "without"]
+      }
+    }
+  }
+}

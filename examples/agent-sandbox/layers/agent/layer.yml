@@ -1,0 +1,12 @@
+# The agent's side of the sandbox: resolve through gateway and trust gateway's
+# CA, the one that signs the certificates its proxy presents. configs land after
+# `run`, so the CA joins Alpine's bundle at boot, through svc.pre, before the
+# healthcheck can pass. curl is for trying it.
+packages:
+  - ca-certificates
+  - curl
+configs:
+  - usr/local/share/ca-certificates/sandbox-ca.crt
+start: |
+  echo "nameserver ${NAMESERVER:?set NAMESERVER to gateway's address}" > /etc/resolv.conf
+  update-ca-certificates

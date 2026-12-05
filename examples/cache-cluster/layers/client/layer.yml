@@ -1,0 +1,5 @@
+# redis-cli only; the server binaries are left out of the image.
+packages:
+  - redis
+run:
+  - rm -f /usr/bin/redis-benchmark /usr/bin/redis-server /usr/bin/redis-check-aof /usr/bin/redis-check-rdb /usr/bin/redis-sentinel

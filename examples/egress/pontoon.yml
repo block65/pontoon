@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=../../schemas/project.schema.json
+build:
+  directory: ../../target/examples/egress
+
+defaults:
+  alpine: "3.21"
+
+# Public IPv4 through passt at .254, as a Docker network's NAT; private,
+# host and LAN destinations are denied by the switch in front of it.
+networks:
+  uplink:
+    subnet: 10.20.12.0/24
+    egress: true
+
+services:
+  egress-client:
+    memory: 64m
+    cpus: 1
+    layers:
+      - base
+      - client
+    networks:
+      uplink:
+        ipv4_address: 10.20.12.10
+        gateway: 10.20.12.254
