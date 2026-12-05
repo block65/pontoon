@@ -20,12 +20,13 @@ Each example runs as the project its directory names, with its own
 `XDG_RUNTIME_DIR`, `XDG_STATE_HOME` and empty `XDG_CONFIG_HOME` under `/tmp`
 and a random `PONTOON_CID_BASE`, so it touches no other pontoon project. The
 examples run one at a time. A failing check does not stop the rest; the test
-fails at the end with every failure. VM console and QEMU logs are copied to
-`target/examples/<example>/check-logs/`.
+fails at the end with every failure. VM console and QEMU logs, and the
+switches' logs, are copied to `target/examples/<example>/check-logs/`.
 
 Every example also checks that `pontoon ps` reports each network's wiring as
 the topology implies (a link, direct sockets, or a running switch) and that each
-VM interface is a socket in its runtime directory.
+VM interface is a socket in its runtime directory, or on an egress network in
+the network's ports directory.
 
 ## single
 
@@ -70,7 +71,10 @@ One VM on an `egress: true` network: the VM runs; `ps` shows the uplink's
 switch and its gateway; names resolve through `.254`, and public HTTPS goes
 out through it; the host's loopback is not behind `.254`, the host's own
 address on its default route is denied, and `.254` answers DNS and nothing
-else (port 22 is closed). Needs the host to reach the internet.
+else (port 22 is closed); brought up again with `PONTOON_EGRESS_REDIRECT`
+set, the VM downloads 32 MB byte-exact from a server on the host's loopback,
+which the hook connects a public address to. Needs the host to reach the
+internet.
 
 ## github-runner
 

@@ -676,6 +676,18 @@ impl Range {
                 }
             }
         }
+        // The switches' logs, and each one's previous run's.
+        for entry in fs::read_dir(self.state_dir.join(".net"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let name = entry.file_name();
+            let _ = fs::copy(
+                entry.path(),
+                dest.join(format!("switch-{}", name.to_string_lossy())),
+            );
+        }
         dest
     }
 }
