@@ -19,9 +19,16 @@ libc = { version = "0.2.190", default-features = false }
 nix = { version = "0.32.0", default-features = false, features = ["user"] }
 saphyr-parser = "0.1.0"
 serde_json = { version = "1.0.151", default-features = false, features = ["std", "preserve_order"] }
+# The built-in egress gateway. No remote holds them yet: a checkout of slirm beside pontoon's.
+slirm = { path = "../slirm/crates/slirm" }
+slirm-sockets = { path = "../slirm/crates/slirm-sockets" }
 sha1 = { version = "0.11.0", default-features = false }
 sha2 = { version = "0.11.0", default-features = false }
 tempfile = "3.27.0"
+
+# slirm builds on its own smoltcp: upstream plus the patches in slirm's vendor/smoltcp-patches.
+[patch.crates-io]
+smoltcp = { path = "../slirm/vendor/smoltcp" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

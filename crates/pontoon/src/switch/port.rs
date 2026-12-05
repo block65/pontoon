@@ -36,6 +36,39 @@ pub const STALL: Duration = Duration::from_secs(1);
 const QUANTUM: usize = 1514;
 /// How long a port whose peer is not running waits before connecting again.
 const RECONNECT: Duration = Duration::from_millis(200);
+/// The gateway's stream data queued here at which the gateway is asked for
+/// no more: a VM that reads slowly then leaves its downloads in the host's
+/// sockets, where the far end's TCP sees a full window.
+pub const STREAM_GATE: usize = 64 << 10;
+/// The same for the gateway's datagrams and echo replies.
+pub const DATAGRAM_GATE: usize = 16 << 10;
+/// How long the oldest of the gateway's TCP frames may wait here before the
+/// stream gate closes whatever is queued: a VM reading under
+/// [`STREAM_GATE`] a second would otherwise hold a segment past the
+/// gateway's retransmission timer, which starts at a second.
+pub const GATE_AGE: Duration = Duration::from_millis(250);
+
+/// Who queued a frame: what the built-in gateway's gates count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Origin {
+    /// Another port, or a passt: it cannot be held back.
+    Switched,
+    /// The built-in gateway, a TCP segment.
+    Stream,
+    /// The built-in gateway, anything else: datagrams, echo replies, ICMP errors, ARP.
+    Datagram,
+}
+
+impl Origin {
+    /// The gate a frame from the built-in gateway passes: TCP is the stream's.
+    fn of_gateway(frame: &[u8]) -> Self {
+        if frame.get(12..14) == Some(&[0x08, 0x00]) && frame.get(23) == Some(&6) {
+            Self::Stream
+        } else {
+            Self::Datagram
+        }
+    }
+}
 
 /// A queue's class: an IPv4 protocol, addresses and ports; all TCP in one,
 /// with zeroes; `None` for the rest.
@@ -58,7 +91,8 @@ const TCP: Flow = Some((6, Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED, 0, 0));
 
 #[derive(Default)]
 struct Queue {
-    frames: VecDeque<Vec<u8>>,
+    /// Each frame with when it was queued.
+    frames: VecDeque<(Vec<u8>, Instant)>,
     bytes: usize,
     deficit: usize,
 }
@@ -74,10 +108,15 @@ pub struct Port {
     pub address: Address,
     socket: Option<OwnedFd>,
     tried: Option<Instant>,
-    flows: HashMap<Flow, Queue>,
+    flows: HashMap<(Origin, Flow), Queue>,
     /// The flows with frames queued, in serving order.
-    round: VecDeque<Flow>,
+    round: VecDeque<(Origin, Flow)>,
     bytes: usize,
+    /// Of `bytes`, the built-in gateway's TCP segments and its other frames.
+    gateway_stream: usize,
+    gateway_datagram: usize,
+    /// A frame was lost because the VM is not running, since [`Port::take_gone`].
+    gone: bool,
     /// When the port last took a frame, or last had none queued.
     progress: Instant,
     stuck: bool,
@@ -92,6 +131,9 @@ impl Port {
             flows: HashMap::new(),
             round: VecDeque::new(),
             bytes: 0,
+            gateway_stream: 0,
+            gateway_datagram: 0,
+            gone: false,
             progress: Instant::now(),
             stuck: false,
         }
@@ -109,17 +151,81 @@ impl Port {
                 Sent::Full => self.progress = now,
             }
         }
-        let flow = class(frame);
-        let queue = self.flows.entry(flow).or_default();
-        if queue.frames.is_empty() {
-            self.round.push_back(flow);
-        }
-        queue.frames.push_back(frame.to_vec());
-        queue.bytes += frame.len();
-        self.bytes += frame.len();
+        self.queue(Origin::Switched, frame, now);
         while self.bytes > QUEUE_MAX {
             self.drop_from_longest(drops);
         }
+    }
+
+    /// Send `frame`, from the built-in gateway, here, or queue it behind
+    /// what waits. False, and not taken, when the port is stuck or its
+    /// queue has no room: the gateway keeps what it could not hand over,
+    /// so nothing of its is dropped to make room.
+    pub fn push_from_gateway(&mut self, frame: &[u8], now: Instant, drops: &mut Drops) -> bool {
+        if self.stuck || self.bytes + frame.len() > QUEUE_MAX {
+            return false;
+        }
+        if self.bytes == 0 {
+            match self.send(frame, now, drops) {
+                Sent::Done | Sent::Lost => return true,
+                Sent::Full => self.progress = now,
+            }
+        }
+        self.queue(Origin::of_gateway(frame), frame, now);
+        true
+    }
+
+    fn queue(&mut self, origin: Origin, frame: &[u8], now: Instant) {
+        let key = (origin, class(frame));
+        let queue = self.flows.entry(key).or_default();
+        if queue.frames.is_empty() {
+            self.round.push_back(key);
+        }
+        queue.frames.push_back((frame.to_vec(), now));
+        queue.bytes += frame.len();
+        self.bytes += frame.len();
+        if let Some(queued) = self.gateway_queued(origin) {
+            *queued += frame.len();
+        }
+    }
+
+    /// The count of the built-in gateway's queued bytes that `origin`'s frames are in.
+    fn gateway_queued(&mut self, origin: Origin) -> Option<&mut usize> {
+        match origin {
+            Origin::Switched => None,
+            Origin::Stream => Some(&mut self.gateway_stream),
+            Origin::Datagram => Some(&mut self.gateway_datagram),
+        }
+    }
+
+    /// Whether the built-in gateway may send a frame of `gate`'s kind: the
+    /// port takes frames, has room for one, and holds less of the
+    /// gateway's own than the gate allows, none of its TCP for
+    /// [`GATE_AGE`]. Frames from other VMs do not count against a gate:
+    /// they cannot be held back, so counting them would stop a VM's
+    /// downloads while another VM fills its queue.
+    pub fn gate_open(&self, gate: Origin, now: Instant) -> bool {
+        if self.stuck || self.bytes + QUANTUM > QUEUE_MAX {
+            return false;
+        }
+        match gate {
+            Origin::Switched => true,
+            Origin::Datagram => self.gateway_datagram < DATAGRAM_GATE,
+            Origin::Stream => {
+                self.gateway_stream < STREAM_GATE
+                    && self
+                        .round
+                        .iter()
+                        .filter(|(origin, _)| *origin == Origin::Stream)
+                        .filter_map(|key| self.flows.get(key)?.frames.front())
+                        .all(|(_, queued)| now.duration_since(*queued) < GATE_AGE)
+            }
+        }
+    }
+
+    /// Whether a frame was lost because the VM is not running, since the last call.
+    pub fn take_gone(&mut self) -> bool {
+        std::mem::take(&mut self.gone)
     }
 
     /// The TCP bytes queued here: what its TCP passt is held back by. Other
@@ -127,7 +233,9 @@ impl Port {
     /// back, so counting it would stop the VM's downloads while another VM
     /// fills its queue.
     pub fn tcp_queued(&self) -> usize {
-        self.flows.get(&TCP).map_or(0, |queue| queue.bytes)
+        self.flows
+            .get(&(Origin::Switched, TCP))
+            .map_or(0, |queue| queue.bytes)
     }
 
     /// Whether the port took nothing for [`STALL`] and has not had room since.
@@ -157,7 +265,7 @@ impl Port {
             };
             queue.deficit += QUANTUM;
             let mut full = false;
-            while let Some(frame) = queue.frames.front() {
+            while let Some((frame, _)) = queue.frames.front() {
                 if frame.len() > queue.deficit {
                     break;
                 }
@@ -173,6 +281,9 @@ impl Port {
                 queue.deficit -= length;
                 queue.bytes -= length;
                 self.bytes -= length;
+                if let Some(queued) = self.gateway_queued(flow.0) {
+                    *queued -= length;
+                }
             }
             if queue.frames.is_empty() {
                 // An idle flow keeps no credit.
@@ -194,6 +305,8 @@ impl Port {
             self.flows.clear();
             self.round.clear();
             self.bytes = 0;
+            self.gateway_stream = 0;
+            self.gateway_datagram = 0;
             self.stuck = true;
         }
     }
@@ -207,14 +320,20 @@ impl Port {
         let Some(queue) = self.flows.get_mut(&flow) else {
             return;
         };
-        if let Some(frame) = queue.frames.pop_back() {
-            queue.bytes -= frame.len();
-            self.bytes -= frame.len();
+        let dropped = queue.frames.pop_back().map(|(frame, _)| frame.len());
+        if let Some(length) = dropped {
+            queue.bytes -= length;
             drops.vm_overflow += 1;
         }
         if queue.frames.is_empty() {
             self.flows.remove(&flow);
             self.round.retain(|other| *other != flow);
+        }
+        if let Some(length) = dropped {
+            self.bytes -= length;
+            if let Some(queued) = self.gateway_queued(flow.0) {
+                *queued -= length;
+            }
         }
     }
 
@@ -222,6 +341,7 @@ impl Port {
         for attempt in 0..2 {
             let Some(socket) = self.connected(now, attempt > 0) else {
                 drops.vm_gone += 1;
+                self.gone = true;
                 return Sent::Lost;
             };
             // SAFETY: frame is valid for its length.
@@ -249,6 +369,7 @@ impl Port {
             }
         }
         drops.vm_gone += 1;
+        self.gone = true;
         Sent::Lost
     }
 

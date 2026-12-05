@@ -406,7 +406,7 @@ fn start_switch(dir: &Path, ports: &[&str]) -> Child {
     let child = Command::new(env!("CARGO_BIN_EXE_pontoon"))
         .args(["__switch", "test", "wan"])
         .arg(dir)
-        .args(["--egress", "10.30.0.0/24", "--"])
+        .args(["--egress", "10.30.0.0/24", "--passt", "--"])
         .args(ports.iter().map(|name| dir.join(name)))
         .env("PONTOON_PASST", &passt)
         .env("FAKE_PASST_EXE", std::env::current_exe().unwrap())

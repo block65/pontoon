@@ -8,23 +8,14 @@
 //! switch learns each source MAC's port, as a bridge does, and sends a frame
 //! to the port its destination was learned on, else to every other port.
 //!
-//! An egress network has one port more, its gateway: a passt process the
-//! switch starts with one end of a stream socketpair, which answers as the
+//! An egress network has one port more, its gateway, which answers as the
 //! subnet's `.254` and carries the VMs' connections out through ordinary
-//! sockets of the user pontoon runs as, so no host privilege is involved.
-//! passt is built for one guest, so the switch adapts it to many:
-//!
-//! - passt proxies whatever it is sent and answers ARP for nearly any
-//!   address, so it is sent only frames for its own MAC, filtered by
-//!   [`Policy`] (IPv4 for destinations outside [`egress::denied`] and the
-//!   network's subnet, DNS to `.254`), and ARP requests for `.254`;
-//! - passt addresses everything to the last MAC it saw, so its IPv4 is
-//!   delivered by destination address to the port and MAC that address was
-//!   last seen from, and of its ARP only replies as `.254` pass.
-//!
-//! passt runs with `--no-map-gw`, so `.254` is not the host's loopback, and
-//! forwards DNS sent to `.254` to the host's resolver. It reaches the host's
-//! LAN and its own addresses like any host socket would, which the policy denies.
+//! sockets of the user pontoon runs as, so no host privilege is involved. The
+//! gateway is built in ([`gateway`]): frames for its MAC, and ARP requests
+//! for `.254`, go to the relay of the port they came from, which decides what
+//! each new flow may reach ([`Policy`]) and answers the ones it may not. With
+//! `PONTOON_GATEWAY=passt` the gateway is passt processes instead
+//! ([`passt`]), as it was before the built-in one, for one more release.
 //!
 //! An export's segment ([`crate::export`]) is switched otherwise: its first
 //! port is the proxy VM's, and the rest are consumers' ports, read from the
@@ -57,18 +48,31 @@ use anyhow::{Context as _, Result, anyhow, bail};
 
 use crate::egress;
 
+pub mod gateway;
 pub mod passt;
 mod port;
 use crate::hostnet::{self, Cidr};
 use crate::netlink::Netlink;
+use gateway::Gateway;
 use passt::Gateways;
 use port::Port;
 
 /// The hidden command a switch runs as:
-/// `pontoon __switch PROJECT NETWORK DIR [--egress SUBNET] [--segment REGISTRY EXPORT PROXY:PORT MAC] -- PORT...`.
+/// `pontoon __switch PROJECT NETWORK DIR [--egress SUBNET [--passt]] [--segment REGISTRY EXPORT PROXY:PORT MAC] -- PORT...`.
 pub const COMMAND: &str = "__switch";
 
-/// The gateway's MAC, which passt answers ARP and sends from (passt's own default).
+/// The environment variable that chooses an egress network's gateway:
+/// `passt` for passt processes ([`passt`]); unset, or anything else, for the
+/// built-in one ([`gateway`]).
+pub const ENV_GATEWAY: &str = "PONTOON_GATEWAY";
+
+/// Whether [`ENV_GATEWAY`] asks for passt.
+#[must_use]
+pub fn passt_chosen() -> bool {
+    std::env::var_os(ENV_GATEWAY).is_some_and(|value| value == "passt")
+}
+
+/// The gateway's MAC, which it answers ARP and sends from (passt's own default).
 pub const GATEWAY_MAC: [u8; 6] = [0x9a, 0x55, 0x9a, 0x55, 0x9a, 0x55];
 
 /// The largest frame a port may send: QEMU's own limit on a datagram backend.
@@ -124,6 +128,9 @@ pub struct Options {
     pub dir: PathBuf,
     /// An egress network's subnet: the switch then runs its gateway.
     pub egress: Option<Cidr>,
+    /// The gateway is passt, not the built-in one ([`ENV_GATEWAY`], as the
+    /// launch that starts the switch has it).
+    pub passt: bool,
     /// An export's segment: the switch then isolates its consumers' ports.
     pub segment: Option<Segment>,
     /// The VM interface sockets it forwards between.
@@ -163,6 +170,9 @@ impl Options {
         ];
         if let Some(subnet) = self.egress {
             args.extend(["--egress".to_owned(), subnet.to_string()]);
+            if self.passt {
+                args.push("--passt".to_owned());
+            }
         }
         if let Some(segment) = &self.segment {
             args.extend([
@@ -193,7 +203,7 @@ impl Options {
         };
         let usage = || {
             anyhow!(
-                "{COMMAND}: usage: PROJECT NETWORK DIR [--egress SUBNET] \
+                "{COMMAND}: usage: PROJECT NETWORK DIR [--egress SUBNET [--passt]] \
                  [--segment REGISTRY EXPORT PROXY:PORT MAC] -- PORT..."
             )
         };
@@ -201,6 +211,7 @@ impl Options {
             return Err(usage());
         };
         let mut egress = None;
+        let mut passt = false;
         let mut segment = None;
         let mut rest = flags;
         loop {
@@ -211,6 +222,10 @@ impl Options {
                         Some(Cidr::parse(subnet).ok_or_else(|| {
                             anyhow!("{COMMAND}: --egress {subnet} is not a subnet")
                         })?);
+                    rest = tail;
+                }
+                [flag, tail @ ..] if flag == "--passt" && egress.is_some() => {
+                    passt = true;
                     rest = tail;
                 }
                 [flag, registry, export, proxy, mac, tail @ ..] if flag == "--segment" => {
@@ -240,6 +255,7 @@ impl Options {
             network: network.clone(),
             dir: PathBuf::from(dir),
             egress,
+            passt,
             segment,
             ports: ports.iter().map(PathBuf::from).collect(),
         })
@@ -280,7 +296,7 @@ const TCP: u8 = 6;
 const UDP: u8 = 17;
 const DNS: u16 = 53;
 
-/// What may reach an egress network's gateway.
+/// What an egress network's VMs may reach through its gateway.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Policy {
     deny: Vec<Cidr>,
@@ -301,7 +317,14 @@ impl Policy {
         }
     }
 
-    /// Whether `frame` may go to the gateway: an ARP request for the
+    /// Whether `address` is a destination the gateway carries nothing to:
+    /// [`egress::denied`]'s and the network's own subnet.
+    #[must_use]
+    pub fn denies(&self, address: Ipv4Addr) -> bool {
+        self.deny.iter().any(|net| net.contains(address))
+    }
+
+    /// Whether `frame` may go to a passt gateway: an ARP request for the
     /// gateway's address, DNS to the gateway, or IPv4 for a destination not
     /// denied. Everything else, IPv6 and VLAN-tagged frames included, is not.
     #[must_use]
@@ -316,7 +339,7 @@ impl Policy {
                             (protocol == TCP || protocol == UDP) && port == DNS
                         })
                     } else {
-                        !self.deny.iter().any(|net| net.contains(destination))
+                        !self.denies(destination)
                     }
                 }
                 _ => false,
@@ -564,24 +587,36 @@ pub struct Switch {
     pub denied: u64,
 }
 
-/// An egress network's gateway port: what may reach it, and where each VM
-/// address was last seen, to deliver the gateway's frames by.
+/// Which frames an egress network's gateway is given.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ToGateway {
+    /// The built-in gateway at this address: every frame for its MAC and
+    /// every ARP request for its address. It decides per flow what a VM
+    /// may reach, and answers what it may not.
+    Flows(Ipv4Addr),
+    /// passt, which proxies whatever it is sent: only the frames this
+    /// policy allows.
+    Frames(Policy),
+}
+
+/// An egress network's gateway port: what may reach it and, for passt,
+/// where each VM address was last seen, to deliver its frames by.
 #[derive(Debug, Clone)]
 struct Egress {
     port: usize,
-    policy: Policy,
+    to: ToGateway,
     addresses: HashMap<Ipv4Addr, ([u8; 6], usize, Instant)>,
 }
 
 impl Switch {
-    /// A switch of `ports` ports, the last of them the gateway when `policy` is given.
+    /// A switch of `ports` ports, the last of them the gateway when `to_gateway` is given.
     #[must_use]
-    pub fn new(ports: usize, policy: Option<Policy>) -> Self {
+    pub fn new(ports: usize, to_gateway: Option<ToGateway>) -> Self {
         Self {
             ports,
-            egress: policy.map(|policy| Egress {
+            egress: to_gateway.map(|to| Egress {
                 port: ports.saturating_sub(1),
-                policy,
+                to,
                 addresses: HashMap::new(),
             }),
             table: HashMap::new(),
@@ -589,10 +624,14 @@ impl Switch {
         }
     }
 
-    /// Replace the egress policy, as the host's addresses change.
+    /// Replace a passt gateway's policy, as the host's addresses change.
     pub fn set_policy(&mut self, policy: Policy) {
-        if let Some(egress) = &mut self.egress {
-            egress.policy = policy;
+        if let Some(Egress {
+            to: ToGateway::Frames(current),
+            ..
+        }) = &mut self.egress
+        {
+            *current = policy;
         }
     }
 
@@ -631,15 +670,25 @@ impl Switch {
                 .filter(|&port| port != from && Some(port) != gateway)
                 .collect(),
         };
-        // passt proxies whatever it is sent: only frames for its MAC, and
-        // ARP requests, may reach it, and only what the policy allows.
+        // Only frames for the gateway's MAC, and ARP requests, may reach it.
         if let Some(egress) = &self.egress
             && (to_gateway || (destination == BROADCAST && frame.get(12..14) == Some(&ARP)))
         {
-            if egress.policy.allows(frame) {
+            let passes = match &egress.to {
+                ToGateway::Flows(gateway) => {
+                    to_gateway || arp_request_target(frame) == Some(*gateway)
+                }
+                // passt proxies whatever it is sent: only what the policy allows.
+                ToGateway::Frames(policy) => {
+                    let allowed = policy.allows(frame);
+                    if !allowed {
+                        self.denied += 1;
+                    }
+                    allowed
+                }
+            };
+            if passes {
                 out.push(egress.port);
-            } else {
-                self.denied += 1;
             }
         }
         out
@@ -654,6 +703,9 @@ impl Switch {
     /// addresses that are not its own.
     pub fn from_gateway(&mut self, frame: &mut [u8], now: Instant) -> Option<usize> {
         let egress = self.egress.as_ref()?;
+        let ToGateway::Frames(policy) = &egress.to else {
+            return None;
+        };
         if frame.len() < 14 || frame[6..12] != GATEWAY_MAC {
             return None;
         }
@@ -665,8 +717,7 @@ impl Switch {
             }
             ARP => {
                 let (sha, spa, tpa) = arp_addresses(frame)?;
-                if arp_operation(frame)? != 2 || sha != GATEWAY_MAC || spa != egress.policy.gateway
-                {
+                if arp_operation(frame)? != 2 || sha != GATEWAY_MAC || spa != policy.gateway {
                     return None;
                 }
                 tpa
@@ -698,10 +749,15 @@ impl Switch {
         self.table.insert(mac, (port, now));
     }
 
-    /// Remember the port and MAC a VM address on an egress network sends
-    /// from, by its IPv4 source or ARP sender address.
+    /// Remember the port and MAC a VM address on a passt gateway's network
+    /// sends from, by its IPv4 source or ARP sender address.
     fn learn_address(&mut self, frame: &[u8], port: usize, now: Instant) {
-        let Some(egress) = &mut self.egress else {
+        let Some(Egress {
+            to: ToGateway::Frames(policy),
+            addresses,
+            ..
+        }) = &mut self.egress
+        else {
             return;
         };
         let (Some(address), Ok(mac)) = (
@@ -710,18 +766,16 @@ impl Switch {
         ) else {
             return;
         };
-        if !egress.policy.is_vm_address(address) {
+        if !policy.is_vm_address(address) {
             return;
         }
-        if egress.addresses.len() >= TABLE_MAX && !egress.addresses.contains_key(&address) {
-            egress
-                .addresses
-                .retain(|_, (_, _, seen)| now.duration_since(*seen) < AGEING);
-            if egress.addresses.len() >= TABLE_MAX {
+        if addresses.len() >= TABLE_MAX && !addresses.contains_key(&address) {
+            addresses.retain(|_, (_, _, seen)| now.duration_since(*seen) < AGEING);
+            if addresses.len() >= TABLE_MAX {
                 return;
             }
         }
-        egress.addresses.insert(address, (mac, port, now));
+        addresses.insert(address, (mac, port, now));
     }
 }
 
@@ -736,8 +790,75 @@ pub fn main(args: &[OsString]) -> ExitCode {
     }
 }
 
+/// Descriptors for [`wait`] to poll, each with the events it is wanted
+/// for; `None` holds the place of one that is not there now.
+type Polled = Vec<Option<(libc::c_int, libc::c_short)>>;
+
+/// An egress network's gateway, of either kind.
+enum Uplink {
+    BuiltIn(Box<Gateway>),
+    Passt(Gateways),
+}
+
+impl Uplink {
+    /// Start `subnet`'s gateway for `ports` VM ports, passt or built in,
+    /// and say which frames the switch gives it.
+    fn start(subnet: Cidr, passt: bool, ports: usize) -> Result<(Self, ToGateway)> {
+        let policy = Policy::new(subnet, &host_addresses());
+        if passt {
+            let gateways = Gateways::start(subnet, ports)?;
+            Ok((Self::Passt(gateways), ToGateway::Frames(policy)))
+        } else {
+            let to_gateway = ToGateway::Flows(policy.gateway);
+            let gateway = Gateway::start(subnet, ports, policy)?;
+            Ok((Self::BuiltIn(Box::new(gateway)), to_gateway))
+        }
+    }
+
+    /// Most frames taken from the VMs in one turn. The built-in gateway is
+    /// serviced after every batch, and a batch's answers must fit its
+    /// relays' queues.
+    fn batch(&self) -> usize {
+        match self {
+            Self::BuiltIn(_) => gateway::BATCH,
+            Self::Passt(_) => BATCH,
+        }
+    }
+
+    /// What the switch waits on for the gateway this turn: the descriptors
+    /// to poll with the events wanted, and the longest it may sleep. passt
+    /// processes are first kept running, and held back for VMs behind.
+    fn waits(&mut self, ports: &[Port], drops: &mut Drops) -> (Polled, Option<Duration>) {
+        match self {
+            Self::Passt(gateways) => {
+                gateways.keep_running();
+                gateways.pause_for(ports, drops);
+                (gateways.polls(), None)
+            }
+            Self::BuiltIn(gateway) => (
+                vec![Some((gateway.poll_fd(), libc::POLLIN))],
+                gateway.wait_limit(ports),
+            ),
+        }
+    }
+
+    /// Give the gateway `frame`, from VM port `from`; false when a passt's queue is full.
+    fn send(&mut self, from: usize, frame: &[u8]) -> bool {
+        match self {
+            Self::BuiltIn(gateway) => {
+                gateway.ingest(from, frame);
+                true
+            }
+            Self::Passt(gateways) => gateways.send(from, frame),
+        }
+    }
+}
+
 fn run(args: &[OsString]) -> Result<()> {
     let options = Options::parse(args)?;
+    if options.egress.is_some() && !options.passt {
+        gateway::with_allocator_set();
+    }
     // An installed pontoon may carry CAP_NET_ADMIN in its file; a switch needs none.
     drop_capabilities();
     let files = options.files();
@@ -753,19 +874,19 @@ fn run(args: &[OsString]) -> Result<()> {
         .iter()
         .map(|port| Address::new(port).map(Port::new))
         .collect::<Result<_>>()?;
-    let mut gateway = match options.egress {
-        Some(subnet) => Some(Gateways::start(subnet, ports.len())?),
-        None => None,
+    let (mut uplink, to_gateway) = match options.egress {
+        Some(subnet) => {
+            let (uplink, to_gateway) = Uplink::start(subnet, options.passt, ports.len())?;
+            (Some(uplink), Some(to_gateway))
+        }
+        None => (None, None),
     };
     // Locked only now, so a launch waiting on the lock fails when the gateway does.
     let Some(_lock) = lock(&files.pid)? else {
         bail!("another switch holds {}", files.pid.display());
     };
-    let policy = options
-        .egress
-        .map(|subnet| Policy::new(subnet, &host_addresses()));
     // The gateway, when there is one, is the port after the VMs'.
-    let mut switch = Switch::new(ports.len() + usize::from(policy.is_some()), policy);
+    let mut switch = Switch::new(ports.len() + usize::from(to_gateway.is_some()), to_gateway);
     // An export's segment: the proxy's port, then one per attachment.
     let fixed = ports.len();
     let mut isolation = None;
@@ -781,19 +902,16 @@ fn run(args: &[OsString]) -> Result<()> {
         options.project,
         ports.len()
     );
+    let batch = uplink.as_ref().map_or(BATCH, Uplink::batch);
     let mut refreshed = Instant::now();
     let mut buffer = vec![0_u8; FRAME_MAX];
     let mut drops = Drops::default();
-    let mut reported = Drops::default();
-    let mut reported_at = Instant::now();
+    let mut reports = Reports::default();
     loop {
-        if let Some(gateway) = &mut gateway {
-            gateway.keep_running();
-        }
-        if let Some(gateway) = &mut gateway {
-            gateway.pause_for(&ports, &mut drops);
-        }
-        let ready = wait(&socket, gateway.as_ref(), &ports)?;
+        let (polled, limit) = uplink
+            .as_mut()
+            .map_or_else(Default::default, |uplink| uplink.waits(&ports, &mut drops));
+        let ready = wait(&socket, &polled, &ports, limit)?;
         if ready.socket {
             switch_batch(
                 &socket,
@@ -801,21 +919,15 @@ fn run(args: &[OsString]) -> Result<()> {
                 &mut ports,
                 isolation.as_ref(),
                 &mut switch,
-                gateway.as_mut(),
+                uplink.as_mut(),
                 &mut drops,
+                batch,
             )?;
         }
-        if let Some(gateway) = &mut gateway {
-            gateway.exchange(&ready.streams, &mut switch, &mut ports, &mut drops);
-        }
-        let now = Instant::now();
-        for (index, port) in ports.iter_mut().enumerate() {
-            port.flush(ready.writable.contains(&index), now, &mut drops);
-        }
+        exchange(uplink.as_mut(), &ready, &mut switch, &mut ports, &mut drops)?;
         drops.denied = switch.denied;
-        if reported_at.elapsed() >= REPORT {
-            drops.report(&mut reported);
-            reported_at = Instant::now();
+        if reports.at.elapsed() >= REPORT {
+            reports.write(&drops, uplink.as_ref());
         }
         if let Some(segment) = &options.segment
             && (RELOAD.swap(false, Ordering::SeqCst) || registry_modified(segment) != modified)
@@ -827,7 +939,7 @@ fn run(args: &[OsString]) -> Result<()> {
         match std::fs::symlink_metadata(&files.socket) {
             Ok(meta) if meta.ino() == inode => {}
             _ => {
-                drops.report(&mut reported);
+                reports.write(&drops, uplink.as_ref());
                 eprintln!("switch: {} is gone; exiting", files.socket.display());
                 return Ok(());
             }
@@ -835,24 +947,89 @@ fn run(args: &[OsString]) -> Result<()> {
         if let Some(subnet) = options.egress
             && refreshed.elapsed() >= REFRESH
         {
-            switch.set_policy(Policy::new(subnet, &host_addresses()));
+            let policy = Policy::new(subnet, &host_addresses());
+            match &mut uplink {
+                // Flows open to a destination that is now the host's are ended.
+                Some(Uplink::BuiltIn(gateway)) => gateway.set_policy(policy),
+                _ => switch.set_policy(policy),
+            }
             refreshed = Instant::now();
         }
     }
 }
 
-/// Take up to `BATCH` frames from the VMs' `socket` and send each where
+/// The rest of a turn, after the VMs' frames were taken: what a passt
+/// sent goes to the ports, the ports send what they have queued, and the
+/// built-in gateway has its turn.
+fn exchange(
+    uplink: Option<&mut Uplink>,
+    ready: &Ready,
+    switch: &mut Switch,
+    ports: &mut [Port],
+    drops: &mut Drops,
+) -> Result<()> {
+    let mut uplink = uplink;
+    if let Some(Uplink::Passt(gateways)) = uplink.as_deref_mut() {
+        gateways.exchange(&ready.streams, switch, ports, drops);
+    }
+    // Before the built-in gateway's turn: a port that drained now is
+    // offered new data now, not at the next wake.
+    let now = Instant::now();
+    for (index, port) in ports.iter_mut().enumerate() {
+        port.flush(ready.writable.contains(&index), now, drops);
+    }
+    if let Some(Uplink::BuiltIn(gateway)) = uplink {
+        gateway
+            .service(ports, drops)
+            .context("the gateway's sockets cannot be polled")?;
+    }
+    Ok(())
+}
+
+/// What the switch last logged of its drops and its gateway's, and when.
+struct Reports {
+    drops: Drops,
+    tally: gateway::Tally,
+    at: Instant,
+}
+
+impl Default for Reports {
+    fn default() -> Self {
+        Self {
+            drops: Drops::default(),
+            tally: gateway::Tally::default(),
+            at: Instant::now(),
+        }
+    }
+}
+
+impl Reports {
+    /// Log `drops`, and what the built-in gateway did not carry, where they changed.
+    fn write(&mut self, drops: &Drops, uplink: Option<&Uplink>) {
+        drops.report(&mut self.drops);
+        if let Some(Uplink::BuiltIn(gateway)) = uplink {
+            let (tally, holding) = gateway.tally();
+            tally.report(&mut self.tally, &holding);
+        }
+        self.at = Instant::now();
+    }
+}
+
+/// Take up to `batch` frames from the VMs' `socket` and send each where
 /// `isolation`, or else `switch`, routes it.
+// REASON: the loop's own state, each a different thing; a struct of them would be built once to be taken apart here.
+#[allow(clippy::too_many_arguments)]
 fn switch_batch(
     socket: &OwnedFd,
     buffer: &mut [u8],
     ports: &mut [Port],
     isolation: Option<&Isolation>,
     switch: &mut Switch,
-    mut gateway: Option<&mut Gateways>,
+    mut uplink: Option<&mut Uplink>,
     drops: &mut Drops,
+    batch: usize,
 ) -> Result<()> {
-    for _ in 0..BATCH {
+    for _ in 0..batch {
         let Some((length, from)) = receive(socket, buffer)? else {
             break;
         };
@@ -866,20 +1043,20 @@ fn switch_batch(
                     ports[out].push(frame, Instant::now(), drops);
                 }
             }
-            None => forward(switch, port, frame, ports, gateway.as_deref_mut(), drops),
+            None => forward(switch, port, frame, ports, uplink.as_deref_mut(), drops),
         }
     }
     Ok(())
 }
 
 /// Send `frame`, from VM port `from`, wherever `switch` routes it: to VM
-/// `ports`, or to the `gateway`.
+/// `ports`, or to the gateway.
 fn forward(
     switch: &mut Switch,
     from: usize,
     frame: &[u8],
     ports: &mut [Port],
-    mut gateway: Option<&mut Gateways>,
+    mut uplink: Option<&mut Uplink>,
     drops: &mut Drops,
 ) {
     let now = Instant::now();
@@ -887,8 +1064,8 @@ fn forward(
         match ports.get_mut(out) {
             Some(port) => port.push(frame, now, drops),
             None => {
-                if let Some(gateway) = gateway.as_deref_mut()
-                    && !gateway.send(from, frame)
+                if let Some(uplink) = uplink.as_deref_mut()
+                    && !uplink.send(from, frame)
                 {
                     drops.gateway_full += 1;
                 }
@@ -916,9 +1093,9 @@ struct Drops {
     vm_gone: u64,
     /// Toward a VM, for another reason.
     vm_other: u64,
-    /// Toward the gateway, its queue full.
+    /// Toward a passt gateway, its queue full.
     gateway_full: u64,
-    /// For the gateway, refused by the egress policy.
+    /// For a passt gateway, refused by the egress policy.
     denied: u64,
     /// Not a drop: how often the switch stopped reading a VM's TCP passt
     /// because that VM was behind.
@@ -929,17 +1106,19 @@ impl Drops {
     /// Log the counts if they changed since `reported`, which then holds them.
     fn report(&self, reported: &mut Self) {
         if self != reported {
+            let passt = if self.gateway_full + self.denied + self.paused > 0 {
+                format!(
+                    "; toward the gateway {} (queue full), {} (denied by policy); \
+                     TCP gateways paused {} times for a VM behind",
+                    self.gateway_full, self.denied, self.paused
+                )
+            } else {
+                String::new()
+            };
             eprintln!(
                 "switch: dropped toward VMs {} (queue over its bound), {} (stalled), \
-                 {} (not running), {} (other); toward the gateway {} (queue full), \
-                 {} (denied by policy); TCP gateways paused {} times for a VM behind",
-                self.vm_overflow,
-                self.vm_stalled,
-                self.vm_gone,
-                self.vm_other,
-                self.gateway_full,
-                self.denied,
-                self.paused
+                 {} (not running), {} (other){passt}",
+                self.vm_overflow, self.vm_stalled, self.vm_gone, self.vm_other,
             );
             *reported = *self;
         }
@@ -1058,8 +1237,8 @@ fn bind(path: &Path) -> Result<OwnedFd> {
 struct Ready {
     /// A datagram is waiting on the switch socket.
     socket: bool,
-    /// By [`Gateways::polls`]' order, each gateway stream that has
-    /// something to read, or has closed.
+    /// By the order they were given to [`wait`] in, each polled descriptor
+    /// that has something to read, or has closed.
     streams: Vec<bool>,
     /// The ports, by index, whose sockets have room for what they queue.
     writable: Vec<usize>,
@@ -1069,20 +1248,24 @@ struct Ready {
 /// is found within [`port::STALL`] of it.
 const QUEUED_TICK: Duration = Duration::from_millis(100);
 
-/// Wait for a datagram on `socket`, for a gateway's stream to have
-/// something to read (unless paused) or room for what is queued for it, or
+/// Wait for a datagram on `socket`, for one of `polled` (a passt's stream,
+/// with the events it is wanted for, or the built-in gateway's poll set), or
 /// for room in a port's socket that has frames queued; up to [`TICK`], or
-/// [`QUEUED_TICK`] while any port has.
-fn wait(socket: &OwnedFd, gateways: Option<&Gateways>, ports: &[Port]) -> Result<Ready> {
+/// [`QUEUED_TICK`] while any port has, or `limit` when that is sooner.
+fn wait(
+    socket: &OwnedFd,
+    polled: &[Option<(libc::c_int, libc::c_short)>],
+    ports: &[Port],
+    limit: Option<Duration>,
+) -> Result<Ready> {
     let mut polls = vec![libc::pollfd {
         fd: socket.as_raw_fd(),
         events: libc::POLLIN,
         revents: 0,
     }];
-    let streams = gateways.map_or_else(Vec::new, Gateways::polls);
-    // Index into polls of each gateway stream, when it has one.
-    let mut stream_at = Vec::with_capacity(streams.len());
-    for stream in &streams {
+    // Index into polls of each of `polled`, when it is there.
+    let mut stream_at = Vec::with_capacity(polled.len());
+    for stream in polled {
         stream_at.push(stream.map(|(fd, events)| {
             polls.push(libc::pollfd {
                 fd,
@@ -1109,7 +1292,11 @@ fn wait(socket: &OwnedFd, gateways: Option<&Gateways>, ports: &[Port]) -> Result
     } else {
         QUEUED_TICK
     };
-    let millis = libc::c_int::try_from(timeout.as_millis()).unwrap_or(libc::c_int::MAX);
+    let timeout = limit.map_or(timeout, |limit| limit.min(timeout));
+    // Rounded up: a wait that ends a fraction of a millisecond early would
+    // be made again, and again, until its time had come.
+    let millis =
+        libc::c_int::try_from(timeout.as_micros().div_ceil(1000)).unwrap_or(libc::c_int::MAX);
     let count = libc::nfds_t::try_from(polls.len()).unwrap_or(1);
     // SAFETY: poll is given polls.len() valid pollfds.
     let rc = unsafe { libc::poll(polls.as_mut_ptr(), count, millis) };
@@ -1360,7 +1547,10 @@ mod tests {
 
     /// Two VM ports, 0 and 1, and the gateway on 2.
     fn egress_switch() -> Switch {
-        Switch::new(3, Some(Policy::new(cidr("10.30.0.0/24"), &[])))
+        Switch::new(
+            3,
+            Some(ToGateway::Frames(Policy::new(cidr("10.30.0.0/24"), &[]))),
+        )
     }
 
     #[test]
@@ -1464,6 +1654,7 @@ mod tests {
             network: "lan".to_owned(),
             dir: PathBuf::from("/run/user/1000/pontoon/demo/.net"),
             egress: Some(cidr("10.30.0.0/24")),
+            passt: false,
             segment: None,
             ports: vec![PathBuf::from("/a.sock"), PathBuf::from("/b.sock")],
         };
@@ -1642,6 +1833,7 @@ mod tests {
             network: "export-http".to_owned(),
             dir: PathBuf::from("/r/.net"),
             egress: None,
+            passt: false,
             segment: Some(Segment {
                 registry: PathBuf::from("/r/.attachments"),
                 export: "http".to_owned(),

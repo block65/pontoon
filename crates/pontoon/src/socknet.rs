@@ -106,7 +106,14 @@ impl Project {
             .join(format!("{network}.log")))
     }
 
-    /// The pid of the gateway of `network`'s switch: its child passt for the
+    /// Whether the switch running as `pid` has passt for its gateway, not
+    /// the built-in one: it was started with `--passt`.
+    #[must_use]
+    pub fn gateway_is_passt(&self, pid: i32) -> bool {
+        proc_cmdline(pid).iter().any(|arg| arg == "--passt")
+    }
+
+    /// The pid of the passt gateway of `network`'s switch: its child passt for the
     /// network's UDP, ICMP and ARP (which may run as `passt.avx2` and the
     /// like, the binary passt picks for the CPU).
     #[must_use]
@@ -182,6 +189,7 @@ impl Project {
             project: self.name.clone(),
             network: network.to_owned(),
             dir: self.net_dir()?,
+            passt: egress.is_some() && crate::switch::passt_chosen(),
             egress,
             segment,
             ports,

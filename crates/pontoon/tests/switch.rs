@@ -98,18 +98,14 @@ fn arp_request(sender: ([u8; 6], [u8; 4]), target: [u8; 4]) -> Vec<u8> {
     frame([0xff; 6], sender.0, &payload)
 }
 
-/// A UDP DNS query for `localhost.` from `source` to the gateway's port 53.
-fn dns_query(mac: [u8; 6], source: [u8; 4], id: u16) -> Vec<u8> {
-    let mut dns = id.to_be_bytes().to_vec();
-    dns.extend([1, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
-    dns.extend(b"\x09localhost\x00");
-    dns.extend([0, 1, 0, 1]);
-    let udp_length = u16::try_from(8 + dns.len()).unwrap();
+/// A UDP datagram from `source`'s port 40053 to `destination`, for the gateway to carry.
+fn udp(mac: [u8; 6], source: [u8; 4], destination: ([u8; 4], u16), payload: &[u8]) -> Vec<u8> {
+    let udp_length = u16::try_from(8 + payload.len()).unwrap();
     let mut ip = vec![0x45, 0];
     ip.extend((20 + udp_length).to_be_bytes());
     ip.extend([0, 1, 0x40, 0, 64, 17, 0, 0]);
     ip.extend(source);
-    ip.extend(GATEWAY_IP);
+    ip.extend(destination.0);
     let sum = ip
         .chunks(2)
         .map(|pair| u32::from(u16::from_be_bytes([pair[0], pair[1]])))
@@ -118,16 +114,25 @@ fn dns_query(mac: [u8; 6], source: [u8; 4], id: u16) -> Vec<u8> {
     let checksum = !u16::try_from((folded & 0xffff) + (folded >> 16)).unwrap();
     ip[10..12].copy_from_slice(&checksum.to_be_bytes());
     ip.extend(40053_u16.to_be_bytes());
-    ip.extend(53_u16.to_be_bytes());
+    ip.extend(destination.1.to_be_bytes());
     ip.extend(udp_length.to_be_bytes());
     ip.extend([0, 0]);
-    ip.extend(dns);
+    ip.extend(payload);
     let mut out = Vec::new();
     out.extend(GATEWAY_MAC);
     out.extend(mac);
     out.extend([0x08, 0x00]);
     out.extend(ip);
     out
+}
+
+/// A UDP DNS query for `localhost.` from `source` to the gateway's port 53.
+fn dns_query(mac: [u8; 6], source: [u8; 4], id: u16) -> Vec<u8> {
+    let mut dns = id.to_be_bytes().to_vec();
+    dns.extend([1, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+    dns.extend(b"\x09localhost\x00");
+    dns.extend([0, 1, 0, 1]);
+    udp(mac, source, (GATEWAY_IP, 53), &dns)
 }
 
 /// The frames `socket` receives within `within`.
@@ -182,8 +187,140 @@ fn assert_gateway_roles(gateways: &[u32], vms: usize) {
     );
 }
 
+/// An egress switch of two ports, `a.sock` and `b.sock`, in `dir`, started
+/// with `flags` after its subnet; `None` when it cannot start here, said.
+fn start_egress(dir: &Path, flags: &[&str]) -> Option<Child> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pontoon"))
+        .args(["__switch", "test", "wan"])
+        .arg(dir)
+        .args(["--egress", "10.30.0.0/24"])
+        .args(flags)
+        .arg("--")
+        .args([dir.join("a.sock"), dir.join("b.sock")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The pidfile is written once the gateway has started.
+    let pidfile = dir.join("wan.pid");
+    let deadline = Instant::now() + WAIT;
+    while std::fs::read_to_string(&pidfile).map_or(true, |text| text.trim().is_empty()) {
+        if let Some(status) = child.try_wait().unwrap() {
+            let mut error = String::new();
+            std::io::Read::read_to_string(child.stderr.as_mut().unwrap(), &mut error).unwrap();
+            if error.contains("user namespaces") {
+                println!("skipped: passt cannot start here: {error}");
+                return None;
+            }
+            panic!("the switch exited with {status}: {error}");
+        }
+        assert!(Instant::now() < deadline, "the switch never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Some(child)
+}
+
+const MAC_A: [u8; 6] = [2, 0, 0, 0, 0, 0xa];
+const IP_A: [u8; 4] = [10, 30, 0, 2];
+const IP_B: [u8; 4] = [10, 30, 0, 3];
+
+/// What a VM sees of either gateway: `.254` answers ARP for itself alone,
+/// and DNS sent to it comes back from the host's resolver, to the asker.
+fn assert_gateway_is_254(dir: &Path, a: &UnixDatagram, b: &UnixDatagram) {
+    let switch = dir.join("wan.sock");
+    a.send_to(&arp_request((MAC_A, IP_A), GATEWAY_IP), &switch)
+        .unwrap();
+    let reply = all_received(a, Duration::from_millis(500));
+    assert!(
+        reply.iter().any(|frame| frame[0..6] == MAC_A
+            && frame[6..12] == GATEWAY_MAC
+            && frame[20..22] == [0, 2]
+            && frame[28..32] == GATEWAY_IP),
+        "the gateway answers ARP for .254: {reply:02x?}"
+    );
+    assert!(
+        received(b).is_some(),
+        "the broadcast request also floods to the other VM"
+    );
+
+    a.send_to(&arp_request((MAC_A, IP_A), IP_B), &switch)
+        .unwrap();
+    assert!(
+        all_received(a, Duration::from_millis(500))
+            .iter()
+            .all(|frame| frame[6..12] != GATEWAY_MAC),
+        "the gateway never answers for another VM's address"
+    );
+    while received(b).is_some() {}
+
+    a.send_to(&dns_query(MAC_A, IP_A, 0x5a5a), &switch).unwrap();
+    let answers = all_received(a, Duration::from_secs(3));
+    assert!(
+        answers.iter().any(|frame| frame.len() > 44
+            && frame[0..6] == MAC_A
+            && frame[23] == 17
+            && frame[26..30] == GATEWAY_IP
+            && frame[34..36] == 53_u16.to_be_bytes()
+            && frame[42..44] == 0x5a5a_u16.to_be_bytes()),
+        "DNS to .254 is answered through the host's resolver: {answers:02x?}"
+    );
+    assert_eq!(received(b), None, "the answer goes to the asker alone");
+}
+
+/// Whether `frame` is ICMP destination unreachable of `code` from the gateway to VM A.
+fn is_unreachable(frame: &[u8], code: u8) -> bool {
+    frame.len() > 36
+        && frame[0..6] == MAC_A
+        && frame[23] == 1
+        && frame[26..30] == GATEWAY_IP
+        && frame[34..36] == [3, code]
+}
+
 #[test]
-fn an_egress_switch_puts_passt_behind_it_as_254_and_keeps_its_quirks_from_the_vms() {
+fn an_egress_switch_is_its_own_gateway_at_254_and_answers_what_it_does_not_carry() {
+    if std::fs::read_to_string("/etc/resolv.conf").map_or(true, |text| !text.contains("nameserver"))
+    {
+        println!("skipped: needs a nameserver on the host");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (port(dir.path(), "a.sock"), port(dir.path(), "b.sock"));
+    let mut child = start_egress(dir.path(), &[]).expect("the built-in gateway starts anywhere");
+    assert_eq!(
+        children(child.id()),
+        [] as [u32; 0],
+        "the gateway is no other process"
+    );
+    assert_gateway_is_254(dir.path(), &a, &b);
+
+    let switch = dir.path().join("wan.sock");
+    // Another VM's address through the gateway, a private network and the
+    // link-local metadata address: each denied, and said so.
+    for denied in [IP_B, [192, 168, 250, 1], [169, 254, 169, 254]] {
+        a.send_to(&udp(MAC_A, IP_A, (denied, 9), b"denied"), &switch)
+            .unwrap();
+        let answers = all_received(&a, Duration::from_millis(500));
+        assert!(
+            answers.iter().any(|frame| is_unreachable(frame, 13)),
+            "{denied:?} is answered as administratively prohibited: {answers:02x?}"
+        );
+    }
+    a.send_to(&udp(MAC_A, IP_A, (GATEWAY_IP, 123), b"not dns"), &switch)
+        .unwrap();
+    let answers = all_received(&a, Duration::from_millis(500));
+    assert!(
+        answers.iter().any(|frame| is_unreachable(frame, 3)),
+        ".254 serves DNS and nothing else: {answers:02x?}"
+    );
+    assert_eq!(received(&b), None, "none of it reached the other VM");
+
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[test]
+fn with_passt_chosen_an_egress_switch_puts_passt_behind_it_and_keeps_its_quirks_from_the_vms() {
     let passt_present = Command::new("passt")
         .arg("--version")
         .stdout(Stdio::null())
@@ -196,82 +333,18 @@ fn an_egress_switch_puts_passt_behind_it_as_254_and_keeps_its_quirks_from_the_vm
     }
     let dir = tempfile::tempdir().unwrap();
     let (a, b) = (port(dir.path(), "a.sock"), port(dir.path(), "b.sock"));
-    let mut child = Command::new(env!("CARGO_BIN_EXE_pontoon"))
-        .args(["__switch", "test", "wan"])
-        .arg(dir.path())
-        .args(["--egress", "10.30.0.0/24", "--"])
-        .args([dir.path().join("a.sock"), dir.path().join("b.sock")])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    // The pidfile is written once the gateway has started.
-    let pidfile = dir.path().join("wan.pid");
-    let deadline = Instant::now() + WAIT;
-    while std::fs::read_to_string(&pidfile).map_or(true, |text| text.trim().is_empty()) {
-        if let Some(status) = child.try_wait().unwrap() {
-            let mut error = String::new();
-            std::io::Read::read_to_string(child.stderr.as_mut().unwrap(), &mut error).unwrap();
-            if error.contains("user namespaces") {
-                println!("skipped: passt cannot start here: {error}");
-                return;
-            }
-            panic!("the switch exited with {status}: {error}");
-        }
-        assert!(Instant::now() < deadline, "the switch never started");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let switch = dir.path().join("wan.sock");
+    let Some(mut child) = start_egress(dir.path(), &["--passt"]) else {
+        return;
+    };
     let gateways = children(child.id());
     assert_gateway_roles(&gateways, 2);
-    let (mac_a, ip_a) = ([2, 0, 0, 0, 0, 0xa], [10, 30, 0, 2]);
-    let ip_b = [10, 30, 0, 3];
-
     assert!(
         all_received(&a, Duration::from_millis(500))
             .iter()
             .all(|frame| frame[6..12] != GATEWAY_MAC),
         "passt's own ARP requests, the host's LAN neighbours among them, reach no VM"
     );
-
-    a.send_to(&arp_request((mac_a, ip_a), GATEWAY_IP), &switch)
-        .unwrap();
-    let reply = all_received(&a, Duration::from_millis(500));
-    assert!(
-        reply.iter().any(|frame| frame[0..6] == mac_a
-            && frame[6..12] == GATEWAY_MAC
-            && frame[20..22] == [0, 2]
-            && frame[28..32] == GATEWAY_IP),
-        "the gateway answers ARP for .254: {reply:02x?}"
-    );
-    assert!(
-        received(&b).is_some(),
-        "the broadcast request also floods to the other VM"
-    );
-
-    a.send_to(&arp_request((mac_a, ip_a), ip_b), &switch)
-        .unwrap();
-    assert!(
-        all_received(&a, Duration::from_millis(500))
-            .iter()
-            .all(|frame| frame[6..12] != GATEWAY_MAC),
-        "passt never answers for another VM's address"
-    );
-    while received(&b).is_some() {}
-
-    a.send_to(&dns_query(mac_a, ip_a, 0x5a5a), &switch).unwrap();
-    let answers = all_received(&a, Duration::from_secs(3));
-    assert!(
-        answers.iter().any(|frame| frame.len() > 44
-            && frame[0..6] == mac_a
-            && frame[23] == 17
-            && frame[26..30] == GATEWAY_IP
-            && frame[34..36] == 53_u16.to_be_bytes()
-            && frame[42..44] == 0x5a5a_u16.to_be_bytes()),
-        "DNS to .254 is answered through the host's resolver"
-    );
-    assert_eq!(received(&b), None, "the answer goes to the asker alone");
+    assert_gateway_is_254(dir.path(), &a, &b);
 
     child.kill().unwrap();
     child.wait().unwrap();
@@ -419,7 +492,6 @@ fn pair(dir: &Path, switch: &Path) -> (UnixDatagram, UnixDatagram) {
     (a, b)
 }
 
-const MAC_A: [u8; 6] = [2, 0, 0, 0, 0, 0xa];
 const MAC_B: [u8; 6] = [2, 0, 0, 0, 0, 0xb];
 const MAC_C: [u8; 6] = [2, 0, 0, 0, 0, 0xc];
 
