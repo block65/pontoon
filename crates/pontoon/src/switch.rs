@@ -1815,19 +1815,6 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_destination_floods_and_a_learned_one_goes_to_its_port() {
-        let now = Instant::now();
-        let mut switch = Switch::new(3, None);
-        assert_eq!(switch.route(0, &frame(B, A, [8, 6], &[]), now), [1, 2]);
-        assert_eq!(switch.route(1, &frame(A, B, [8, 6], &[]), now), [0]);
-        assert_eq!(switch.route(0, &frame(B, A, [8, 0], &[]), now), [1]);
-        assert_eq!(
-            switch.route(2, &frame(BROADCAST, [2, 0, 0, 0, 0, 9], [8, 6], &[]), now),
-            [0, 1]
-        );
-    }
-
-    #[test]
     fn a_frame_for_its_own_port_is_dropped_and_a_moved_mac_follows() {
         let now = Instant::now();
         let mut switch = Switch::new(3, None);

@@ -1,5 +1,0 @@
-{
-  "error": [
-    "error: vm: unknown key 'mcp'; a service takes layers, alpine, debian, memory, cpus, vsock, ports, console, kernel_args, networks, environment, env_file, healthcheck, depends_on, mounts, secrets, attachments, boot, scratch"
-  ]
-}

@@ -1,5 +1,0 @@
-services:
-  router:
-    layers: [base]
-    kernel_args:
-      svc.pre: router

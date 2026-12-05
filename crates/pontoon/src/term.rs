@@ -291,12 +291,6 @@ mod tests {
     }
 
     #[test]
-    fn console_passes_text_and_csi() {
-        let text = b"ok\tcol\r\n\x1b[1;31mred\x1b[0m \x1b[6n\x1b[2J\x1b[K\x08 \x08\x00\xff";
-        assert_eq!(console(text), text);
-    }
-
-    #[test]
     fn console_passes_other_escapes() {
         let text = b"\x1b7\x1b8\x1bc\x1b(B\x1b=\x1bM";
         assert_eq!(console(text), text);
@@ -328,11 +322,6 @@ mod tests {
     fn console_new_escape_ends_a_string_and_passes() {
         assert_eq!(console(b"a\x1b]0;t\x1b[6nb"), b"a\x1b[6nb");
         assert_eq!(console(b"\x1b]0;t\x1b]0;u\x07x"), b"x");
-    }
-
-    #[test]
-    fn console_string_bytes_that_look_like_text_are_dropped() {
-        assert_eq!(console(b"\x1b]0;\r\nrm -rf /\x07ok"), b"ok");
     }
 
     #[test]

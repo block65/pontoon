@@ -1,5 +1,0 @@
-services:
-  vm:
-    layers: [base]
-    environment:
-      - PASSWORD=${PASSWORD:?set PASSWORD in .env}

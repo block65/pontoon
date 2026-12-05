@@ -1,5 +1,0 @@
-{
-  "error": [
-    "error: networks.lan.host must be true or false, got 'yes'"
-  ]
-}

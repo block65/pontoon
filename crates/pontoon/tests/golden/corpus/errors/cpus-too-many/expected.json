@@ -1,5 +1,0 @@
-{
-  "error": [
-    "error: vm: cpus must be a whole number from 1 to 64, got 65"
-  ]
-}

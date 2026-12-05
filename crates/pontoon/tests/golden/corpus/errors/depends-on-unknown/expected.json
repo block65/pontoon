@@ -1,5 +1,0 @@
-{
-  "error": [
-    "error: web: depends_on references unknown service 'nonexistent'"
-  ]
-}

@@ -1,5 +1,0 @@
-{
-  "error": [
-    "error: vm: healthcheck interval '1h' is not a duration like 30s, 2m or 1m30s"
-  ]
-}

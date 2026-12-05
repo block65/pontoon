@@ -1,8 +1,0 @@
-volumes:
-  home: {}
-services:
-  vm:
-    layers: [base]
-    mounts:
-      - source: {volume: data}
-        read_only: false

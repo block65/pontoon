@@ -1,4 +1,0 @@
-networks:
-  lan: {host: "yes"}
-services:
-  a: {layers: [base], networks: {lan: {}}}

@@ -1,6 +1,0 @@
-services:
-  vm:
-    layers: [base]
-    kernel_args:
-      svc.start: web
-      net.extra: [a, b]

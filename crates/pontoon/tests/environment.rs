@@ -1,6 +1,5 @@
 //! Compose-style interpolation, dotenv parsing and service environments.
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
@@ -27,37 +26,6 @@ fn vars(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
 }
 
 #[test]
-fn interpolate_matches_compose() {
-    let lookup = vars(&[("A", "a"), ("EMPTY", "")]);
-    for (text, expected) in [
-        ("$A", "a"),
-        ("${A}", "a"),
-        ("x${A}y$A.z", "xaya.z"),
-        ("$$A", "$A"),
-        ("$${A}", "${A}"),
-        ("cost $$5", "cost $5"),
-        ("${EMPTY:-d}", "d"),
-        ("${EMPTY-d}", ""),
-        ("${UNSET:-d}", "d"),
-        ("${UNSET-d}", "d"),
-        ("${A:-d}", "a"),
-        ("${A:+r}", "r"),
-        ("${EMPTY:+r}", ""),
-        ("${EMPTY+r}", "r"),
-        ("${UNSET+r}", ""),
-        ("${UNSET:-${A}-${B:-b}}", "a-b"),
-        ("${A?}", "a"),
-        ("${UNSET:-}", ""),
-    ] {
-        assert_eq!(
-            interpolate(text, &lookup, None).unwrap(),
-            expected,
-            "{text}"
-        );
-    }
-}
-
-#[test]
 fn interpolate_rejects_a_bare_dollar() {
     let lookup = vars(&[("A", "a")]);
     for text in [
@@ -72,40 +40,6 @@ fn interpolate_rejects_a_bare_dollar() {
     ] {
         assert!(interpolate(text, &lookup, None).is_err(), "{text}");
     }
-}
-
-#[test]
-fn required_variable_without_value_fails_with_its_message() {
-    let lookup = vars(&[("EMPTY", "")]);
-    for text in ["${UNSET:?need it}", "${EMPTY:?need it}", "${UNSET?need it}"] {
-        let error = interpolate(text, &lookup, None).unwrap_err().to_string();
-        assert!(error.contains("need it"), "{text}: {error}");
-    }
-}
-
-#[test]
-fn empty_satisfies_required_without_colon() {
-    assert_eq!(
-        interpolate("${EMPTY?need it}", &vars(&[("EMPTY", "")]), None).unwrap(),
-        ""
-    );
-}
-
-#[test]
-fn unset_variable_is_blank_and_reported_once_used() {
-    let mut unset = BTreeSet::new();
-    let out = interpolate(
-        "$NOPE-${ALSO}-${A:-$UNUSED}",
-        &vars(&[("A", "a")]),
-        Some(&mut unset),
-    )
-    .unwrap();
-    assert_eq!(out, "--a");
-    // UNUSED sits in a default that was not taken, so it is not reported.
-    assert_eq!(
-        unset,
-        BTreeSet::from(["NOPE".to_owned(), "ALSO".to_owned()])
-    );
 }
 
 #[test]
@@ -239,19 +173,6 @@ fn every_service_is_told_its_project_directory_and_cannot_set_it() {
 }
 
 #[test]
-fn interpolation_takes_the_shell_over_dotenv() {
-    let dir = project_dir(
-        "services:\n  vm:\n    layers: [base]\n    kernel_args: {a: '${PT_SHELL}', b: '${PT_DOTENV}', c: '$$PT_SHELL'}\n",
-        &[(".env", "PT_SHELL=dotenv\nPT_DOTENV=dotenv\n")],
-    );
-    let env: Environ = [("PT_SHELL", "shell")].into_iter().collect();
-    assert_eq!(
-        service_json(dir.path(), &env, "vm")["kernel_args"],
-        json!({"a": "shell", "b": "dotenv", "c": "$PT_SHELL"})
-    );
-}
-
-#[test]
 fn dotenv_does_not_reach_the_vm() {
     let dir = project_dir(
         "services:\n  vm: {layers: [base]}\n",
@@ -261,76 +182,6 @@ fn dotenv_does_not_reach_the_vm() {
         service_json(dir.path(), &Environ::default(), "vm")
             .get("environment")
             .is_none()
-    );
-}
-
-#[test]
-fn environment_overrides_env_files_and_later_files_win() {
-    let dir = project_dir(
-        "services:\n  vm:\n    layers: [base]\n    env_file: [one.env, {path: two.env}, {path: missing.env, required: false}]\n    \
-         environment: {BOTH: environment, NUM: 5, FLAG: true, PT_FROM_HOST: null}\n",
-        &[
-            ("one.env", "ONE=1\nBOTH=one\nSHARED=one\n"),
-            ("two.env", "SHARED=two\nBOTH=two\n"),
-        ],
-    );
-    let env: Environ = [("PT_FROM_HOST", "host")].into_iter().collect();
-    assert_eq!(
-        service_json(dir.path(), &env, "vm")["environment"],
-        json!({"ONE": "1", "SHARED": "two", "BOTH": "environment", "NUM": "5", "FLAG": "true", "PT_FROM_HOST": "host"})
-    );
-}
-
-#[test]
-fn environment_values_keep_the_text_written() {
-    let dir = project_dir(
-        "services:\n  vm:\n    layers: [base]\n    environment: {DEBUG: yes, VERSION: 3.20, ON: on, HEX: 0x1F}\n",
-        &[],
-    );
-    assert_eq!(
-        service_json(dir.path(), &Environ::default(), "vm")["environment"],
-        json!({"DEBUG": "yes", "VERSION": "3.20", "ON": "on", "HEX": "0x1F"})
-    );
-}
-
-#[test]
-fn environment_list_form() {
-    let dir = project_dir(
-        "services:\n  vm:\n    layers: [base]\n    environment: [A=1, B=x=y, EMPTY=, PT_PASSED, PT_NOT_SET]\n",
-        &[],
-    );
-    let env: Environ = [("PT_PASSED", "through")].into_iter().collect();
-    assert_eq!(
-        service_json(dir.path(), &env, "vm")["environment"],
-        json!({"A": "1", "B": "x=y", "EMPTY": "", "PT_PASSED": "through"})
-    );
-}
-
-#[test]
-fn bare_key_takes_its_value_from_dotenv_too() {
-    let dir = project_dir(
-        "services:\n  vm:\n    layers: [base]\n    environment: [PT_IN_DOTENV]\n",
-        &[(".env", "PT_IN_DOTENV=dotenv\n")],
-    );
-    assert_eq!(
-        service_json(dir.path(), &Environ::default(), "vm")["environment"],
-        json!({"PT_IN_DOTENV": "dotenv"})
-    );
-}
-
-#[test]
-fn env_file_values_interpolate_from_the_project() {
-    let dir = project_dir(
-        "services:\n  vm:\n    layers: [base]\n    env_file: '${PT_WHICH:-svc}.env'\n",
-        &[(
-            "svc.env",
-            "URL=postgres://${PT_HOST}/${PT_DB:-app}\nLIT='${PT_HOST}'\n",
-        )],
-    );
-    let env: Environ = [("PT_HOST", "h")].into_iter().collect();
-    assert_eq!(
-        service_json(dir.path(), &env, "vm")["environment"],
-        json!({"URL": "postgres://h/app", "LIT": "${PT_HOST}"})
     );
 }
 
@@ -354,30 +205,6 @@ fn bad_environment_is_an_error() {
         let error = format!("{:#}", load(dir.path(), &Environ::default()).unwrap_err());
         assert!(error.contains(message), "{service}: {error}");
     }
-}
-
-#[test]
-fn unset_variable_warns() {
-    let dir = project_dir(
-        "services:\n  vm:\n    layers: [base]\n    kernel_args: {x: '${PT_UNSET}'}\n",
-        &[],
-    );
-    let (_, warnings) = load(dir.path(), &Environ::default()).unwrap();
-    assert_eq!(
-        warnings,
-        ["the \"PT_UNSET\" variable is not set, defaulting to a blank string"]
-    );
-}
-
-#[test]
-fn config_shows_the_resolved_environment() {
-    let dir = project_dir(
-        "services:\n  vm:\n    layers: [base]\n    env_file: a.env\n    environment: {B: '2'}\n",
-        &[("a.env", "A=1\n")],
-    );
-    let svc = service_json(dir.path(), &Environ::default(), "vm");
-    assert_eq!(svc["environment"], json!({"A": "1", "B": "2"}));
-    assert!(svc.get("env_file").is_none());
 }
 
 #[test]

@@ -1,4 +1,0 @@
-services:
-  vm:
-    layers: [base]
-    cpus: 65

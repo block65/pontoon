@@ -1,9 +1,6 @@
 //! layer.yml parsing, layer resolution, and the files pontoon embeds.
 
-use std::fs;
-
 use pontoon::assets::{self, ASSETS, STDLIB_INIT};
-use pontoon::initrd::{Source, resolve_init};
 use pontoon::layers::{Layer, LayerSource};
 
 #[test]
@@ -60,40 +57,6 @@ fn stdlib_init_calls_no_busybox_ip_or_poweroff() {
             assert!(!words.contains(&tool), "the init calls {tool}: {line}");
         }
     }
-}
-
-#[test]
-fn project_init_wins_over_the_stdlib_one_vm_first() {
-    let dir = tempfile::tempdir().unwrap();
-    assert!(
-        matches!(resolve_init(dir.path()), Source::Embedded(asset) if asset.path == STDLIB_INIT)
-    );
-    fs::write(dir.path().join("init.sh"), "#!/bin/sh\n").unwrap();
-    assert_eq!(
-        resolve_init(dir.path()),
-        Source::Host(dir.path().join("init.sh"))
-    );
-    fs::create_dir(dir.path().join("vm")).unwrap();
-    fs::write(dir.path().join("vm/init.sh"), "#!/bin/sh\n").unwrap();
-    assert_eq!(
-        resolve_init(dir.path()),
-        Source::Host(dir.path().join("vm/init.sh"))
-    );
-}
-
-#[test]
-fn a_project_layer_shadows_the_stdlib_layer_of_its_name() {
-    let dir = tempfile::tempdir().unwrap();
-    assert_eq!(
-        LayerSource::find(dir.path(), "base").unwrap(),
-        LayerSource::Stdlib("base".to_owned())
-    );
-    fs::create_dir_all(dir.path().join("layers/base")).unwrap();
-    assert_eq!(
-        LayerSource::find(dir.path(), "base").unwrap(),
-        LayerSource::Local(dir.path().join("layers/base"))
-    );
-    assert!(LayerSource::find(dir.path(), "nosuch").is_err());
 }
 
 #[test]

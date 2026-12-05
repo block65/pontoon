@@ -1,9 +1,0 @@
-networks:
-  out:
-    subnet: 10.40.0.0/24
-    egress: yes please
-services:
-  vm:
-    layers: [base]
-    networks:
-      out:

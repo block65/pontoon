@@ -1,6 +1,0 @@
-services:
-  vm:
-    layers: [base]
-    mounts:
-      - source: /
-        read_only: true

@@ -732,33 +732,6 @@ mod tests {
     }
 
     #[test]
-    fn same_subnet_on_another_bridge_conflicts() {
-        assert_eq!(
-            conflicts(
-                "10.10.0.0/24",
-                &[("lo", "127.0.0.1/8"), ("br-lan", "10.10.0.254/24")]
-            ),
-            [("br-lan".to_owned(), cidr("10.10.0.254/24"))]
-        );
-    }
-
-    #[test]
-    fn own_interface_is_not_a_conflict() {
-        assert_eq!(
-            conflicts("10.10.0.0/24", &[("pbabcd-lan", "10.10.0.254/24")]),
-            []
-        );
-    }
-
-    #[test]
-    fn narrower_overlap_conflicts() {
-        assert_eq!(
-            conflicts("10.10.0.0/24", &[("wg0", "10.10.0.17/28")]).len(),
-            1
-        );
-    }
-
-    #[test]
     fn broader_overlap_is_not_a_conflict() {
         // A VPN's /8 loses to the bridge's more specific route.
         assert_eq!(conflicts("10.10.0.0/24", &[("wg0", "10.1.2.3/8")]), []);

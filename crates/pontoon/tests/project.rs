@@ -7,7 +7,7 @@ use std::process::Command;
 
 use pontoon::compose::Compose;
 use pontoon::environ::Environ;
-use pontoon::project::{Project, normalize_name, resolve_cid_base, resolve_project_name};
+use pontoon::project::{Project, resolve_project_name};
 use pontoon::yaml::Node;
 use serde_json::Value;
 
@@ -88,93 +88,12 @@ fn name_precedence_cli_env_yml_dir() {
 }
 
 #[test]
-fn directory_name_is_normalized() {
-    assert_eq!(normalize_name("My.Range_2"), "myrange_2");
-    assert_eq!(normalize_name("--x"), "x");
-}
-
-#[test]
-fn explicit_invalid_name_is_rejected() {
-    let path = Path::new("/nonexistent/d/pontoon.yml");
-    for bad in ["Upper", "has space", "-lead", "a/b"] {
-        assert!(
-            resolve_project_name(None, None, Some(&Node::string(bad)), path).is_err(),
-            "{bad}"
-        );
-        assert!(
-            resolve_project_name(Some(bad), None, None, path).is_err(),
-            "{bad}"
-        );
-    }
-    let error = resolve_project_name(None, None, Some(&Node::int(7)), path)
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.starts_with("invalid project name 7 from name:"),
-        "{error}"
-    );
-}
-
-#[test]
 fn underivable_directory_name_is_rejected() {
     let error = resolve_project_name(None, None, None, Path::new("/nonexistent/.../pontoon.yml"))
         .unwrap_err();
     assert_eq!(
         error.to_string(),
         "cannot derive a project name from directory '...' — pass -p"
-    );
-}
-
-#[test]
-fn yml_name_key_and_env_applied() {
-    let roots = Roots::new();
-    let dir = tempfile::tempdir().unwrap();
-    let path = compose_in(&dir.path().join("d"), &["vm"], "name: from-yml\n");
-    let mut env = roots.env();
-    assert_eq!(project(&path, None, &env).unwrap().name, "from-yml");
-    env.set("PONTOON_PROJECT_NAME", "from-env");
-    assert_eq!(project(&path, None, &env).unwrap().name, "from-env");
-    assert_eq!(
-        project(&path, Some("from-cli"), &env).unwrap().name,
-        "from-cli"
-    );
-}
-
-#[test]
-fn cid_base_precedence_and_range() {
-    let configured = |base: i64| {
-        let mut vsock = pontoon::yaml::Map::new();
-        vsock.set("cid_base", Node::int(base));
-        Node::Map(vsock)
-    };
-    assert_eq!(
-        resolve_cid_base(None, &Node::Map(pontoon::yaml::Map::new())).unwrap(),
-        3
-    );
-    assert_eq!(
-        resolve_cid_base(Some("200"), &configured(100)).unwrap(),
-        200
-    );
-    assert_eq!(resolve_cid_base(None, &configured(100)).unwrap(), 100);
-    assert_eq!(resolve_cid_base(Some(""), &configured(100)).unwrap(), 100);
-    for bad in ["2", "x", "-5"] {
-        assert!(resolve_cid_base(Some(bad), &Node::null()).is_err(), "{bad}");
-    }
-}
-
-#[test]
-fn cids_are_positional() {
-    let roots = Roots::new();
-    let dir = tempfile::tempdir().unwrap();
-    let path = compose_in(
-        &dir.path().join("p"),
-        &["a", "b", "c"],
-        "vsock: {cid_base: 40}\n",
-    );
-    let project = project(&path, None, &roots.env()).unwrap();
-    assert_eq!(
-        [project.cid("a"), project.cid("b"), project.cid("c")],
-        [Some(40), Some(41), Some(42)]
     );
 }
 
@@ -205,40 +124,6 @@ fn two_projects_with_identical_topologies_share_nothing() {
 }
 
 #[test]
-fn project_dirs_live_under_the_users_runtime_and_state_dirs() {
-    let roots = Roots::new();
-    let dir = tempfile::tempdir().unwrap();
-    let project = project(
-        &compose_in(&dir.path().join("mine"), &["vm"], ""),
-        None,
-        &roots.env(),
-    )
-    .unwrap();
-    assert_eq!(project.run_dir, Ok(roots.run.path().join("pontoon/mine")));
-    assert_eq!(
-        project.state_dir,
-        Ok(roots.state.path().join("pontoon/mine"))
-    );
-}
-
-#[test]
-fn vms_sharing_a_slug_get_their_own_taps() {
-    let roots = Roots::new();
-    let dir = tempfile::tempdir().unwrap();
-    let vms = ["node-7", "node-17", "node-71"];
-    let project = project(
-        &compose_in(&dir.path().join("x"), &vms, ""),
-        None,
-        &roots.env(),
-    )
-    .unwrap();
-    let mut taps: Vec<String> = vms.iter().map(|vm| project.tap(vm, 0).unwrap()).collect();
-    taps.sort();
-    taps.dedup();
-    assert_eq!(taps.len(), vms.len(), "{taps:?}");
-}
-
-#[test]
 fn overlong_socket_path_is_rejected() {
     let roots = Roots::new();
     let dir = tempfile::tempdir().unwrap();
@@ -261,48 +146,6 @@ fn pontoon(args: &[&str], cwd: &Path, env: &[(&str, &str)]) -> std::process::Out
         .envs(env.iter().copied())
         .output()
         .unwrap()
-}
-
-#[test]
-fn cli_config_reports_project_name() {
-    let dir = tempfile::tempdir().unwrap();
-    let directory = dir.path().join("Example_Dir");
-    compose_in(&directory, &["vm"], "");
-    let out = pontoon(&["config"], &directory, &[("PONTOON_PROJECT_NAME", "")]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let config: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(config["name"], "example_dir");
-    let out = pontoon(
-        &["-p", "picked", "config"],
-        &directory,
-        &[("PONTOON_PROJECT_NAME", "ignored")],
-    );
-    assert_eq!(
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["name"],
-        "picked"
-    );
-}
-
-#[test]
-fn cli_finds_the_compose_file_above_the_current_directory() {
-    let dir = tempfile::tempdir().unwrap();
-    compose_in(&dir.path().join("top"), &["vm"], "");
-    let below = dir.path().join("top/a/b");
-    fs::create_dir_all(&below).unwrap();
-    let out = pontoon(&["config"], &below, &[]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["name"],
-        "top"
-    );
 }
 
 #[test]

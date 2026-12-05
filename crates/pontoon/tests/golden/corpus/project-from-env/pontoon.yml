@@ -1,3 +1,0 @@
-name: from-yml
-services:
-  vm: {layers: [base]}

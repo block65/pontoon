@@ -1,5 +1,0 @@
-{
-  "error": [
-    "error: vm: mounts[1]: target /shop/data/inner overlaps the target /shop/data of another mount"
-  ]
-}

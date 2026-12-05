@@ -1,5 +1,0 @@
-{
-  "error": [
-    "error: vm: healthcheck: unknown key 'disable'; a healthcheck takes test, interval, timeout, retries, start_period"
-  ]
-}

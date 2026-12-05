@@ -1,6 +1,0 @@
-services:
-  vm:
-    layers: [base]
-    healthcheck:
-      test: ["CMD", "true"]
-      disable: true

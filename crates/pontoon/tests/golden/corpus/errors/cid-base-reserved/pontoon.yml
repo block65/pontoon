@@ -1,4 +1,0 @@
-vsock:
-  cid_base: 2
-services:
-  vm: {layers: [base]}

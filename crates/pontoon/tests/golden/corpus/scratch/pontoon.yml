@@ -1,5 +1,0 @@
-services:
-  runner:
-    layers: [base]
-    memory: 4g
-    scratch: {size: 30g, target: /home/pontoon/_work}

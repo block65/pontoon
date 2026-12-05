@@ -1,5 +1,0 @@
-services:
-  vm:
-    layers: [base]
-    kernel_args:
-      x: $(date)

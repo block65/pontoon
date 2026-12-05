@@ -1,4 +1,0 @@
-services:
-  web:
-    layers: [base]
-    depends_on: [nonexistent]

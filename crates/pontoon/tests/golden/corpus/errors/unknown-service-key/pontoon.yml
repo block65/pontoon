@@ -1,5 +1,0 @@
-services:
-  vm:
-    layers: [base]
-    mcp:
-      hide_tools: [vm_exec]

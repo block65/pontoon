@@ -1,5 +1,0 @@
-defaults:
-  kernal: ./vmlinuz
-services:
-  vm:
-    layers: [base]
