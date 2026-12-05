@@ -152,13 +152,16 @@ struct Lane {
 }
 
 impl Lane {
-    /// Whether the last service stopped at a gate of `port` that is still
-    /// closed. A relay cannot see its sink and says its next work is due
-    /// now; the wake is then the port making room, not the relay's word.
+    /// Whether the last service stopped at gates of `port` that are all
+    /// still closed: one class it held back whose gate has opened is work.
+    /// A relay cannot see its sink and says its next work is due now; the
+    /// wake is then the port making room, not the relay's word.
     fn blocked(&self, port: &Port, now: Instant) -> bool {
-        (self.stopped.stream && !port.gate_open(Origin::Stream, now))
-            || ((self.stopped.datagram || self.stopped.answers)
-                && !port.gate_open(Origin::Datagram, now))
+        let stream = self.stopped.stream;
+        let datagram = self.stopped.datagram || self.stopped.answers;
+        (stream || datagram)
+            && !(stream && port.gate_open(Origin::Stream, now))
+            && !(datagram && port.gate_open(Origin::Datagram, now))
     }
 
     /// How long the relay can go without a service, with nothing arriving:
