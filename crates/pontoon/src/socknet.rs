@@ -242,9 +242,23 @@ impl Project {
                 if options.is(&proc_cmdline(pid)) {
                     continue;
                 }
+                // Why it is not the switch wanted: its gateway is of the
+                // other kind (PONTOON_GATEWAY differs from when it was
+                // started), or its ports are other VMs'.
+                let running = proc_cmdline(pid);
+                let why = if running.iter().any(|arg| arg == "--passt") == options.passt {
+                    "VMs changed".to_owned()
+                } else {
+                    format!(
+                        "gateway is {} and {} now asks for {}, which ends its VMs' open connections",
+                        gateway_kind(!options.passt),
+                        crate::switch::ENV_GATEWAY,
+                        gateway_kind(options.passt)
+                    )
+                };
                 writeln!(
                     status,
-                    "{verb}: network {network}'s VMs changed; replacing its switch (pid={pid})"
+                    "{verb}: network {network}'s {why}; replacing its switch (pid={pid})"
                 )?;
                 kill_parallel(&[pid]);
             }
@@ -310,6 +324,11 @@ impl Project {
         }
         self.stop_switches(idle, verb, status)
     }
+}
+
+/// What a switch's gateway is called, by whether it is passt.
+fn gateway_kind(passt: bool) -> &'static str {
+    if passt { "passt" } else { "built in" }
 }
 
 /// Start the switch `options` describes, detached, its output in `log`
