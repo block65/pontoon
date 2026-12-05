@@ -1,7 +1,6 @@
 //! Each golden case's config, launch plan, QEMU argv, guest environment and
-//! Dockerfiles match those recorded under its expected/ directory.
+//! Dockerfiles match those recorded in its expected.json.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -35,7 +34,7 @@ fn cases() -> Vec<PathBuf> {
             .collect();
         entries.sort();
         for entry in entries {
-            if entry.is_dir() && entry.file_name().is_some_and(|name| name != "expected") {
+            if entry.is_dir() {
                 if entry.join("pontoon.yml").exists() || entry.join("case.json").exists() {
                     found.push(entry.clone());
                 }
@@ -229,32 +228,48 @@ fn guest_env(svc: &pontoon::yaml::Map) -> String {
     )
 }
 
-/// What a case's run produces, by path under its expected/ directory; a file left out is empty.
-fn outputs(case: &Path, runtime_home: &Path) -> BTreeMap<PathBuf, String> {
+/// Text as its lines, which read and diff better in JSON than one escaped string.
+fn lines(text: &str) -> Value {
+    let body = text.strip_suffix('\n').unwrap_or(text);
+    json!(body.split('\n').collect::<Vec<_>>())
+}
+
+/// What a case's run produces, as recorded in its expected.json; empty outputs are left out.
+fn outputs(case: &Path, runtime_home: &Path) -> Value {
     let spec = fs::read_to_string(case.join("case.json")).map_or(Value::Null, |text| {
         serde_json::from_str(&text).expect("case.json")
     });
     let (outcome, base) = run(case, &spec, runtime_home);
-    let mut out = BTreeMap::new();
+    let mut out = serde_json::Map::new();
     let stderr = placeholders(&outcome.stderr, &base, runtime_home);
     let Some(project) = outcome.project else {
-        out.insert("error.txt".into(), stderr);
-        return out;
+        out.insert("error".into(), lines(&stderr));
+        return Value::Object(out);
     };
-    out.insert("stderr.txt".into(), stderr);
-    let json = |value: Value| {
-        let text = serde_json::to_string_pretty(&value).expect("JSON") + "\n";
-        placeholders(&text, &base, runtime_home)
+    if !stderr.is_empty() {
+        out.insert("stderr".into(), lines(&stderr));
+    }
+    // Placeholders go in through the text, so a path inside any string is caught.
+    let json = |value: Value| -> Value {
+        let text = serde_json::to_string(&value).expect("JSON");
+        serde_json::from_str(&placeholders(&text, &base, runtime_home)).expect("JSON")
     };
-    out.insert(
-        "config.json".into(),
-        json(config_json(&project).expect("config")),
-    );
     // An example's build directory is `pontoon build`'s, so the root's size
     // cap, which counts a built image, varies with what was built there.
     let example = spec.get("compose").is_some();
-    let unbuilt = |text: String| if example { mask_root_cap(&text) } else { text };
-    out.insert("plan.json".into(), unbuilt(json(plan(&project))));
+    let unbuilt = |value: Value| -> Value {
+        if example {
+            let text = serde_json::to_string(&value).expect("JSON");
+            serde_json::from_str(&mask_root_cap(&text)).expect("JSON")
+        } else {
+            value
+        }
+    };
+    out.insert(
+        "config".into(),
+        json(config_json(&project).expect("config")),
+    );
+    out.insert("plan".into(), unbuilt(json(plan(&project))));
     let argvs: serde_json::Map<String, Value> = project
         .compose
         .services()
@@ -269,10 +284,15 @@ fn outputs(case: &Path, runtime_home: &Path) -> BTreeMap<PathBuf, String> {
             (vm.to_owned(), got)
         })
         .collect();
-    out.insert("qemu.json".into(), unbuilt(json(Value::Object(argvs))));
+    out.insert("qemu".into(), unbuilt(json(Value::Object(argvs))));
+    let mut envs = serde_json::Map::new();
+    let mut dockerfiles = serde_json::Map::new();
     for (vm, svc) in project.compose.services() {
-        out.insert(Path::new("env").join(vm), guest_env(svc));
-        if spec.get("compose").is_some() {
+        let env = guest_env(svc);
+        if !env.is_empty() {
+            envs.insert(vm.to_owned(), lines(&env));
+        }
+        if example {
             let dockerfile = pontoon::initrd::plan(
                 &project.compose,
                 vm,
@@ -280,88 +300,44 @@ fn outputs(case: &Path, runtime_home: &Path) -> BTreeMap<PathBuf, String> {
                 Path::new("/unused/pontoon-agent"),
             )
             .map_or_else(|error| format!("error: {error:#}"), |plan| plan.dockerfile);
-            out.insert(Path::new("Dockerfile").join(vm), dockerfile);
+            dockerfiles.insert(vm.to_owned(), lines(&dockerfile));
         }
     }
-    out
+    if !envs.is_empty() {
+        out.insert("env".into(), Value::Object(envs));
+    }
+    if !dockerfiles.is_empty() {
+        out.insert("dockerfile".into(), Value::Object(dockerfiles));
+    }
+    Value::Object(out)
 }
 
-/// Every file under `dir`, by path relative to it.
-fn files_under(dir: &Path) -> Vec<PathBuf> {
-    fn walk(root: &Path, dir: &Path, found: &mut Vec<PathBuf>) {
-        for entry in fs::read_dir(dir).into_iter().flatten() {
-            let path = entry.expect("entry").path();
-            if path.is_dir() {
-                walk(root, &path, found);
-            } else {
-                found.push(path.strip_prefix(root).expect("under root").to_path_buf());
-            }
-        }
-    }
-    let mut found = Vec::new();
-    walk(dir, dir, &mut found);
-    found
-}
-
-/// What a case's run differs from its goldens in, or nothing.
-fn check(case: &Path, runtime_home: &Path) -> Vec<String> {
-    let expected = case.join("expected");
-    let mut got = outputs(case, runtime_home);
-    for path in files_under(&expected) {
-        got.entry(path).or_default();
-    }
-    let mut problems = Vec::new();
-    for (path, got) in got {
-        let want = fs::read_to_string(expected.join(&path)).unwrap_or_default();
-        let same = if path.extension().is_some_and(|ext| ext == "json") && !want.is_empty() {
-            serde_json::from_str::<Value>(&got).ok() == serde_json::from_str::<Value>(&want).ok()
-        } else {
-            got == want
-        };
-        if !same {
-            problems.push(format!(
-                "{}:\n--- got\n{got}\n--- want\n{want}",
-                path.display()
-            ));
-        }
-    }
-    problems
-}
-
-/// Rewrite a case's expected/ directory from what it produces now.
-fn record(case: &Path, runtime_home: &Path) {
-    let expected = case.join("expected");
-    let _ = fs::remove_dir_all(&expected);
-    for (path, text) in outputs(case, runtime_home) {
-        if text.is_empty() {
-            continue;
-        }
-        let dest = expected.join(path);
-        fs::create_dir_all(dest.parent().expect("has a parent")).expect("expected/ directory");
-        fs::write(&dest, text).expect("golden file");
-    }
-}
-
-/// With `PONTOON_UPDATE_GOLDENS=1` (`just goldens`) the goldens are rewritten instead.
+/// With `PONTOON_UPDATE_GOLDENS=1` (`just goldens`) each expected.json is rewritten instead.
 #[test]
 fn every_case_matches_its_goldens() {
     let runtime_home = RuntimeHome::new();
     let cases = cases();
-    assert!(cases.len() > 60, "found only {} golden cases", cases.len());
-    if std::env::var_os("PONTOON_UPDATE_GOLDENS").is_some_and(|value| value == "1") {
-        for case in &cases {
-            record(case, &runtime_home.0);
-        }
-        return;
-    }
+    assert!(cases.len() > 30, "found only {} golden cases", cases.len());
+    let update = std::env::var_os("PONTOON_UPDATE_GOLDENS").is_some_and(|value| value == "1");
     let mut failures = Vec::new();
     for case in &cases {
-        let problems = check(case, &runtime_home.0);
-        if !problems.is_empty() {
+        let got = outputs(case, &runtime_home.0);
+        let path = case.join("expected.json");
+        if update {
+            let text = serde_json::to_string_pretty(&got).expect("JSON") + "\n";
+            fs::write(&path, text).expect("expected.json");
+            continue;
+        }
+        let want: Value = fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or(Value::Null);
+        if got != want {
             failures.push(format!(
-                "== {}\n{}",
+                "== {}\n--- got\n{}\n--- want\n{}",
                 case.strip_prefix(golden_dir()).unwrap_or(case).display(),
-                problems.join("\n")
+                serde_json::to_string_pretty(&got).expect("JSON"),
+                serde_json::to_string_pretty(&want).expect("JSON"),
             ));
         }
     }

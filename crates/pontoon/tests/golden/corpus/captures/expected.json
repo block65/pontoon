@@ -1,0 +1,181 @@
+{
+  "config": {
+    "name": "captures",
+    "profile": null,
+    "mapping": null,
+    "defaults": {
+      "kernel": "{kernel}/vmlinuz"
+    },
+    "networks": {
+      "a": {
+        "subnet": "10.36.0.0/24"
+      },
+      "b": {
+        "subnet": "10.36.1.0/16"
+      },
+      "c": {},
+      "d": {},
+      "e": {
+        "subnet": "10.36.4.0/24"
+      },
+      "z": null
+    },
+    "services": {
+      "vm": {
+        "layers": [
+          "base"
+        ],
+        "networks": {
+          "a": {
+            "ipv4_address": "10.36.0.10",
+            "capture": {
+              "snaplen": null
+            }
+          },
+          "b": {
+            "ipv4_address": "10.36.1.10"
+          },
+          "c": {
+            "capture": {
+              "snaplen": 96
+            }
+          },
+          "d": {
+            "capture": {
+              "snaplen": null
+            }
+          },
+          "e": {}
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/captures"
+        }
+      }
+    },
+    "secrets": {},
+    "build": {},
+    "vsock": {}
+  },
+  "plan": {
+    "project": "captures",
+    "cid_base": 3,
+    "launch_order": [
+      [
+        "vm"
+      ]
+    ],
+    "links": {},
+    "bridges": {},
+    "switches": {},
+    "vms": {
+      "vm": {
+        "index": 0,
+        "cid": 3,
+        "interfaces": [
+          {
+            "network": "a",
+            "mac": "52:54:00:00:00:00",
+            "tap": null
+          },
+          {
+            "network": "b",
+            "mac": "52:54:00:00:00:01",
+            "tap": null
+          },
+          {
+            "network": "c",
+            "mac": "52:54:00:00:00:02",
+            "tap": null
+          },
+          {
+            "network": "d",
+            "mac": "52:54:00:00:00:03",
+            "tap": null
+          },
+          {
+            "network": "e",
+            "mac": "52:54:00:00:00:04",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=vm net.ip=eth0:10.36.0.10/24,eth1:10.36.1.10/16",
+        "env_sha256": "249da5bee67dcb1dad7a09c3910cef9b6e8bfa41e4c3d5280b3db81d73410c7f"
+      }
+    }
+  },
+  "qemu": {
+    "vm": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.captures.vm",
+      "-pidfile",
+      "{run_root}/captures/vm/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "256",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/vm/build/initrd-vm.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/captures/vm/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/captures/vm/console.sock,server=on,wait=off,logfile={state_root}/captures/vm/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/captures/vm/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/captures/vm/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/captures/vm/net0.sock,remote.type=unix,remote.path={run_root}/captures/.net/a.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:00:00",
+      "-object",
+      "filter-dump,id=capture0,netdev=net0,file={run_root}/captures/vm/cap0.pipe,maxlen=65536",
+      "-netdev",
+      "dgram,id=net1,local.type=unix,local.path={run_root}/captures/vm/net1.sock,remote.type=unix,remote.path={run_root}/captures/.net/b.sock",
+      "-device",
+      "virtio-net-device,netdev=net1,mac=52:54:00:00:00:01",
+      "-netdev",
+      "dgram,id=net2,local.type=unix,local.path={run_root}/captures/vm/net2.sock,remote.type=unix,remote.path={run_root}/captures/.net/c.sock",
+      "-device",
+      "virtio-net-device,netdev=net2,mac=52:54:00:00:00:02",
+      "-object",
+      "filter-dump,id=capture2,netdev=net2,file={run_root}/captures/vm/cap2.pipe,maxlen=96",
+      "-netdev",
+      "dgram,id=net3,local.type=unix,local.path={run_root}/captures/vm/net3.sock,remote.type=unix,remote.path={run_root}/captures/.net/d.sock",
+      "-device",
+      "virtio-net-device,netdev=net3,mac=52:54:00:00:00:03",
+      "-object",
+      "filter-dump,id=capture3,netdev=net3,file={run_root}/captures/vm/cap3.pipe,maxlen=65536",
+      "-netdev",
+      "dgram,id=net4,local.type=unix,local.path={run_root}/captures/vm/net4.sock,remote.type=unix,remote.path={run_root}/captures/.net/e.sock",
+      "-device",
+      "virtio-net-device,netdev=net4,mac=52:54:00:00:00:04",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=vm net.ip=eth0:10.36.0.10/24,eth1:10.36.1.10/16"
+    ]
+  },
+  "env": {
+    "vm": [
+      "export PONTOON_PROJECT_DIR='/captures'"
+    ]
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "error": [
+    "error: circular dependency: a -> b -> c -> a"
+  ]
+}

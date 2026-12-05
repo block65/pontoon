@@ -1,0 +1,5 @@
+{
+  "error": [
+    "error: networks.lan: unknown key 'driver'; a network takes subnet, internal, link, egress, host"
+  ]
+}

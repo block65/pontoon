@@ -1,1 +1,0 @@
-error: vsock CID base 'x' must be an integer >= 3

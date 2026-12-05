@@ -1,5 +1,0 @@
-export PONTOON_PROJECT_DIR='/agent-sandbox'
-export NAMESERVER='10.20.10.1'
-export SSL_CERT_FILE='/etc/ssl/certs/ca-certificates.crt'
-export REQUESTS_CA_BUNDLE='/etc/ssl/certs/ca-certificates.crt'
-export NODE_EXTRA_CA_CERTS='/usr/local/share/ca-certificates/sandbox-ca.crt'

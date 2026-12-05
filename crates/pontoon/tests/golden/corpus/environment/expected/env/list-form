@@ -1,6 +1,0 @@
-export PONTOON_PROJECT_DIR='/environment'
-export A='1'
-export B='x=y'
-export EMPTY=''
-export FROM_HOST='host'
-export ONE='host'

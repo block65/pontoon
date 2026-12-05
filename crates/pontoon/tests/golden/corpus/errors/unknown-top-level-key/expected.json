@@ -1,0 +1,5 @@
+{
+  "error": [
+    "error: unknown key 'servics'; the top level takes name, defaults, networks, services, volumes, build, vsock, attachments and x- extension fields"
+  ]
+}

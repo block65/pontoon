@@ -1,4 +1,0 @@
-export PONTOON_PROJECT_DIR='/environment'
-export URL='postgres://host/app'
-export LIT='${FROM_HOST}'
-export CHAIN='postgres://host/app'

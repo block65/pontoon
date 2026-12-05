@@ -1,0 +1,12 @@
+{
+  "error": [
+    "error: invalid service name '../escape': it is the VM's hostname, so 1-63 lowercase letters, digits or '-', starting and ending with a letter or digit",
+    "error: invalid service name '.hidden': it is the VM's hostname, so 1-63 lowercase letters, digits or '-', starting and ending with a letter or digit",
+    "error: invalid service name 'Upper': it is the VM's hostname, so 1-63 lowercase letters, digits or '-', starting and ending with a letter or digit",
+    "error: invalid service name '-lead': it is the VM's hostname, so 1-63 lowercase letters, digits or '-', starting and ending with a letter or digit",
+    "error: invalid service name 'a b': it is the VM's hostname, so 1-63 lowercase letters, digits or '-', starting and ending with a letter or digit",
+    "error: invalid service name 'web\\n': it is the VM's hostname, so 1-63 lowercase letters, digits or '-', starting and ending with a letter or digit",
+    "error: invalid service name \"it's\": it is the VM's hostname, so 1-63 lowercase letters, digits or '-', starting and ending with a letter or digit",
+    "error: invalid service name 7: it is the VM's hostname, so 1-63 lowercase letters, digits or '-', starting and ending with a letter or digit"
+  ]
+}

@@ -1,1 +1,0 @@
-error: vm.environment.A: value must be a string, number or boolean, got ['list']

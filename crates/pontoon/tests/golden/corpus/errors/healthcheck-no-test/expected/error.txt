@@ -1,1 +1,0 @@
-error: vm: healthcheck requires 'test'

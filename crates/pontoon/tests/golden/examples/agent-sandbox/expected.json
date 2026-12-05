@@ -1,0 +1,389 @@
+{
+  "config": {
+    "name": "agent-sandbox",
+    "profile": null,
+    "mapping": null,
+    "defaults": {
+      "alpine": "3.21",
+      "kernel": "{kernel}/vmlinuz"
+    },
+    "networks": {
+      "sandbox": {
+        "subnet": "10.20.10.0/24",
+        "internal": true
+      },
+      "wan": {
+        "subnet": "10.20.11.0/24",
+        "internal": true
+      }
+    },
+    "services": {
+      "agent": {
+        "memory": "58m",
+        "cpus": 1,
+        "layers": [
+          "agent"
+        ],
+        "networks": {
+          "sandbox": {
+            "ipv4_address": "10.20.10.10",
+            "gateway": "10.20.10.1",
+            "capture": {
+              "snaplen": null
+            }
+          }
+        },
+        "kernel_args": {
+          "svc.pre": "agent"
+        },
+        "healthcheck": {
+          "test": "ip route show default | grep -q 'via 10.20.10.1 ' && grep -q '^nameserver 10.20.10.1$' /etc/resolv.conf",
+          "interval": 1,
+          "timeout": 3,
+          "retries": 5,
+          "start_period": 1
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/agent-sandbox",
+          "NAMESERVER": "10.20.10.1",
+          "SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt",
+          "REQUESTS_CA_BUNDLE": "/etc/ssl/certs/ca-certificates.crt",
+          "NODE_EXTRA_CA_CERTS": "/usr/local/share/ca-certificates/sandbox-ca.crt"
+        }
+      },
+      "gateway": {
+        "memory": "56m",
+        "cpus": 1,
+        "layers": [
+          "egress",
+          "gateway"
+        ],
+        "networks": {
+          "sandbox": {
+            "ipv4_address": "10.20.10.1"
+          },
+          "wan": {
+            "ipv4_address": "10.20.11.1"
+          }
+        },
+        "kernel_args": {
+          "svc.pre": "egress",
+          "svc.start": "gateway"
+        },
+        "healthcheck": {
+          "test": "nc -z 10.20.10.1 53 && nc -z 10.20.10.1 443",
+          "interval": 1,
+          "timeout": 3,
+          "retries": 5,
+          "start_period": 1
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/agent-sandbox",
+          "AGENT_IFACE": "eth0"
+        }
+      },
+      "inet": {
+        "memory": "52m",
+        "cpus": 1,
+        "layers": [
+          "inet"
+        ],
+        "networks": {
+          "wan": {
+            "ipv4_address": "10.20.11.10"
+          }
+        },
+        "kernel_args": {
+          "svc.start": "inet"
+        },
+        "healthcheck": {
+          "test": "nc -z 127.0.0.1 443",
+          "interval": 1,
+          "timeout": 3,
+          "retries": 5,
+          "start_period": 1
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/agent-sandbox"
+        }
+      }
+    },
+    "secrets": {},
+    "build": {
+      "directory": "../../target/examples/agent-sandbox"
+    },
+    "vsock": {}
+  },
+  "plan": {
+    "project": "agent-sandbox",
+    "cid_base": 3,
+    "launch_order": [
+      [
+        "agent",
+        "gateway",
+        "inet"
+      ]
+    ],
+    "links": {},
+    "bridges": {},
+    "switches": {},
+    "vms": {
+      "agent": {
+        "index": 0,
+        "cid": 3,
+        "interfaces": [
+          {
+            "network": "sandbox",
+            "mac": "52:54:00:00:00:00",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=agent net.ip=eth0:10.20.10.10/24 net.gw=10.20.10.1 svc.pre=agent",
+        "env_sha256": "60e2ff5a999d8b5cebd95d1d3a16326e49ca6569c22c211aa67e6a7add72664a"
+      },
+      "gateway": {
+        "index": 1,
+        "cid": 4,
+        "interfaces": [
+          {
+            "network": "sandbox",
+            "mac": "52:54:00:00:01:00",
+            "tap": null
+          },
+          {
+            "network": "wan",
+            "mac": "52:54:00:00:01:01",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=gateway net.ip=eth0:10.20.10.1/24,eth1:10.20.11.1/24 svc.pre=egress svc.start=gateway",
+        "env_sha256": "73657336ef17962333b883c0fd92bb43ed9d0434099432b22d3ff5bb4f9a664a"
+      },
+      "inet": {
+        "index": 2,
+        "cid": 5,
+        "interfaces": [
+          {
+            "network": "wan",
+            "mac": "52:54:00:00:02:00",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=inet net.ip=eth0:10.20.11.10/24 svc.start=inet",
+        "env_sha256": "77a6c3c859d97512860030099cfe582c703ffcbb9eb09729e255115d4a222e7b"
+      }
+    }
+  },
+  "qemu": {
+    "agent": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.agent-sandbox.agent",
+      "-pidfile",
+      "{run_root}/agent-sandbox/agent/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "58",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/../../target/examples/agent-sandbox/initrd-agent.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/agent-sandbox/agent/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/agent-sandbox/agent/console.sock,server=on,wait=off,logfile={state_root}/agent-sandbox/agent/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/agent-sandbox/agent/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/agent-sandbox/agent/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/agent-sandbox/agent/net0.sock,remote.type=unix,remote.path={run_root}/agent-sandbox/gateway/net0.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:00:00",
+      "-object",
+      "filter-dump,id=capture0,netdev=net0,file={run_root}/agent-sandbox/agent/cap0.pipe,maxlen=65536",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=agent net.ip=eth0:10.20.10.10/24 net.gw=10.20.10.1 svc.pre=agent"
+    ],
+    "gateway": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.agent-sandbox.gateway",
+      "-pidfile",
+      "{run_root}/agent-sandbox/gateway/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "56",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/../../target/examples/agent-sandbox/initrd-gateway.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/agent-sandbox/gateway/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/agent-sandbox/gateway/console.sock,server=on,wait=off,logfile={state_root}/agent-sandbox/gateway/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/agent-sandbox/gateway/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/agent-sandbox/gateway/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/agent-sandbox/gateway/net0.sock,remote.type=unix,remote.path={run_root}/agent-sandbox/agent/net0.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:01:00",
+      "-netdev",
+      "dgram,id=net1,local.type=unix,local.path={run_root}/agent-sandbox/gateway/net1.sock,remote.type=unix,remote.path={run_root}/agent-sandbox/inet/net0.sock",
+      "-device",
+      "virtio-net-device,netdev=net1,mac=52:54:00:00:01:01",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=gateway net.ip=eth0:10.20.10.1/24,eth1:10.20.11.1/24 svc.pre=egress svc.start=gateway"
+    ],
+    "inet": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.agent-sandbox.inet",
+      "-pidfile",
+      "{run_root}/agent-sandbox/inet/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "52",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/../../target/examples/agent-sandbox/initrd-inet.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/agent-sandbox/inet/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/agent-sandbox/inet/console.sock,server=on,wait=off,logfile={state_root}/agent-sandbox/inet/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/agent-sandbox/inet/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/agent-sandbox/inet/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/agent-sandbox/inet/net0.sock,remote.type=unix,remote.path={run_root}/agent-sandbox/gateway/net1.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:02:00",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=inet net.ip=eth0:10.20.11.10/24 svc.start=inet"
+    ]
+  },
+  "env": {
+    "agent": [
+      "export PONTOON_PROJECT_DIR='/agent-sandbox'",
+      "export NAMESERVER='10.20.10.1'",
+      "export SSL_CERT_FILE='/etc/ssl/certs/ca-certificates.crt'",
+      "export REQUESTS_CA_BUNDLE='/etc/ssl/certs/ca-certificates.crt'",
+      "export NODE_EXTRA_CA_CERTS='/usr/local/share/ca-certificates/sandbox-ca.crt'"
+    ],
+    "gateway": [
+      "export PONTOON_PROJECT_DIR='/agent-sandbox'",
+      "export AGENT_IFACE='eth0'"
+    ],
+    "inet": [
+      "export PONTOON_PROJECT_DIR='/agent-sandbox'"
+    ]
+  },
+  "dockerfile": {
+    "agent": [
+      "FROM alpine:3.21",
+      "RUN mkdir -p /mnt/share /svc && adduser -D pontoon",
+      "RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\",
+      "        apk -U upgrade --cache-dir=/var/cache/apk && \\",
+      "        apk add --cache-dir=/var/cache/apk \\",
+      "        ca-certificates \\",
+      "        curl",
+      "COPY configs/agent/usr/local/share/ca-certificates/sandbox-ca.crt /usr/local/share/ca-certificates/sandbox-ca.crt",
+      "COPY --chmod=755 services/agent/start.sh /svc/agent/start.sh",
+      "COPY --chmod=755 init /init",
+      "COPY --chmod=755 pontoon-agent /sbin/pontoon-agent"
+    ],
+    "gateway": [
+      "FROM alpine:3.21",
+      "RUN mkdir -p /mnt/share /svc && adduser -D pontoon",
+      "RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\",
+      "        apk -U upgrade --cache-dir=/var/cache/apk && \\",
+      "        apk add --cache-dir=/var/cache/apk \\",
+      "        dnsmasq \\",
+      "        iptables \\",
+      "        nginx",
+      "COPY configs/gateway/etc/dnsmasq.conf /etc/dnsmasq.conf",
+      "COPY configs/gateway/etc/nginx/nginx.conf /etc/nginx/nginx.conf",
+      "COPY configs/gateway/etc/sandbox/allowed.test.crt /etc/sandbox/allowed.test.crt",
+      "COPY configs/gateway/etc/sandbox/allowed.test.key /etc/sandbox/allowed.test.key",
+      "COPY configs/gateway/etc/sandbox/public-ca.crt /etc/sandbox/public-ca.crt",
+      "COPY --chmod=755 services/egress/start.sh /svc/egress/start.sh",
+      "COPY --chmod=755 services/gateway/start.sh /svc/gateway/start.sh",
+      "COPY --chmod=755 init /init",
+      "COPY --chmod=755 pontoon-agent /sbin/pontoon-agent"
+    ],
+    "inet": [
+      "FROM alpine:3.21",
+      "RUN mkdir -p /mnt/share /svc && adduser -D pontoon",
+      "RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\",
+      "        apk -U upgrade --cache-dir=/var/cache/apk && \\",
+      "        apk add --cache-dir=/var/cache/apk \\",
+      "        nginx",
+      "COPY configs/inet/etc/inet/allowed.test.crt /etc/inet/allowed.test.crt",
+      "COPY configs/inet/etc/inet/allowed.test.key /etc/inet/allowed.test.key",
+      "COPY configs/inet/etc/inet/denied.test.crt /etc/inet/denied.test.crt",
+      "COPY configs/inet/etc/inet/denied.test.key /etc/inet/denied.test.key",
+      "COPY configs/inet/etc/nginx/nginx.conf /etc/nginx/nginx.conf",
+      "COPY --chmod=755 services/inet/start.sh /svc/inet/start.sh",
+      "COPY --chmod=755 init /init",
+      "COPY --chmod=755 pontoon-agent /sbin/pontoon-agent"
+    ]
+  }
+}

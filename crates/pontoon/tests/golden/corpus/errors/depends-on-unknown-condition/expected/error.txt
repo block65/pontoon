@@ -1,1 +1,0 @@
-error: web: depends_on 'db' has unknown condition 'service_ready': use service_started or service_healthy

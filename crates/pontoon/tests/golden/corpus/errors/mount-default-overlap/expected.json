@@ -1,0 +1,5 @@
+{
+  "error": [
+    "error: vm: mounts[1]: target /mount-default-overlap/data overlaps the target /mount-default-overlap/data of another mount"
+  ]
+}

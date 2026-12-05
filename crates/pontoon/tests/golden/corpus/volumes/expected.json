@@ -1,0 +1,197 @@
+{
+  "config": {
+    "name": "desk",
+    "profile": null,
+    "mapping": null,
+    "defaults": {
+      "kernel": "{kernel}/vmlinuz"
+    },
+    "networks": {},
+    "services": {
+      "shell": {
+        "layers": [
+          "base"
+        ],
+        "mounts": [
+          {
+            "volume": "home",
+            "source": "{state_root}/desk/volumes/home",
+            "target": "/home/pontoon",
+            "read_only": false
+          },
+          {
+            "volume": "cache",
+            "source": "{state_root}/desk/volumes/cache",
+            "target": "/desk/cache",
+            "read_only": true
+          }
+        ],
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/desk"
+        }
+      },
+      "worker": {
+        "layers": [
+          "base"
+        ],
+        "mounts": [
+          {
+            "volume": "cache",
+            "source": "{state_root}/desk/volumes/cache",
+            "target": "/var/cache/app",
+            "read_only": false
+          }
+        ],
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/desk"
+        }
+      }
+    },
+    "volumes": {
+      "cache": {
+        "path": "{state_root}/desk/volumes/cache"
+      },
+      "home": {
+        "path": "{state_root}/desk/volumes/home"
+      }
+    },
+    "secrets": {},
+    "build": {},
+    "vsock": {}
+  },
+  "plan": {
+    "project": "desk",
+    "cid_base": 3,
+    "launch_order": [
+      [
+        "shell",
+        "worker"
+      ]
+    ],
+    "links": {},
+    "bridges": {},
+    "switches": {},
+    "vms": {
+      "shell": {
+        "index": 0,
+        "cid": 3,
+        "interfaces": [],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=shell mount.9p=m0:/home/pontoon:rw,m1:/desk/cache:ro mount.seed=m0",
+        "env_sha256": "dbb3fed987ba1583366bdda641edcd27444774a319ad5d1594c672b38846e900"
+      },
+      "worker": {
+        "index": 1,
+        "cid": 4,
+        "interfaces": [],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=worker mount.9p=m0:/var/cache/app:rw mount.seed=m0",
+        "env_sha256": "dbb3fed987ba1583366bdda641edcd27444774a319ad5d1594c672b38846e900"
+      }
+    }
+  },
+  "qemu": {
+    "shell": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.desk.shell",
+      "-pidfile",
+      "{run_root}/desk/shell/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "256",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/vm/build/initrd-shell.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/desk/shell/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/desk/shell/console.sock,server=on,wait=off,logfile={state_root}/desk/shell/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/desk/shell/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/desk/shell/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-fsdev",
+      "local,id=mount0,path={state_root}/desk/volumes/home,security_model=none,readonly=off",
+      "-device",
+      "virtio-9p-device,fsdev=mount0,mount_tag=m0",
+      "-fsdev",
+      "local,id=mount1,path={state_root}/desk/volumes/cache,security_model=none,readonly=on",
+      "-device",
+      "virtio-9p-device,fsdev=mount1,mount_tag=m1",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=shell mount.9p=m0:/home/pontoon:rw,m1:/desk/cache:ro mount.seed=m0"
+    ],
+    "worker": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.desk.worker",
+      "-pidfile",
+      "{run_root}/desk/worker/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "256",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/vm/build/initrd-worker.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/desk/worker/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/desk/worker/console.sock,server=on,wait=off,logfile={state_root}/desk/worker/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/desk/worker/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/desk/worker/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-fsdev",
+      "local,id=mount0,path={state_root}/desk/volumes/cache,security_model=none,readonly=off",
+      "-device",
+      "virtio-9p-device,fsdev=mount0,mount_tag=m0",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=worker mount.9p=m0:/var/cache/app:rw mount.seed=m0"
+    ]
+  },
+  "env": {
+    "shell": [
+      "export PONTOON_PROJECT_DIR='/desk'"
+    ],
+    "worker": [
+      "export PONTOON_PROJECT_DIR='/desk'"
+    ]
+  }
+}

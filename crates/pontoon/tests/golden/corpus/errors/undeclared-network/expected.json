@@ -1,0 +1,5 @@
+{
+  "error": [
+    "error: vm: networks.wan is not declared under the top-level networks"
+  ]
+}

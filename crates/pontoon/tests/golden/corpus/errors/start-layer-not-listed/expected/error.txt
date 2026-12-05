@@ -1,1 +1,0 @@
-error: router: kernel_args.svc.pre names 'router', which is not one of its layers; the stdlib init runs /svc/router/start.sh, built from that layer's start:, so add router to layers

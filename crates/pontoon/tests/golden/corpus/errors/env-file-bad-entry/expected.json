@@ -1,0 +1,5 @@
+{
+  "error": [
+    "error: vm.env_file: each entry must be a path or {path, required}, got {'path': 'a.env', 'optional': True}"
+  ]
+}

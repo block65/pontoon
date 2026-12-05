@@ -1,1 +1,0 @@
-error: service name 'compose' is reserved for pontoon's own files — rename the service

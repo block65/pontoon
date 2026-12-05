@@ -1,0 +1,5 @@
+{
+  "error": [
+    "error: vsock CID base 2 must be an integer >= 3"
+  ]
+}

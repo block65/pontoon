@@ -1,2 +1,0 @@
-warning: the "BLANK_ONE" variable is not set, defaulting to a blank string
-warning: the "BLANK_TWO" variable is not set, defaulting to a blank string

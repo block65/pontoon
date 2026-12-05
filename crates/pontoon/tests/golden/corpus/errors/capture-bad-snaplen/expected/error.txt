@@ -1,1 +1,0 @@
-error: vm: networks.lan.capture.snaplen must be a positive number of bytes, got 0

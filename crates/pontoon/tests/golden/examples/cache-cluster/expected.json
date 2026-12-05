@@ -1,0 +1,477 @@
+{
+  "config": {
+    "name": "cache-cluster",
+    "profile": null,
+    "mapping": null,
+    "defaults": {
+      "alpine": "3.21",
+      "kernel": "{kernel}/vmlinuz"
+    },
+    "networks": {
+      "cache": {
+        "subnet": "10.20.9.0/24"
+      }
+    },
+    "services": {
+      "cache-1": {
+        "memory": "64m",
+        "cpus": 1,
+        "layers": [
+          "cache"
+        ],
+        "kernel_args": {
+          "svc.start": "cache"
+        },
+        "networks": {
+          "cache": {
+            "ipv4_address": "10.20.9.11",
+            "capture": {
+              "snaplen": null
+            }
+          }
+        },
+        "healthcheck": {
+          "test": "test \"$(redis-cli -h 10.20.9.11 ping)\" = PONG",
+          "interval": 1,
+          "timeout": 3,
+          "retries": 5,
+          "start_period": 1
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/cache-cluster"
+        }
+      },
+      "cache-2": {
+        "memory": "64m",
+        "cpus": 1,
+        "layers": [
+          "cache"
+        ],
+        "kernel_args": {
+          "svc.start": "cache"
+        },
+        "depends_on": {
+          "cache-1": {
+            "condition": "service_healthy"
+          }
+        },
+        "healthcheck": {
+          "test": "redis-cli info replication | grep -q master_link_status:up",
+          "interval": 1,
+          "timeout": 3,
+          "retries": 20,
+          "start_period": 1
+        },
+        "networks": {
+          "cache": {
+            "ipv4_address": "10.20.9.12"
+          }
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/cache-cluster",
+          "REDIS_REPLICAOF": "10.20.9.11 6379"
+        }
+      },
+      "cache-3": {
+        "memory": "64m",
+        "cpus": 1,
+        "layers": [
+          "cache"
+        ],
+        "kernel_args": {
+          "svc.start": "cache"
+        },
+        "depends_on": {
+          "cache-1": {
+            "condition": "service_healthy"
+          }
+        },
+        "healthcheck": {
+          "test": "redis-cli info replication | grep -q master_link_status:up",
+          "interval": 1,
+          "timeout": 3,
+          "retries": 20,
+          "start_period": 1
+        },
+        "networks": {
+          "cache": {
+            "ipv4_address": "10.20.9.13"
+          }
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/cache-cluster",
+          "REDIS_REPLICAOF": "10.20.9.11 6379"
+        }
+      },
+      "client": {
+        "memory": "64m",
+        "cpus": 1,
+        "depends_on": {
+          "cache-1": {
+            "condition": "service_healthy"
+          },
+          "cache-2": {
+            "condition": "service_healthy"
+          },
+          "cache-3": {
+            "condition": "service_healthy"
+          }
+        },
+        "layers": [
+          "client"
+        ],
+        "networks": {
+          "cache": {
+            "ipv4_address": "10.20.9.20"
+          }
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/cache-cluster"
+        }
+      }
+    },
+    "secrets": {},
+    "build": {
+      "directory": "../../target/examples/cache-cluster"
+    },
+    "vsock": {}
+  },
+  "plan": {
+    "project": "cache-cluster",
+    "cid_base": 3,
+    "launch_order": [
+      [
+        "cache-1"
+      ],
+      [
+        "cache-2",
+        "cache-3"
+      ],
+      [
+        "client"
+      ]
+    ],
+    "links": {},
+    "bridges": {},
+    "switches": {
+      "cache": [
+        "__switch",
+        "cache-cluster",
+        "cache",
+        "{run_root}/cache-cluster/.net",
+        "--",
+        "{run_root}/cache-cluster/cache-1/net0.sock",
+        "{run_root}/cache-cluster/cache-2/net0.sock",
+        "{run_root}/cache-cluster/cache-3/net0.sock",
+        "{run_root}/cache-cluster/client/net0.sock"
+      ]
+    },
+    "vms": {
+      "cache-1": {
+        "index": 0,
+        "cid": 3,
+        "interfaces": [
+          {
+            "network": "cache",
+            "mac": "52:54:00:00:00:00",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=cache-1 net.ip=eth0:10.20.9.11/24 svc.start=cache",
+        "env_sha256": "e96632d389376307d92f1e920ec889d9f86fc19f14846ae0510517be052cfac3"
+      },
+      "cache-2": {
+        "index": 1,
+        "cid": 4,
+        "interfaces": [
+          {
+            "network": "cache",
+            "mac": "52:54:00:00:01:00",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=cache-2 net.ip=eth0:10.20.9.12/24 svc.start=cache",
+        "env_sha256": "479aa7f3ae3954cf8783ad10f7453c3aa975a03146efcfe5b250e71b931f5f29"
+      },
+      "cache-3": {
+        "index": 2,
+        "cid": 5,
+        "interfaces": [
+          {
+            "network": "cache",
+            "mac": "52:54:00:00:02:00",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=cache-3 net.ip=eth0:10.20.9.13/24 svc.start=cache",
+        "env_sha256": "479aa7f3ae3954cf8783ad10f7453c3aa975a03146efcfe5b250e71b931f5f29"
+      },
+      "client": {
+        "index": 3,
+        "cid": 6,
+        "interfaces": [
+          {
+            "network": "cache",
+            "mac": "52:54:00:00:03:00",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=client net.ip=eth0:10.20.9.20/24",
+        "env_sha256": "e96632d389376307d92f1e920ec889d9f86fc19f14846ae0510517be052cfac3"
+      }
+    }
+  },
+  "qemu": {
+    "cache-1": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.cache-cluster.cache-1",
+      "-pidfile",
+      "{run_root}/cache-cluster/cache-1/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "64",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/../../target/examples/cache-cluster/initrd-cache-1.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/cache-cluster/cache-1/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/cache-cluster/cache-1/console.sock,server=on,wait=off,logfile={state_root}/cache-cluster/cache-1/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/cache-cluster/cache-1/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/cache-cluster/cache-1/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/cache-cluster/cache-1/net0.sock,remote.type=unix,remote.path={run_root}/cache-cluster/.net/cache.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:00:00",
+      "-object",
+      "filter-dump,id=capture0,netdev=net0,file={run_root}/cache-cluster/cache-1/cap0.pipe,maxlen=65536",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=cache-1 net.ip=eth0:10.20.9.11/24 svc.start=cache"
+    ],
+    "cache-2": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.cache-cluster.cache-2",
+      "-pidfile",
+      "{run_root}/cache-cluster/cache-2/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "64",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/../../target/examples/cache-cluster/initrd-cache-2.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/cache-cluster/cache-2/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/cache-cluster/cache-2/console.sock,server=on,wait=off,logfile={state_root}/cache-cluster/cache-2/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/cache-cluster/cache-2/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/cache-cluster/cache-2/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/cache-cluster/cache-2/net0.sock,remote.type=unix,remote.path={run_root}/cache-cluster/.net/cache.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:01:00",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=cache-2 net.ip=eth0:10.20.9.12/24 svc.start=cache"
+    ],
+    "cache-3": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.cache-cluster.cache-3",
+      "-pidfile",
+      "{run_root}/cache-cluster/cache-3/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "64",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/../../target/examples/cache-cluster/initrd-cache-3.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/cache-cluster/cache-3/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/cache-cluster/cache-3/console.sock,server=on,wait=off,logfile={state_root}/cache-cluster/cache-3/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/cache-cluster/cache-3/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/cache-cluster/cache-3/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/cache-cluster/cache-3/net0.sock,remote.type=unix,remote.path={run_root}/cache-cluster/.net/cache.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:02:00",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=cache-3 net.ip=eth0:10.20.9.13/24 svc.start=cache"
+    ],
+    "client": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.cache-cluster.client",
+      "-pidfile",
+      "{run_root}/cache-cluster/client/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "64",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/../../target/examples/cache-cluster/initrd-client.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/cache-cluster/client/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/cache-cluster/client/console.sock,server=on,wait=off,logfile={state_root}/cache-cluster/client/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/cache-cluster/client/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/cache-cluster/client/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/cache-cluster/client/net0.sock,remote.type=unix,remote.path={run_root}/cache-cluster/.net/cache.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:03:00",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=client net.ip=eth0:10.20.9.20/24"
+    ]
+  },
+  "env": {
+    "cache-1": [
+      "export PONTOON_PROJECT_DIR='/cache-cluster'"
+    ],
+    "cache-2": [
+      "export PONTOON_PROJECT_DIR='/cache-cluster'",
+      "export REDIS_REPLICAOF='10.20.9.11 6379'"
+    ],
+    "cache-3": [
+      "export PONTOON_PROJECT_DIR='/cache-cluster'",
+      "export REDIS_REPLICAOF='10.20.9.11 6379'"
+    ],
+    "client": [
+      "export PONTOON_PROJECT_DIR='/cache-cluster'"
+    ]
+  },
+  "dockerfile": {
+    "cache-1": [
+      "FROM alpine:3.21",
+      "RUN mkdir -p /mnt/share /svc && adduser -D pontoon",
+      "RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\",
+      "        apk -U upgrade --cache-dir=/var/cache/apk && \\",
+      "        apk add --cache-dir=/var/cache/apk \\",
+      "        redis",
+      "RUN rm -f /usr/bin/redis-benchmark",
+      "COPY --chmod=755 services/cache/start.sh /svc/cache/start.sh",
+      "COPY --chmod=755 init /init",
+      "COPY --chmod=755 pontoon-agent /sbin/pontoon-agent"
+    ],
+    "cache-2": [
+      "FROM alpine:3.21",
+      "RUN mkdir -p /mnt/share /svc && adduser -D pontoon",
+      "RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\",
+      "        apk -U upgrade --cache-dir=/var/cache/apk && \\",
+      "        apk add --cache-dir=/var/cache/apk \\",
+      "        redis",
+      "RUN rm -f /usr/bin/redis-benchmark",
+      "COPY --chmod=755 services/cache/start.sh /svc/cache/start.sh",
+      "COPY --chmod=755 init /init",
+      "COPY --chmod=755 pontoon-agent /sbin/pontoon-agent"
+    ],
+    "cache-3": [
+      "FROM alpine:3.21",
+      "RUN mkdir -p /mnt/share /svc && adduser -D pontoon",
+      "RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\",
+      "        apk -U upgrade --cache-dir=/var/cache/apk && \\",
+      "        apk add --cache-dir=/var/cache/apk \\",
+      "        redis",
+      "RUN rm -f /usr/bin/redis-benchmark",
+      "COPY --chmod=755 services/cache/start.sh /svc/cache/start.sh",
+      "COPY --chmod=755 init /init",
+      "COPY --chmod=755 pontoon-agent /sbin/pontoon-agent"
+    ],
+    "client": [
+      "FROM alpine:3.21",
+      "RUN mkdir -p /mnt/share /svc && adduser -D pontoon",
+      "RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\",
+      "        apk -U upgrade --cache-dir=/var/cache/apk && \\",
+      "        apk add --cache-dir=/var/cache/apk \\",
+      "        redis",
+      "RUN rm -f /usr/bin/redis-benchmark /usr/bin/redis-server /usr/bin/redis-check-aof /usr/bin/redis-check-rdb /usr/bin/redis-sentinel",
+      "COPY --chmod=755 init /init",
+      "COPY --chmod=755 pontoon-agent /sbin/pontoon-agent"
+    ]
+  }
+}

@@ -1,0 +1,269 @@
+{
+  "config": {
+    "name": "quickstart",
+    "profile": null,
+    "mapping": null,
+    "defaults": {
+      "alpine": "3.21",
+      "kernel": "{kernel}/vmlinuz"
+    },
+    "networks": {
+      "lan": {
+        "subnet": "10.10.0.0/24"
+      },
+      "wan": {
+        "subnet": "10.10.1.0/24"
+      }
+    },
+    "services": {
+      "router": {
+        "memory": "64m",
+        "cpus": 1,
+        "layers": [
+          "base",
+          "router"
+        ],
+        "networks": {
+          "lan": {
+            "ipv4_address": "10.10.0.1"
+          },
+          "wan": {
+            "ipv4_address": "10.10.1.1"
+          }
+        },
+        "kernel_args": {
+          "svc.pre": "router"
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/quickstart",
+          "WAN_IFACE": "eth1"
+        }
+      },
+      "web": {
+        "memory": "64m",
+        "cpus": 1,
+        "layers": [
+          "base",
+          "web"
+        ],
+        "networks": {
+          "lan": {
+            "ipv4_address": "10.10.0.80",
+            "gateway": "10.10.0.1"
+          }
+        },
+        "kernel_args": {
+          "svc.start": "web"
+        },
+        "depends_on": {
+          "router": {
+            "condition": "service_started"
+          }
+        },
+        "healthcheck": {
+          "test": "wget -qO- http://127.0.0.1/",
+          "interval": 5,
+          "timeout": 3,
+          "retries": 3,
+          "start_period": 5
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/quickstart"
+        }
+      }
+    },
+    "secrets": {},
+    "build": {
+      "directory": "../../target/examples/quickstart"
+    },
+    "vsock": {}
+  },
+  "plan": {
+    "project": "quickstart",
+    "cid_base": 3,
+    "launch_order": [
+      [
+        "router"
+      ],
+      [
+        "web"
+      ]
+    ],
+    "links": {},
+    "bridges": {},
+    "switches": {},
+    "vms": {
+      "router": {
+        "index": 0,
+        "cid": 3,
+        "interfaces": [
+          {
+            "network": "lan",
+            "mac": "52:54:00:00:00:00",
+            "tap": null
+          },
+          {
+            "network": "wan",
+            "mac": "52:54:00:00:00:01",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=router net.ip=eth0:10.10.0.1/24,eth1:10.10.1.1/24 svc.pre=router",
+        "env_sha256": "cf49577dff5fe33afe64ec9a12841952b73fec1e4402c2350179c03b41e96619"
+      },
+      "web": {
+        "index": 1,
+        "cid": 4,
+        "interfaces": [
+          {
+            "network": "lan",
+            "mac": "52:54:00:00:01:00",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=web net.ip=eth0:10.10.0.80/24 net.gw=10.10.0.1 svc.start=web",
+        "env_sha256": "9c49f5380f7cf2939ac8a8850410ccee01d1fe34d771fd001bb371d7323b88a2"
+      }
+    }
+  },
+  "qemu": {
+    "router": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.quickstart.router",
+      "-pidfile",
+      "{run_root}/quickstart/router/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "64",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/../../target/examples/quickstart/initrd-router.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/quickstart/router/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/quickstart/router/console.sock,server=on,wait=off,logfile={state_root}/quickstart/router/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/quickstart/router/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/quickstart/router/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/quickstart/router/net0.sock,remote.type=unix,remote.path={run_root}/quickstart/web/net0.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:00:00",
+      "-netdev",
+      "dgram,id=net1,local.type=unix,local.path={run_root}/quickstart/router/net1.sock,remote.type=unix,remote.path={run_root}/quickstart/.net/wan.sock",
+      "-device",
+      "virtio-net-device,netdev=net1,mac=52:54:00:00:00:01",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=router net.ip=eth0:10.10.0.1/24,eth1:10.10.1.1/24 svc.pre=router"
+    ],
+    "web": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.quickstart.web",
+      "-pidfile",
+      "{run_root}/quickstart/web/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "64",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/../../target/examples/quickstart/initrd-web.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/quickstart/web/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/quickstart/web/console.sock,server=on,wait=off,logfile={state_root}/quickstart/web/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/quickstart/web/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/quickstart/web/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/quickstart/web/net0.sock,remote.type=unix,remote.path={run_root}/quickstart/router/net0.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:01:00",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=web net.ip=eth0:10.10.0.80/24 net.gw=10.10.0.1 svc.start=web"
+    ]
+  },
+  "env": {
+    "router": [
+      "export PONTOON_PROJECT_DIR='/quickstart'",
+      "export WAN_IFACE='eth1'"
+    ],
+    "web": [
+      "export PONTOON_PROJECT_DIR='/quickstart'"
+    ]
+  },
+  "dockerfile": {
+    "router": [
+      "FROM alpine:3.21",
+      "RUN mkdir -p /mnt/share /svc && adduser -D pontoon",
+      "RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\",
+      "        apk -U upgrade --cache-dir=/var/cache/apk && \\",
+      "        apk add --cache-dir=/var/cache/apk \\",
+      "        iperf3 \\",
+      "        iproute2 \\",
+      "        iptables \\",
+      "        socat \\",
+      "        tcpdump",
+      "COPY --chmod=755 services/router/start.sh /svc/router/start.sh",
+      "COPY --chmod=755 init /init",
+      "COPY --chmod=755 pontoon-agent /sbin/pontoon-agent"
+    ],
+    "web": [
+      "FROM alpine:3.21",
+      "RUN mkdir -p /mnt/share /svc && adduser -D pontoon",
+      "RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\",
+      "        apk -U upgrade --cache-dir=/var/cache/apk && \\",
+      "        apk add --cache-dir=/var/cache/apk \\",
+      "        busybox-extras \\",
+      "        iperf3 \\",
+      "        iproute2 \\",
+      "        iptables \\",
+      "        socat \\",
+      "        tcpdump",
+      "COPY --chmod=755 services/web/start.sh /svc/web/start.sh",
+      "COPY --chmod=755 init /init",
+      "COPY --chmod=755 pontoon-agent /sbin/pontoon-agent"
+    ]
+  }
+}

@@ -1,0 +1,147 @@
+{
+  "stderr": [
+    "warning: the \"BLANK_ONE\" variable is not set, defaulting to a blank string",
+    "warning: the \"BLANK_TWO\" variable is not set, defaulting to a blank string"
+  ],
+  "config": {
+    "name": "interpolation",
+    "profile": null,
+    "mapping": null,
+    "defaults": {
+      "kernel": "{kernel}/vmlinuz"
+    },
+    "networks": {
+      "lan": {
+        "subnet": "10.30.0.0/24"
+      }
+    },
+    "services": {
+      "vm": {
+        "layers": [
+          "base"
+        ],
+        "networks": {
+          "lan": {
+            "ipv4_address": "10.30.0.10"
+          }
+        },
+        "healthcheck": {
+          "test": "echo $HOME s",
+          "interval": 10,
+          "timeout": 5,
+          "retries": 3,
+          "start_period": 0
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/interpolation"
+        }
+      }
+    },
+    "secrets": {},
+    "build": {
+      "env": {
+        "bare": "s",
+        "braced": "s",
+        "glued": "xsys.z",
+        "escaped": "$SET and ${SET} and cost $5",
+        "default-colon-unset": "d",
+        "default-colon-empty": "d",
+        "default-colon-set": "s",
+        "default-unset": "d",
+        "default-empty": "",
+        "required-set": "s",
+        "required-empty-no-colon": "",
+        "replace-colon-set": "r",
+        "replace-colon-empty": "",
+        "replace-empty": "r",
+        "replace-unset": "",
+        "nested": "s-b",
+        "nested-replace": "<x>",
+        "unused-default-unset": "s",
+        "blank": "-",
+        "shell": "test \"$(cat /x)\" = 1"
+      }
+    },
+    "vsock": {}
+  },
+  "plan": {
+    "project": "interpolation",
+    "cid_base": 3,
+    "launch_order": [
+      [
+        "vm"
+      ]
+    ],
+    "links": {},
+    "bridges": {},
+    "switches": {},
+    "vms": {
+      "vm": {
+        "index": 0,
+        "cid": 3,
+        "interfaces": [
+          {
+            "network": "lan",
+            "mac": "52:54:00:00:00:00",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=vm net.ip=eth0:10.30.0.10/24",
+        "env_sha256": "d6a82c597e5bc4acd3877be078914ac83bf4e0b0dae0d898a447d5087b502e1e"
+      }
+    }
+  },
+  "qemu": {
+    "vm": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.interpolation.vm",
+      "-pidfile",
+      "{run_root}/interpolation/vm/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "256",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/vm/build/initrd-vm.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/interpolation/vm/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/interpolation/vm/console.sock,server=on,wait=off,logfile={state_root}/interpolation/vm/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/interpolation/vm/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/interpolation/vm/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/interpolation/vm/net0.sock,remote.type=unix,remote.path={run_root}/interpolation/.net/lan.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:00:00",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=vm net.ip=eth0:10.30.0.10/24"
+    ]
+  },
+  "env": {
+    "vm": [
+      "export PONTOON_PROJECT_DIR='/interpolation'"
+    ]
+  }
+}

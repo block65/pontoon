@@ -1,0 +1,132 @@
+{
+  "config": {
+    "name": "yaml12",
+    "profile": null,
+    "mapping": null,
+    "defaults": {
+      "alpine": "3.20",
+      "kernel": "{kernel}/vmlinuz"
+    },
+    "networks": {
+      "lan": {
+        "subnet": "10.39.0.0/24"
+      }
+    },
+    "services": {
+      "vm": {
+        "layers": [
+          "base"
+        ],
+        "memory": "512",
+        "networks": {
+          "lan": {
+            "ipv4_address": "10.39.0.10"
+          }
+        },
+        "kernel_args": {
+          "flag": "yes",
+          "num": "3.10",
+          "quoted": "yes"
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/yaml12",
+          "DEBUG": "yes",
+          "OFF": "no",
+          "ON": "on",
+          "VERSION": "3.20",
+          "OCTAL": "010",
+          "TILDE": "from-host"
+        }
+      }
+    },
+    "secrets": {},
+    "build": {},
+    "vsock": {}
+  },
+  "plan": {
+    "project": "yaml12",
+    "cid_base": 3,
+    "launch_order": [
+      [
+        "vm"
+      ]
+    ],
+    "links": {},
+    "bridges": {},
+    "switches": {},
+    "vms": {
+      "vm": {
+        "index": 0,
+        "cid": 3,
+        "interfaces": [
+          {
+            "network": "lan",
+            "mac": "52:54:00:00:00:00",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=475m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=vm net.ip=eth0:10.39.0.10/24 flag=yes num=3.10 quoted=yes",
+        "env_sha256": "2938a2da8fc9375590f86871d82d499ecdca6750257eec139a11358931e65eaf"
+      }
+    }
+  },
+  "qemu": {
+    "vm": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.yaml12.vm",
+      "-pidfile",
+      "{run_root}/yaml12/vm/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-m",
+      "512",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/vm/build/initrd-vm.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/yaml12/vm/monitor.sock,server=on,wait=off",
+      "-chardev",
+      "socket,id=char0,path={run_root}/yaml12/vm/console.sock,server=on,wait=off,logfile={state_root}/yaml12/vm/console.log",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/yaml12/vm/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/yaml12/vm/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/yaml12/vm/net0.sock,remote.type=unix,remote.path={run_root}/yaml12/.net/lan.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:00:00:00",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=475m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=vm net.ip=eth0:10.39.0.10/24 flag=yes num=3.10 quoted=yes"
+    ]
+  },
+  "env": {
+    "vm": [
+      "export PONTOON_PROJECT_DIR='/yaml12'",
+      "export DEBUG='yes'",
+      "export OFF='no'",
+      "export ON='on'",
+      "export VERSION='3.20'",
+      "export OCTAL='010'",
+      "export TILDE='from-host'"
+    ]
+  }
+}

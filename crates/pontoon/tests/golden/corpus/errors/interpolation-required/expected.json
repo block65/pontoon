@@ -1,0 +1,5 @@
+{
+  "error": [
+    "error: services.vm.environment[0]: required variable PASSWORD is missing a value: set PASSWORD in .env"
+  ]
+}

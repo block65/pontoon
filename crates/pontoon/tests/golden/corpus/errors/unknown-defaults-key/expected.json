@@ -1,0 +1,5 @@
+{
+  "error": [
+    "error: defaults: unknown key 'kernal'; defaults takes kernel, alpine, debian"
+  ]
+}

@@ -1,1 +1,0 @@
-error: invalid project name 'Bad Name' from -p/--project-name: must be lowercase letters, digits, '-' or '_', starting with a letter or digit

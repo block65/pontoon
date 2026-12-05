@@ -1,1 +1,0 @@
-error: web: depends_on 'db' with condition 'service_healthy' but 'db' has no healthcheck

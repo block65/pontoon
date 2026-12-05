@@ -1,2 +1,0 @@
-export PONTOON_PROJECT_DIR='/cache-cluster'
-export REDIS_REPLICAOF='10.20.9.11 6379'

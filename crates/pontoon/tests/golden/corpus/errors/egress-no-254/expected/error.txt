@@ -1,1 +1,0 @@
-error: networks.out: subnet 10.40.0.0/25 has no .254 address for the egress gateway — change the subnet

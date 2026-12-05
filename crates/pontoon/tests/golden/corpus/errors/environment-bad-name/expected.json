@@ -1,0 +1,5 @@
+{
+  "error": [
+    "error: vm: environment names a guest shell cannot export: BAD-NAME"
+  ]
+}

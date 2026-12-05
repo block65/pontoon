@@ -1,0 +1,5 @@
+{
+  "error": [
+    "error: vm.env_file: {base}/nope.env not found"
+  ]
+}
