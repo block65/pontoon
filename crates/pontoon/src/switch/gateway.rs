@@ -268,6 +268,8 @@ pub(super) struct Gateway {
     verdicts: Verdicts,
     resolver: ResolverFile,
     resolver_read: Instant,
+    /// The resolver file could not be read at the last try, which was said.
+    resolver_unreadable: bool,
 }
 
 impl Gateway {
@@ -329,6 +331,7 @@ impl Gateway {
             verdicts: Verdicts::new(policy, resolver.address(), redirect),
             resolver,
             resolver_read: now,
+            resolver_unreadable: false,
         })
     }
 
@@ -473,7 +476,30 @@ impl Gateway {
             return;
         }
         self.resolver_read = now;
-        if self.resolver.refresh() {
+        let changed = match self.resolver.try_refresh() {
+            Ok(changed) => {
+                self.resolver_unreadable = false;
+                changed
+            }
+            // The host pointed the file somewhere this switch, confined to
+            // the directories it was in at the start, may not read. That
+            // is not the nameserver going: DNS stays where it went.
+            Err(error) => {
+                if !std::mem::replace(&mut self.resolver_unreadable, true) {
+                    let kept = self
+                        .resolver
+                        .address()
+                        .map_or_else(|| "none".to_owned(), |address| address.to_string());
+                    eprintln!(
+                        "switch: cannot read {} now ({error}); DNS at .254 stays with {kept} \
+                         until it can be read again, or the switch is started again",
+                        self.resolver.path().display()
+                    );
+                }
+                false
+            }
+        };
+        if changed {
             match self.resolver.address() {
                 Some(address) => eprintln!("switch: DNS at .254 now goes to {address}"),
                 None => eprintln!(
