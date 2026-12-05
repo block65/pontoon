@@ -21,8 +21,11 @@ jobs:
       - run: cargo check -q --locked --all-targets $AGENT
       - run: cargo clippy -q --locked --all-targets -- -D warnings
       - run: cargo clippy -q --locked --all-targets $AGENT -- -D warnings
-      - run: cargo test -q --locked --all-targets
-      - run: cargo test -q --locked --all-targets $AGENT
+      # The hostnet tests run pontoon in an unprivileged user and network
+      # namespace (unshare -rnm), which Ubuntu's AppArmor refuses by default.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: cargo test -q --locked --all-targets --no-fail-fast
+      - run: cargo test -q --locked --all-targets --no-fail-fast $AGENT
 
   audit:
     runs-on: ubuntu-latest
