@@ -23,7 +23,10 @@ fn every_setting_has_an_astru_rule() {
     for name in ["project.schema.json", "global.schema.json"] {
         let schema = read(&dir.join(name));
         let named = schema["$schema"].as_str().expect("$schema");
-        assert_eq!(named, id, "{name}: $schema names a meta-schema other than astru's");
+        assert_eq!(
+            named, id,
+            "{name}: $schema names a meta-schema other than astru's"
+        );
         for error in validator.iter_errors(&schema) {
             problems.push(format!("{name}: {}: {error}", error.instance_path()));
         }
