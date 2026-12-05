@@ -4,18 +4,23 @@
 //! address on the export network. It forwards every request; it guards the
 //! credentials, not where consumers may go, which is the network's concern.
 
+mod api;
 mod ca;
 mod capture;
+mod flows;
 mod registry;
 
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::env;
 use std::error::Error as StdError;
+use std::future::Future;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::task::{Context as TaskContext, Poll};
 use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -30,23 +35,29 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
+use pontoon_proxy_proto::Direction;
 use rcgen::{CertificateParams, Issuer, KeyPair};
 use rustls_pki_types::pem::PemObject as _;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::{ClientConfig, RootCertStore, ServerConfig};
+use tower_service::Service;
 use tracing::{error, info, warn};
 
+use crate::capture::Tap;
+use crate::flows::{Flows, Record};
 use crate::registry::{Lookup, Registration};
 
 type BoxError = Box<dyn StdError + Send + Sync>;
 type ProxyBody = UnsyncBoxBody<Bytes, BoxError>;
-type ProxyClient = Client<hyper_rustls::HttpsConnector<HttpConnector>, ProxyBody>;
+type ProxyClient = Client<hyper_rustls::HttpsConnector<Guarded>, ProxyBody>;
 
 const DEFAULT_ATTACHMENTS: &str = "/run/pontoon-proxy/attachments";
 const DEFAULT_CA_DIR: &str = "/var/lib/pontoon-proxy/ca";
 const DEFAULT_READY: &str = "/run/pontoon-proxy/ready";
+/// Mebibytes of flows held for clients unless `PROXY_FLOWS_MEMORY_MB` says otherwise.
+const DEFAULT_FLOWS_MEMORY_MB: usize = 16;
 
 struct Settings {
     listen: SocketAddr,
@@ -55,6 +66,10 @@ struct Settings {
     ready: PathBuf,
     capture_bodies: bool,
     upstream_ca: Option<PathBuf>,
+    /// Where the flow protocol is served, on loopback; nowhere without one.
+    flows: Option<SocketAddr>,
+    /// Bytes of flows held for its clients.
+    flows_memory: usize,
 }
 
 impl Settings {
@@ -66,6 +81,23 @@ impl Settings {
                     .unwrap_or_else(|| default.into()),
             )
         };
+        let flows = env::var("PROXY_FLOWS_LISTEN")
+            .ok()
+            .filter(|value| !value.is_empty())
+            .map(|value| value.parse::<SocketAddr>())
+            .transpose()
+            .context("PROXY_FLOWS_LISTEN must be an IP:port")?;
+        // Loopback is all a published port needs, and all the proxy can tell
+        // apart from a destination: see `Guarded`.
+        if flows.is_some_and(|flows| !flows.ip().is_loopback() || flows.port() == 0) {
+            bail!("PROXY_FLOWS_LISTEN must be a port on a loopback address");
+        }
+        let flows_memory = api::budget(match env::var("PROXY_FLOWS_MEMORY_MB") {
+            Ok(value) if !value.is_empty() => value
+                .parse::<usize>()
+                .context("PROXY_FLOWS_MEMORY_MB must be a number of mebibytes")?,
+            _ => DEFAULT_FLOWS_MEMORY_MB,
+        })?;
         Ok(Self {
             listen: env::var("PROXY_LISTEN")
                 .context("PROXY_LISTEN is required")?
@@ -78,6 +110,42 @@ impl Settings {
             upstream_ca: env::var_os("PROXY_UPSTREAM_CA_FILE")
                 .filter(|value| !value.is_empty())
                 .map(PathBuf::from),
+            flows,
+            flows_memory,
+        })
+    }
+}
+
+/// The upstream connector, which never connects to the proxy's own flow
+/// protocol: a consumer naming it as a destination would otherwise read every
+/// consumer's flows. The address a connection reached is what is checked, so no name or
+/// spelling of loopback gets past it.
+#[derive(Clone)]
+struct Guarded {
+    connector: HttpConnector,
+    /// The flow protocol's port on loopback, when it is served.
+    flows_port: Option<u16>,
+}
+
+impl Service<Uri> for Guarded {
+    type Response = TokioIo<TcpStream>;
+    type Error = BoxError;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, BoxError>> + Send>>;
+
+    fn poll_ready(&mut self, context: &mut TaskContext<'_>) -> Poll<Result<(), BoxError>> {
+        self.connector.poll_ready(context).map_err(Into::into)
+    }
+
+    fn call(&mut self, destination: Uri) -> Self::Future {
+        let connecting = self.connector.call(destination);
+        let flows_port = self.flows_port;
+        Box::pin(async move {
+            let stream = connecting.await?;
+            let peer = stream.inner().peer_addr()?;
+            if flows_port == Some(peer.port()) && peer.ip().to_canonical().is_loopback() {
+                return Err("the proxy's own flow protocol is not a destination".into());
+            }
+            Ok(stream)
         })
     }
 }
@@ -232,6 +300,8 @@ struct State {
     authority: Authority,
     client: ProxyClient,
     next_flow_id: AtomicU64,
+    /// The flow store, when the flow protocol is served.
+    flows: Option<Arc<Flows>>,
 }
 
 impl State {
@@ -248,6 +318,7 @@ impl State {
 
     /// Log a denial for `connection` and answer it.
     fn deny(
+        &self,
         connection: &Connection,
         method: &Method,
         destination: Option<&Destination>,
@@ -270,6 +341,26 @@ impl State {
             status = denial.status.as_u16(),
             "proxy denied"
         );
+        // Without its headers and path: either may hold a sentinel.
+        if let Some(flows) = &self.flows {
+            flows.open(Record {
+                ident: &connection.ident,
+                flow_id: None,
+                method: method.as_str(),
+                scheme: None,
+                host: destination.map(|destination| {
+                    if denial.redact_host {
+                        "(redacted: holds a sentinel)"
+                    } else {
+                        destination.host.as_str()
+                    }
+                }),
+                port: destination.map(|destination| destination.port),
+                path: None,
+                headers: Vec::new(),
+                denied: Some((denial.status.as_u16(), denial.reason)),
+            });
+        }
         response(denial.status, denial.reason)
     }
 
@@ -301,7 +392,7 @@ impl State {
         let method = request.method().clone();
         let Some(authority) = request.uri().authority() else {
             let denial = Denial::new(StatusCode::BAD_REQUEST, "CONNECT requires an authority");
-            return Self::deny(&connection, &method, None, &denial);
+            return self.deny(&connection, &method, None, &denial);
         };
         let destination = Destination {
             host: authority.host().to_ascii_lowercase(),
@@ -311,7 +402,7 @@ impl State {
         // be sent anywhere, and must be seen to be kept from leaving.
         match self.registration(&connection) {
             Err(denial) => {
-                return Self::deny(&connection, &method, Some(&destination), &denial);
+                return self.deny(&connection, &method, Some(&destination), &denial);
             }
             // A sentinel in the tunnel's host would leave in its DNS lookup and SNI.
             Ok(registration)
@@ -320,7 +411,7 @@ impl State {
                     .any(|sentinel| destination.host.contains(&sentinel.to_ascii_lowercase())) =>
             {
                 let denial = Denial::sentinel_in_host();
-                return Self::deny(&connection, &method, Some(&destination), &denial);
+                return self.deny(&connection, &method, Some(&destination), &denial);
             }
             Ok(_) => {}
         }
@@ -377,7 +468,7 @@ impl State {
             let uri = request.uri();
             let (Some("http"), Some(authority)) = (uri.scheme_str(), uri.authority()) else {
                 let denial = Denial::new(StatusCode::BAD_REQUEST, "HTTP absolute URI required");
-                return Self::deny(connection, &method, None, &denial);
+                return self.deny(connection, &method, None, &denial);
             };
             Destination {
                 host: authority.host().to_ascii_lowercase(),
@@ -388,9 +479,10 @@ impl State {
         let prepared = tokio::task::block_in_place(|| {
             self.prepare(connection, &mut request, &destination, tunnel.is_some())
         });
-        if let Err(denial) = prepared {
-            return Self::deny(connection, &method, Some(&destination), &denial);
-        }
+        let held = match prepared {
+            Ok(held) => held,
+            Err(denial) => return self.deny(connection, &method, Some(&destination), &denial),
+        };
         let flow_id = self.next_flow_id.fetch_add(1, Ordering::Relaxed);
         let started = Instant::now();
         let ident = &connection.ident;
@@ -407,7 +499,22 @@ impl State {
             capture_bodies = capture,
             "proxy request"
         );
-        let request = request.map(|body| capture_body(body, ident, flow_id, "request", capture));
+        let shown = self.show(
+            ident,
+            flow_id,
+            &request,
+            &destination,
+            tunnel.is_some(),
+            &held,
+        );
+        let tap = |direction| Tap {
+            ident: Arc::clone(ident),
+            flow_id,
+            direction,
+            log: capture,
+            flows: shown.clone(),
+        };
+        let request = request.map(|body| capture_body(body, tap(Direction::Request)));
         match self.client.request(request).await {
             Ok(upstream) => {
                 let status = upstream.status();
@@ -422,7 +529,15 @@ impl State {
                     elapsed_ms = started.elapsed().as_millis(),
                     "proxy flow"
                 );
-                upstream.map(|body| capture_body(body, ident, flow_id, "response", capture))
+                if let Some((flows, id)) = &shown {
+                    flows.responded(
+                        *id,
+                        status.as_u16(),
+                        flows::headers(upstream.headers(), &[]),
+                        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    );
+                }
+                upstream.map(|body| capture_body(body, tap(Direction::Response)))
             }
             Err(error) => {
                 warn!(
@@ -436,9 +551,42 @@ impl State {
                     %error,
                     "upstream request failed"
                 );
+                if let Some((flows, id)) = &shown {
+                    flows.failed(*id, format!("{:#}", anyhow!(error)));
+                }
                 response(StatusCode::BAD_GATEWAY, "upstream request failed")
             }
         }
+    }
+
+    /// Hold `request`, prepared and about to go upstream, for the flow
+    /// protocol's clients when it is served: the store and the flow's
+    /// identifier in it.
+    fn show(
+        &self,
+        ident: &Ident,
+        flow_id: u64,
+        request: &Request<Incoming>,
+        destination: &Destination,
+        intercepted: bool,
+        held: &[(HeaderName, String)],
+    ) -> Option<(Arc<Flows>, u64)> {
+        let flows = self.flows.as_ref()?;
+        let id = flows.open(Record {
+            ident,
+            flow_id: Some(flow_id),
+            method: request.method().as_str(),
+            scheme: Some(if intercepted { "https" } else { "http" }),
+            host: Some(&destination.host),
+            port: Some(destination.port),
+            path: request
+                .uri()
+                .path_and_query()
+                .map(hyper::http::uri::PathAndQuery::as_str),
+            headers: flows::headers(request.headers(), held),
+            denied: None,
+        });
+        Some((Arc::clone(flows), id))
     }
 
     /// Make `request` ready to send upstream: its URI absolute, hop-by-hop
@@ -447,13 +595,14 @@ impl State {
     /// to, in TLS this proxy terminated, in the header it is bound to. A
     /// sentinel anywhere else would carry the secret where it is not bound, so
     /// that request is refused; a request with no sentinel goes as it is.
+    /// Returns the headers now carrying a secret, each with its binding.
     fn prepare(
         &self,
         connection: &Connection,
         request: &mut Request<Incoming>,
         destination: &Destination,
         intercepted: bool,
-    ) -> Result<(), Denial> {
+    ) -> Result<Vec<(HeaderName, String)>, Denial> {
         let registration = self.registration(connection)?;
         let host = &destination.host;
         if intercepted
@@ -487,7 +636,7 @@ impl State {
         headers.remove("proxy-authorization");
         headers.remove("proxy-connection");
         headers.remove(CONNECTION);
-        let mut replaced: Vec<HeaderName> = Vec::new();
+        let mut replaced: Vec<(HeaderName, String)> = Vec::new();
         for credential in &registration.credentials {
             let bound = intercepted && credential.bound_to(host, destination.port);
             if !bound
@@ -511,7 +660,7 @@ impl State {
                     Denial::new(StatusCode::SERVICE_UNAVAILABLE, "credential unavailable")
                 })?;
             headers.insert(credential.header.clone(), value);
-            replaced.push(credential.header.clone());
+            replaced.push((credential.header.clone(), credential.binding.clone()));
         }
         let carries = |bytes: &[u8]| {
             registration.sentinels().any(|sentinel| {
@@ -525,24 +674,18 @@ impl State {
         }
         if headers
             .iter()
-            .filter(|(name, _)| !replaced.contains(name))
+            .filter(|(name, _)| replaced.iter().all(|(header, _)| header != name))
             .any(|(_, value)| carries(value.as_bytes()))
             || carries(path.as_bytes())
         {
             return Err(Denial::forbidden(SENTINEL_LEAVES));
         }
-        Ok(())
+        Ok(replaced)
     }
 }
 
-fn capture_body(
-    body: Incoming,
-    ident: &Arc<Ident>,
-    flow_id: u64,
-    direction: &'static str,
-    enabled: bool,
-) -> ProxyBody {
-    capture::CapturedBody::new(body, Arc::clone(ident), flow_id, direction, enabled)
+fn capture_body(body: Incoming, tap: Tap) -> ProxyBody {
+    capture::CapturedBody::new(body, tap)
         .map_err(|error| Box::new(error) as BoxError)
         .boxed_unsync()
 }
@@ -557,8 +700,9 @@ fn response(status: StatusCode, message: &'static str) -> Response<ProxyBody> {
 }
 
 /// The upstream client: TLS verified against the bundled web roots, plus the
-/// anchors in `extra` (a PEM bundle) when given.
-fn client(extra: Option<&Path>) -> Result<ProxyClient> {
+/// anchors in `extra` (a PEM bundle) when given. It refuses to connect to
+/// `flows_port` on loopback.
+fn client(extra: Option<&Path>, flows_port: Option<u16>) -> Result<ProxyClient> {
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     if let Some(path) = extra {
@@ -580,12 +724,18 @@ fn client(extra: Option<&Path>) -> Result<ProxyClient> {
     let tls = ClientConfig::builder()
         .with_root_certificates(roots)
         .with_no_client_auth();
+    let mut connector = HttpConnector::new();
+    // TLS is the wrapping connector's; this one connects for either scheme.
+    connector.enforce_http(false);
     let https = HttpsConnectorBuilder::new()
         .with_tls_config(tls)
         .https_or_http()
         .enable_http1()
         .enable_http2()
-        .build();
+        .wrap_connector(Guarded {
+            connector,
+            flows_port,
+        });
     Ok(Client::builder(TokioExecutor::new()).build(https))
 }
 
@@ -615,10 +765,25 @@ async fn run() -> Result<()> {
         _ => {}
     }
     let authority = ca::load_or_generate(&settings.ca_dir)?;
-    let client = client(settings.upstream_ca.as_deref())?;
+    let client = client(
+        settings.upstream_ca.as_deref(),
+        settings.flows.map(|flows| flows.port()),
+    )?;
     let listener = TcpListener::bind(settings.listen)
         .await
         .with_context(|| format!("cannot bind {}", settings.listen))?;
+    let flows = match settings.flows {
+        Some(address) => {
+            let listener = TcpListener::bind(address)
+                .await
+                .with_context(|| format!("cannot bind {address}"))?;
+            let flows = Arc::new(Flows::new(settings.flows_memory, settings.capture_bodies));
+            info!(listen = %listener.local_addr()?, "flow protocol ready");
+            tokio::spawn(api::serve(listener, Arc::clone(&flows)));
+            Some(flows)
+        }
+        None => None,
+    };
     if let Some(parent) = settings.ready.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("cannot create {}", parent.display()))?;
@@ -635,6 +800,7 @@ async fn run() -> Result<()> {
         },
         client,
         next_flow_id: AtomicU64::new(1),
+        flows,
     });
     loop {
         let (stream, peer) = listener.accept().await?;

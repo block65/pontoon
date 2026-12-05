@@ -57,6 +57,9 @@ commands:
   network up|down              create or remove the host bridges, TAPs and egress rules of the
                                project's `host: true` networks (as root; PONTOON_IPTABLES=false
                                leaves iptables alone)
+  flows [--follow] [--json] [FLOW [request|response]]
+                               list the requests through the project's proxy, follow them as
+                               they end, show one with its headers, or write one of its bodies
   mcp                          serve the project's VMs to an MCP client on stdin and stdout
   version                      show pontoon's version
 ";
@@ -122,6 +125,7 @@ pub fn main() -> ExitCode {
         "cp" => return crate::cp::main(&args.rest, || load_project_warning(&args)),
         "console" => return crate::console::main(&args.rest, || load_project_warning(&args)),
         "mcp" => return crate::mcp::main(&args.rest, &|| load_project_warning(&args)),
+        "flows" => return flows(&args),
         // Not in the usage: pontoon starts it itself, one per switched socket network.
         crate::switch::COMMAND => return crate::switch::main(&args.rest),
         // Likewise, one per VM with captures.
@@ -154,6 +158,24 @@ pub fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) if error.is::<commands::Silent>() => ExitCode::FAILURE,
         Err(error) if error.is::<commands::UsageError>() => usage_error(&error.to_string()),
+        Err(error) => {
+            for line in format!("{error:#}").lines() {
+                eprintln!("error: {line}");
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `pontoon flows`; its data goes to stdout.
+fn flows(args: &Args) -> ExitCode {
+    let result = load_project_warning(args).and_then(|project| {
+        crate::flows::flows(&project, args.rest.clone(), &mut std::io::stdout().lock())
+    });
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) if crate::logs::is_broken_pipe(&error) => ExitCode::SUCCESS,
+        Err(error) if error.is::<UsageError>() => usage_error(&error.to_string()),
         Err(error) => {
             for line in format!("{error:#}").lines() {
                 eprintln!("error: {line}");

@@ -13,12 +13,15 @@ http-body-util = "0.1.5"
 hyper = { version = "1.12.0", features = ["client", "http1", "http2", "server"] }
 hyper-rustls = { version = "0.27.10", default-features = false, features = ["http1", "http2", "ring", "tls12"] }
 hyper-util = { version = "0.1.21", features = ["client-legacy", "http1", "http2", "server-auto", "tokio"] }
+pontoon-proxy-proto = { path = "proto" }
+prost = { version = "0.14.6", default-features = false, features = ["std"] }
 libc = { version = "0.2.190", default-features = false }
 rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "pem", "ring", "x509-parser"] }
 rustls-pki-types = { version = "1.15.1", features = ["std"] }
 serde_json = { version = "1.0.151", default-features = false, features = ["std"] }
 tokio = { version = "1.53.2", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+tower-service = "0.3.3"
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "json", "std"] }
 webpki-roots = "1.0.9"

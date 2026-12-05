@@ -39,3 +39,18 @@ inherits the same positional CID. Recovery was `kill -TERM <pid>` by hand.
 prefix matches the project but whose VM name is not in the topology, list them
 as orphans, and stop them on `down`. Failing that, the CID error should say the
 holder is this project's own VM under a former name.
+
+### The shared-egress integration test stops a host's own `shared-egress` proxy
+
+Observed 2026-11-15: `just integration shared-egress` on a host running its own
+shared project named `shared-egress` terminated that project's proxy QEMU. The
+test runs under its own `XDG_RUNTIME_DIR`, but its project has the same name,
+and pontoon finds QEMUs by `-name guest=pontoon.<project>.<vm>`: the test's
+`up` reported the host's proxy as "a QEMU for proxy (pid=…) runs without its
+pidfile in /tmp/pe2e…/run/pontoon/shared-egress", and the test's `down` then
+sent it SIGTERM (the host project's `qemu.log` names the test's pontoon as the
+sender). Later runs, with the host's proxy already stopped, passed.
+
+The orphan sweep should claim only QEMUs whose runtime directory is the
+invoking project's, and the test should run its shared project under a name no
+host uses.

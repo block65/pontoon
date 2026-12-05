@@ -23,6 +23,7 @@ pub mod environ;
 pub mod environment;
 pub mod exec;
 pub mod export;
+pub mod flows;
 pub mod guest;
 pub mod healthcheck;
 pub mod hostnet;

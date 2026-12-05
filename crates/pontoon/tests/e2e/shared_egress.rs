@@ -24,6 +24,9 @@ const PROXY: &str = "proxy";
 const VM: &str = "default";
 const UPSTREAM_HOST: &str = "api.example.test";
 const PROXY_ADDRESS: &str = "10.254.0.1";
+/// The proxy's flow protocol: its port on the proxy VM's loopback, and where the host publishes it.
+const FLOWS_GUEST_PORT: u16 = 3130;
+const FLOWS_HOST_PORT: u16 = 47181;
 /// Bounds a probe meant to fail: the switch drops it without an answer.
 const PROBE_TIMEOUT_S: u64 = 3;
 
@@ -103,9 +106,11 @@ projects:
         layers: [upstream-name, http-proxy]
         networks: {{lab: {{ipv4_address: 10.77.0.1}}}}
         mounts: [{{source: {tls}, target: /upstream-tls, read_only: true}}]
+        ports: ["{FLOWS_HOST_PORT}:{FLOWS_GUEST_PORT}"]
         environment:
           PROXY_UPSTREAM_CA_FILE: /upstream-tls/ca.crt
           PROXY_CAPTURE_BODIES: "1"
+          PROXY_FLOWS_LISTEN: "127.0.0.1:{FLOWS_GUEST_PORT}"
         kernel_args: {{svc.pre: upstream-name}}
         depends_on: {{upstream: {{condition: service_healthy}}}}
     exports:
@@ -365,6 +370,10 @@ fn range() {
     host.check(
         "the proxy logs every flow by attachment and never a credential",
         the_proxy_logs_every_flow_by_attachment_and_never_a_credential,
+    );
+    host.check(
+        "pontoon flows shows the host every consumer's flows, and no consumer reaches them",
+        flows_shows_the_host_every_flow_and_no_consumer_reaches_them,
     );
     host.check(
         "the shared project refuses to stop under its consumers",
@@ -633,6 +642,84 @@ fn the_proxy_logs_every_flow_by_attachment_and_never_a_credential(h: &mut Host) 
             "the log holds a credential or sentinel"
         );
     }
+}
+
+fn flows_shows_the_host_every_flow_and_no_consumer_reaches_them(h: &mut Host) {
+    let listed = h.ok(&Where::Shared, &["flows", "--json"], COMMAND_TIMEOUT);
+    let flows: Vec<serde_json::Value> = serde_json::from_str(&listed).expect("flows as JSON");
+    for consumer in ["agent-one", "widget-personal"] {
+        assert!(
+            flows.iter().any(|flow| flow["consumer"] == consumer
+                && flow["status"] == 200
+                && flow["request_headers"]
+                    .to_string()
+                    .contains("(credential api-token, held by the proxy)")),
+            "no credentialed flow of {consumer}"
+        );
+    }
+    assert!(
+        flows.iter().any(|flow| flow["denied"].is_string()),
+        "no refusal listed"
+    );
+    for token in [&h.token_a, &h.token_b] {
+        assert!(
+            !listed.contains(token.as_str()),
+            "the flows hold a credential"
+        );
+    }
+    // A consumer's own sentinel is replaced or refused, so none of its flows
+    // holds it; another's, which it sent earlier, is shown as it was sent.
+    for (consumer, dir) in [("agent-one", &h.one), ("widget-personal", &h.widget)] {
+        let sentinel = h.sentinel(dir);
+        assert!(
+            flows
+                .iter()
+                .filter(|flow| flow["consumer"] == consumer)
+                .all(|flow| !flow.to_string().contains(&sentinel)),
+            "a flow of {consumer} holds its own sentinel"
+        );
+    }
+    // The list names each flow, and the proxy holds its bodies: the upstream
+    // echoes the request it got, its path among it.
+    let swap = flows
+        .iter()
+        .find(|flow| {
+            flow["url"]
+                .as_str()
+                .is_some_and(|url| url.ends_with("/swap"))
+        })
+        .expect("the flow that fetched /swap");
+    let id = swap["id"].to_string();
+    let lines = h.ok(&Where::Shared, &["flows"], COMMAND_TIMEOUT);
+    assert!(
+        lines.contains("/swap") && lines.contains("CONSUMER"),
+        "{lines}"
+    );
+    let body = h.ok(&Where::Shared, &["flows", &id, "response"], COMMAND_TIMEOUT);
+    assert!(
+        body.contains("/swap"),
+        "the response body of flow {id}: {body}"
+    );
+    // A consumer reaches the protocol neither through the proxy, by the
+    // address it listens on, nor directly, at the proxy's address on the segment.
+    let (_, through) = h.exec(
+        &h.one,
+        "pontoon",
+        &format!(
+            "curl -sS -m 10 -o /dev/null -w '%{{http_code}}' -x \"$HTTPS_PROXY\" \
+             http://127.0.0.1:{FLOWS_GUEST_PORT}/"
+        ),
+    );
+    assert_eq!(through.trim(), "502", "through the proxy: {through}");
+    let (status, direct) = h.exec(
+        &h.one,
+        "pontoon",
+        &format!(
+            "curl -sS -m {PROBE_TIMEOUT_S} --noproxy '*' \
+             http://{PROXY_ADDRESS}:{FLOWS_GUEST_PORT}/"
+        ),
+    );
+    assert_ne!(status, 0, "directly: {direct}");
 }
 
 fn the_shared_project_refuses_to_stop_under_its_consumers(h: &mut Host) {

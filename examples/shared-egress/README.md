@@ -101,6 +101,85 @@ back the attachment. A restarted proxy is given every live attachment back
 before `pontoon restart` reports it ready; until then it refuses every
 request.
 
+## Read requests as they happen
+
+The proxy tells its clients about the requests passing through it over its
+own protocol: a socket on which a client lists the requests, fetches their
+bodies, and is sent every change. `PROXY_FLOWS_LISTEN` on the proxy service
+serves it on a port of the proxy VM's loopback, and `ports` publishes that
+port on the host's loopback:
+
+```yaml
+    services:
+      proxy:
+        memory: 128m
+        ports: ["3130"]
+        environment:
+          PROXY_FLOWS_LISTEN: "127.0.0.1:3130"
+          PROXY_CAPTURE_BODIES: "1"
+```
+
+A flow is one request and what became of it: its consumer, method, URL,
+status, sizes, timings and headers, and its bodies when
+`PROXY_CAPTURE_BODIES=1`. A refused request is a flow with its reason and
+without its headers. Three clients read them.
+
+`pontoon flows` prints them:
+
+```sh
+pontoon -p shared-egress flows                 # every flow held, oldest first
+pontoon -p shared-egress flows --follow        # those, then each as it ends
+pontoon -p shared-egress flows 12              # flow 12 with its headers
+pontoon -p shared-egress flows 12 response     # its response body, as sent
+pontoon -p shared-egress flows --json          # as JSON; with --follow, a line each
+```
+
+`pontoon -p shared-egress mcp` serves them to an MCP client as `proxy_flows`
+(the most recent, optionally one consumer's) and `proxy_flow` (one, with its
+headers and optionally a body).
+
+The web UI is a server on the host that reads the protocol and serves a page:
+
+```sh
+just proxy-ui            # http://127.0.0.1:3129/, reading 127.0.0.1:3130
+```
+
+Each row of the page is a flow. A row is added when the request starts and
+changes as the response arrives, without a reload. Selecting a row shows the
+request's and the response's headers and bodies. A body is shown as text or
+JSON when it is either, decoded from gzip, deflate or Brotli, and as a hex
+dump otherwise. A response still streaming, such as a model's server-sent
+events, grows in place. The filter matches consumer, method, URL and status.
+The address of the page names the selected flow, so it can be reloaded or
+kept as a link. `just proxy-ui` needs `cargo-leptos` and the
+`wasm32-unknown-unknown` target; `PONTOON_PROXY_FLOWS` and `LEPTOS_SITE_ADDR`
+name other addresses.
+
+The proxy holds the flows in memory and writes none of them to disk: at most
+`PROXY_FLOWS_MEMORY_MB` mebibytes (16 by default, 8 at least) of headers and
+bodies, and the first 2 MiB of each body. The oldest flows are dropped first,
+and a restart of the proxy starts empty. The proxy VM's `memory` must have
+room for that amount. The clients hold nothing.
+
+A header in which the proxy replaced a sentinel is shown as
+`(credential <binding>, held by the proxy)`: a flow holds neither the
+credential nor the sentinel sent in its place. Every other header, the query
+string and the bodies are as sent, so the flows expose whatever credentials
+the consumers send themselves and whatever an upstream returns.
+
+Neither the protocol nor the page has a login. `ports` publishes the protocol
+on `127.0.0.1` by default, where every user of the host can connect to it; a
+`host_ip` of `0.0.0.0` would publish it to the network. Consumers cannot
+reach it: it listens on the proxy VM's loopback, which the export's segment
+does not reach, and the proxy refuses to connect to it on a consumer's
+behalf. It only reads. The page is served only to a browser that names it by
+IP address or as `localhost`.
+
+The protocol is frames of a big-endian `u32` length and one protobuf message,
+defined with a blocking client in `crates/pontoon-proxy/proto`. A client
+sends `Hello` with the protocol's version first; the proxy refuses another
+version. After `Subscribe`, the proxy sends an event for every change.
+
 ## Inspect HTTP bodies
 
 `PROXY_CAPTURE_BODIES=1` on the proxy service enables body capture, for every
@@ -131,7 +210,9 @@ jq -Rr 'fromjson? | .fields
 Flow IDs are the proxy's and restart with it. This example disables Claude
 request compression. Captures hold the data sent to the provider; store them
 with the same care as the original export. Authorization headers, other
-headers, trailers and query strings are not recorded.
+headers, trailers and query strings are not recorded in the log; the
+[flows](#read-requests-as-they-happen) hold headers and query strings in
+memory.
 
 ## Testing
 

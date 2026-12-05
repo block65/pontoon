@@ -21,8 +21,9 @@ const SOURCES: [(&str, &str, &[&str], &[&str]); 3] = [
     (
         "../pontoon-proxy",
         "proxy/",
-        &["src"],
-        &["Cargo.toml", "Cargo.lock", "Dockerfile"],
+        // Its protocol crate too, without what a build there leaves behind.
+        &["src", "proto/src"],
+        &["Cargo.toml", "Cargo.lock", "Dockerfile", "proto/Cargo.toml"],
     ),
 ];
 

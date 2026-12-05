@@ -182,6 +182,10 @@ written-out directory (profile `beta`), each profile binding a random token.
   over IPv6;
 - the proxy log names both attachments' flows, a denial, and a captured body
   by consumer, and holds no token or sentinel;
+- `pontoon flows` on the shared project lists both consumers' flows with the
+  credential's header shown as its binding and a refusal, holds no token and
+  no consumer's own sentinel, and writes a flow's captured body; a consumer
+  reaches the flow protocol neither through the proxy nor directly;
 - `down` of the shared project is refused, naming both consumers;
 - `down` of one consumer revokes its attachment from the registry and the
   proxy, which keeps running and serving the other;

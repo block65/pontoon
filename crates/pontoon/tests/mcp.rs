@@ -171,7 +171,7 @@ fn mcp_serves_modern_requests_statelessly_and_refuses_unknown_versions() {
     );
     let list = &session.reply(2)["result"];
     assert_eq!(list["resultType"], "complete");
-    assert_eq!(list["tools"].as_array().unwrap().len(), 10);
+    assert_eq!(list["tools"].as_array().unwrap().len(), 12);
     assert!(list["ttlMs"].is_u64() && list["cacheScope"] == "public");
     let refused = &session.reply(3)["error"];
     assert_eq!(refused["code"], -32022);
@@ -401,6 +401,6 @@ fn a_broken_pontoon_yml_fails_each_call_but_not_the_server() {
             .as_array()
             .unwrap()
             .len(),
-        10
+        12
     );
 }

@@ -29,14 +29,19 @@ projects:
         egress: true
     services:
       proxy:
-        memory: 96m
+        # Room for the 16 MiB of flows the proxy holds for its clients.
+        memory: 128m
         layers: [http-proxy]
+        # The proxy's flow protocol, read by `pontoon -p shared-egress flows`,
+        # the MCP tools and the web UI.
+        ports: ["3130"]
         networks:
           wan:
             ipv4_address: 10.214.11.1
             gateway: 10.214.11.254
         environment:
           PROXY_CAPTURE_BODIES: "1"
+          PROXY_FLOWS_LISTEN: "127.0.0.1:3130"
     exports:
       http:
         service: proxy

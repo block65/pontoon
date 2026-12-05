@@ -13,6 +13,10 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
+use pontoon_proxy_proto::{
+    Client, ClientMessage, Direction, Flow, Header, Hello, ListFlows, Outcome, ServerMessage,
+    VERSION, client_message, event, read_frame, write_frame,
+};
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 use rustls_pki_types::pem::PemObject as _;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName};
@@ -41,6 +45,8 @@ fn install_provider() {
 struct Proxy {
     child: Child,
     address: SocketAddr,
+    /// Where it serves the flow protocol.
+    flows: SocketAddr,
     attachments: PathBuf,
     ca_dir: PathBuf,
     ready: PathBuf,
@@ -59,7 +65,9 @@ impl Proxy {
     fn start(dir: &Path, upstream_ca: Option<&Path>) -> Result<Self> {
         let reservation = TcpListener::bind("127.0.0.1:0")?;
         let address = reservation.local_addr()?;
-        drop(reservation);
+        let flows_reservation = TcpListener::bind("127.0.0.1:0")?;
+        let flows = flows_reservation.local_addr()?;
+        drop((reservation, flows_reservation));
         let attachments = dir.join("attachments");
         std::fs::create_dir_all(&attachments)?;
         let ca_dir = dir.join("ca");
@@ -72,6 +80,7 @@ impl Proxy {
             .env("PROXY_CA_DIR", &ca_dir)
             .env("PROXY_READY", &ready)
             .env("PROXY_CAPTURE_BODIES", "1")
+            .env("PROXY_FLOWS_LISTEN", flows.to_string())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         if let Some(upstream_ca) = upstream_ca {
@@ -91,6 +100,7 @@ impl Proxy {
         let mut proxy = Self {
             child,
             address,
+            flows,
             attachments,
             ca_dir,
             ready,
@@ -155,6 +165,27 @@ impl Proxy {
 
     fn ca_certificate(&self) -> Result<CertificateDer<'static>> {
         Ok(CertificateDer::from_pem_file(self.ca_dir.join("ca.crt"))?)
+    }
+}
+
+/// A client of the proxy's flow protocol, greeted, that gives up waiting after [`TIMEOUT`].
+fn flow_client(proxy: &Proxy) -> Result<Client> {
+    let stream = TcpStream::connect(proxy.flows)?;
+    stream.set_read_timeout(Some(TIMEOUT))?;
+    Ok(Client::greet(stream)?)
+}
+
+/// The next flow event matching `wanted`.
+fn flow_event(client: &mut Client, wanted: impl Fn(&Flow) -> bool) -> Result<Flow> {
+    loop {
+        let event = client
+            .event()
+            .context("the awaited flow event never came")?;
+        if let Some(event::Kind::Flow(flow)) = event.kind
+            && wanted(&flow)
+        {
+            return Ok(*flow);
+        }
     }
 }
 
@@ -667,5 +698,302 @@ fn plain_http_is_captured_byte_exact_and_sentinels_stay_at_their_destination() -
             && event["fields"]["host"] == "127.0.0.1"
             && event["fields"]["attachment"] == attachment.as_str()
     })?;
+    Ok(())
+}
+
+#[test]
+fn a_client_follows_each_flow_with_its_headers_and_bodies_and_never_a_credential() -> Result<()> {
+    install_provider();
+    let dir = tempfile::tempdir()?;
+    let upstream = Upstream::start(dir.path())?;
+    let proxy = Proxy::start(dir.path(), Some(&upstream.ca_file))?;
+    let port = upstream.port;
+    let (sentinel, secret, marker) = (token()?, token()?, token()?);
+    let consumer = format!("flows-{}", &token()?[..8]);
+    proxy.register(
+        CONSUMER_A,
+        &registration(&consumer, &json!([bearer(port, &sentinel)])),
+        &BTreeMap::from([("api_token", secret.as_str())]),
+    )?;
+    let mut follower = flow_client(&proxy)?;
+    ensure!(follower.welcome().capture_bodies, "capture is on");
+    follower.subscribe()?;
+
+    let mut a = tunnel(&proxy, CONSUMER_A, port)?.map_err(|code| anyhow::anyhow!("{code}"))?;
+    // Bytes a text handler would change; the test upstream reads UTF-8 only.
+    let sent = [0_u8, 13, 10, 7, 127];
+    write!(
+        a,
+        "POST /v1/messages?trace={marker} HTTP/1.1\r\nHost: localhost:{port}\r\nAuthorization: Bearer {sentinel}\r\nX-Marker: {marker}\r\nContent-Length: {}\r\n\r\n",
+        sent.len()
+    )?;
+    a.write_all(&sent)?;
+    a.flush()?;
+    let (head, received) = read_message(&mut a)?;
+    ensure!(status(&head)? == 200, "{head}");
+    ensure!(
+        received == format!("authorization=Bearer {secret}"),
+        "upstream did not get the credential: {received}"
+    );
+
+    // Announced while it happens, to a client already following.
+    let path = format!("/v1/messages?trace={marker}");
+    let live = flow_event(&mut follower, |flow| {
+        flow.path.as_deref() == Some(path.as_str())
+            && flow.response.outcome == Outcome::Complete as i32
+    })?;
+    ensure!(live.status == Some(200), "live event: {live:?}");
+
+    // A second client, connected afterwards, is told the same.
+    let mut reader = flow_client(&proxy)?;
+    let flows = reader.flows()?;
+    let flow = flows
+        .iter()
+        .find(|flow| flow.path.as_deref() == Some(path.as_str()))
+        .context("the flow is not held")?;
+    ensure!(*flow == live, "the held flow differs from its last event");
+    ensure!(reader.flow(flow.id)?.as_ref() == Some(flow), "one flow");
+    ensure!(reader.flow(flow.id + 1000)?.is_none(), "a flow not held");
+    ensure!(
+        flow.consumer.as_deref() == Some(consumer.as_str()),
+        "{flow:?}"
+    );
+    ensure!(
+        flow.method == "POST" && flow.scheme.as_deref() == Some("https"),
+        "{flow:?}"
+    );
+    ensure!(
+        flow.host.as_deref() == Some("localhost") && flow.port == Some(u32::from(port)),
+        "{flow:?}"
+    );
+    let header = |headers: &[Header], name: &str| {
+        headers
+            .iter()
+            .find(|header| header.name == name)
+            .map(|header| header.value.clone())
+    };
+    ensure!(
+        header(&flow.request_headers, "x-marker").as_deref() == Some(marker.as_str()),
+        "a request header is missing: {flow:?}"
+    );
+    ensure!(
+        header(&flow.request_headers, "authorization").as_deref()
+            == Some("(credential api_token, held by the proxy)"),
+        "the credential's header is not marked: {flow:?}"
+    );
+    ensure!(
+        header(&flow.response_headers, "content-length").is_some(),
+        "{flow:?}"
+    );
+    ensure!(
+        flow.request.size == sent.len() as u64 && flow.request.outcome == Outcome::Complete as i32,
+        "{flow:?}"
+    );
+    ensure!(
+        reader.body(flow.id, Direction::Request)? == sent,
+        "the request body changed"
+    );
+    // The response body here is the upstream echoing the credential, which
+    // capture records as sent; the flows hold neither the secret nor the sentinel.
+    ensure!(
+        reader.body(flow.id, Direction::Response)? == received.as_bytes(),
+        "the response body changed"
+    );
+    ensure!(
+        reader.body(flow.id + 1000, Direction::Request).is_err(),
+        "a body of a flow not held"
+    );
+    let told = format!("{flows:?}");
+    for value in [&secret, &sentinel] {
+        ensure!(
+            !told.contains(value.as_str()),
+            "the flows hold a secret or sentinel"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_refusal_is_told_without_the_headers_that_caused_it() -> Result<()> {
+    install_provider();
+    let dir = tempfile::tempdir()?;
+    let upstream = Upstream::start(dir.path())?;
+    let proxy = Proxy::start(dir.path(), Some(&upstream.ca_file))?;
+    let port = upstream.port;
+    let (sentinel, secret) = (token()?, token()?);
+    let consumer = format!("flows-{}", &token()?[..8]);
+    proxy.register(
+        CONSUMER_A,
+        &registration(&consumer, &json!([bearer(port, &sentinel)])),
+        &BTreeMap::from([("api_token", secret.as_str())]),
+    )?;
+    let mut follower = flow_client(&proxy)?;
+    follower.subscribe()?;
+    let mut a = tunnel(&proxy, CONSUMER_A, port)?.map_err(|code| anyhow::anyhow!("{code}"))?;
+    write!(
+        a,
+        "GET /leak HTTP/1.1\r\nHost: localhost:{port}\r\nX-Api-Key: {sentinel}\r\n\r\n"
+    )?;
+    a.flush()?;
+    let (head, _) = read_message(&mut a)?;
+    ensure!(status(&head)? == 403, "{head}");
+    let denied = flow_event(&mut follower, |flow| flow.denied.is_some())?;
+    ensure!(
+        denied.denied.as_deref() == Some("sentinel cannot leave its destination")
+            && denied.status == Some(403)
+            && denied.consumer.as_deref() == Some(consumer.as_str()),
+        "{denied:?}"
+    );
+    ensure!(
+        denied.request_headers.is_empty() && denied.path.is_none(),
+        "{denied:?}"
+    );
+    ensure!(
+        !format!("{denied:?}").contains(&sentinel),
+        "a refusal holds the sentinel"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_long_body_and_many_flows_cross_in_several_frames() -> Result<()> {
+    install_provider();
+    let dir = tempfile::tempdir()?;
+    let upstream = TcpListener::bind("127.0.0.1:0")?;
+    let upstream_port = upstream.local_addr()?.port();
+    let proxy = Proxy::start(dir.path(), None)?;
+    proxy.register(
+        CONSUMER_A,
+        &registration("long", &json!([])),
+        &BTreeMap::new(),
+    )?;
+    // More than one frame holds, of bytes no two chunks share.
+    let mut sent = vec![0_u8; 1_500_000];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut sent)?;
+    let length = sent.len();
+    let server = std::thread::spawn(move || -> Result<()> {
+        let (mut socket, _) = upstream.accept()?;
+        socket.set_read_timeout(Some(TIMEOUT))?;
+        let mut head = Vec::new();
+        let mut byte = [0];
+        while !head.ends_with(b"\r\n\r\n") {
+            socket.read_exact(&mut byte)?;
+            head.push(byte[0]);
+        }
+        let mut body = vec![0; length];
+        socket.read_exact(&mut body)?;
+        socket.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")?;
+        Ok(())
+    });
+    let mut client = connect_from(CONSUMER_A, proxy.address)?;
+    write!(
+        client,
+        "POST http://127.0.0.1:{upstream_port}/upload HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
+    )?;
+    client.write_all(&sent)?;
+    let mut response = String::new();
+    client.read_to_string(&mut response)?;
+    ensure!(response.starts_with("HTTP/1.1 204"), "{response}");
+    server
+        .join()
+        .map_err(|_| anyhow::anyhow!("upstream panicked"))??;
+    let mut reader = flow_client(&proxy)?;
+    let flows = reader.flows()?;
+    let flow = flows.last().context("no flow")?;
+    ensure!(flow.request.held == length as u64, "{flow:?}");
+    ensure!(
+        reader.body(flow.id, Direction::Request)? == sent,
+        "a body sent in several frames changed"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_flow_protocol_is_out_of_reach_of_consumers_and_of_other_versions() -> Result<()> {
+    install_provider();
+    let dir = tempfile::tempdir()?;
+    let proxy = Proxy::start(dir.path(), None)?;
+    let consumer = format!("reach-{}", &token()?[..8]);
+    proxy.register(
+        CONSUMER_A,
+        &registration(&consumer, &json!([])),
+        &BTreeMap::new(),
+    )?;
+    let flows_port = proxy.flows.port();
+    // It answers the host: the listener is there to be reached.
+    flow_client(&proxy)?.flows()?;
+    // Through the proxy, by any spelling of its address, it is not a destination.
+    for destination in [
+        format!("127.0.0.1:{flows_port}"),
+        format!("localhost:{flows_port}"),
+        format!("127.1:{flows_port}"),
+        format!("2130706433:{flows_port}"),
+        format!("[::ffff:127.0.0.1]:{flows_port}"),
+    ] {
+        let mut client = connect_from(CONSUMER_A, proxy.address)?;
+        write!(
+            client,
+            "GET http://{destination}/ HTTP/1.1\r\nHost: {destination}\r\nConnection: close\r\n\r\n"
+        )?;
+        let (head, body) = read_message(&mut client)?;
+        ensure!(
+            status(&head)? == 502 && body == "upstream request failed",
+            "{destination} reached the flow protocol: {head}{body}"
+        );
+    }
+    // A client of another version is told so, and nothing else.
+    let mut stream = TcpStream::connect(proxy.flows)?;
+    stream.set_read_timeout(Some(TIMEOUT))?;
+    let hello = |version| ClientMessage {
+        request_id: 1,
+        request: Some(client_message::Request::Hello(Hello { version })),
+    };
+    write_frame(&mut stream, &hello(VERSION + 1))?;
+    let refusal: ServerMessage = read_frame(&mut stream)?.context("no answer")?;
+    ensure!(
+        format!("{refusal:?}").contains("Failure") && format!("{refusal:?}").contains("version"),
+        "{refusal:?}"
+    );
+    ensure!(
+        read_frame::<ServerMessage>(&mut stream)?.is_none(),
+        "the connection stayed open"
+    );
+    // A request before the greeting is refused.
+    let mut stream = TcpStream::connect(proxy.flows)?;
+    stream.set_read_timeout(Some(TIMEOUT))?;
+    let list = ClientMessage {
+        request_id: 9,
+        request: Some(client_message::Request::ListFlows(ListFlows {})),
+    };
+    write_frame(&mut stream, &list)?;
+    let refusal: ServerMessage = read_frame(&mut stream)?.context("no answer")?;
+    ensure!(format!("{refusal:?}").contains("Failure"), "{refusal:?}");
+    ensure!(
+        read_frame::<ServerMessage>(&mut stream)?.is_none(),
+        "the connection stayed open"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_flow_protocol_is_refused_anywhere_but_loopback() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let output = Command::new(env!("CARGO_BIN_EXE_pontoon-proxy"))
+        .env_clear()
+        .env("PROXY_LISTEN", "127.0.0.1:0")
+        .env("PROXY_ATTACHMENTS", dir.path().join("attachments"))
+        .env("PROXY_CA_DIR", dir.path().join("ca"))
+        .env("PROXY_READY", dir.path().join("run/ready"))
+        .env("PROXY_FLOWS_LISTEN", "0.0.0.0:3130")
+        .output()?;
+    ensure!(
+        !output.status.success(),
+        "served its flows on every address"
+    );
+    ensure!(
+        String::from_utf8_lossy(&output.stdout).contains("loopback"),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
     Ok(())
 }

@@ -2,6 +2,8 @@
 target/
 **/vm/staging/
 **/vm/build/
+# The proxy's protocol crate is a library: its dependents' lockfiles decide.
+crates/pontoon-proxy/proto/Cargo.lock
 
 # Local-only notes and scratch
 .local/

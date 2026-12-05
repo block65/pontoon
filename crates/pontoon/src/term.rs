@@ -10,6 +10,22 @@
 use std::fmt::Write as _;
 use std::sync::OnceLock;
 
+/// The local time of day at `at`, seconds since the Unix epoch, as HH:MM:SS.
+#[must_use]
+// REASON: libc deprecates the alias ahead of widening it on 32-bit musl; localtime_r takes it at either width.
+#[allow(deprecated)]
+pub fn time_of_day(at: libc::time_t) -> String {
+    // SAFETY: tm is plain data that localtime_r fills in from `at`.
+    let tm = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&raw const at, &raw mut tm).is_null() {
+            return "??:??:??".to_owned();
+        }
+        tm
+    };
+    format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec)
+}
+
 /// `text` with CRLF made LF and every control character escaped.
 #[must_use]
 pub fn printable(text: &str) -> String {

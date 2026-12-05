@@ -32,7 +32,7 @@ use crate::yaml::repr_str;
 use crate::{launch, lifecycle, ps};
 
 /// Every tool, in the order `tools/list` gives them.
-pub const TOOL_NAMES: [&str; 10] = [
+pub const TOOL_NAMES: [&str; 12] = [
     "helo",
     "topology_get",
     "range_up",
@@ -43,7 +43,13 @@ pub const TOOL_NAMES: [&str; 10] = [
     "vm_cp",
     "vm_logs",
     "vm_restart",
+    "proxy_flows",
+    "proxy_flow",
 ];
+/// Flows `proxy_flows` lists unless asked for more or fewer.
+const FLOWS_LIMIT: u64 = 50;
+/// Bytes of a body `proxy_flow` returns unless asked for more or fewer.
+const FLOW_BODY_BYTES: u64 = 64 * 1024;
 /// Most VMs `vm_bulk_exec` runs a command on at once; each holds up to
 /// [`EXEC_OUTPUT_HEAD_BYTES`] + [`EXEC_OUTPUT_TAIL_BYTES`] of output.
 pub const BULK_WORKERS: usize = 8;
@@ -81,7 +87,7 @@ impl<'a> Tools<'a> {
             "default": "pontoon",
             "description": "User to run the command as. Use root only for what needs it: interfaces, routes, firewall rules, tcpdump.",
         });
-        json!([
+        with_proxy_tools(json!([
             {
                 "name": "helo",
                 "description": "Check the server answers; returns pontoon's version and how many VMs run.",
@@ -164,7 +170,7 @@ impl<'a> Tools<'a> {
                     "required": ["vm"],
                 },
             },
-        ])
+        ]))
     }
 
     /// Run the tool `name`: its result, `isError` when it failed.
@@ -197,6 +203,40 @@ impl<'a> Tools<'a> {
             }),
         })
     }
+}
+
+/// `tools` and, after them, the tools that read the project's proxy, as `tools/list` describes them.
+fn with_proxy_tools(mut tools: Value) -> Value {
+    let proxy = [
+        json!({
+            "name": "proxy_flows",
+            "description": "The most recent HTTP requests through the project's intercepting proxy, oldest first, as JSON: each with its id, consumer, method, url, status, sizes and timings, and why it was denied or failed. The project must serve its flows (PROXY_FLOWS_LISTEN on the proxy's service, published with ports).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "consumer": {"type": "string", "description": "Only this consumer project instance's requests"},
+                    "limit": {"type": "integer", "minimum": 1, "default": FLOWS_LIMIT, "description": "The most recent this many"},
+                },
+            },
+        }),
+        json!({
+            "name": "proxy_flow",
+            "description": "One request through the proxy, by the id proxy_flows gives: its request and response headers as JSON, and with 'body' one of its bodies, which the proxy holds only under PROXY_CAPTURE_BODIES=1. A header carrying a credential the proxy put in shows the credential's binding, never its value.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "integer", "minimum": 1},
+                    "body": {"type": "string", "enum": ["request", "response"], "description": "Also return this body, as text"},
+                    "max_bytes": {"type": "integer", "minimum": 1, "default": FLOW_BODY_BYTES, "description": "The first this many bytes of the body"},
+                },
+                "required": ["id"],
+            },
+        }),
+    ];
+    if let Some(tools) = tools.as_array_mut() {
+        tools.extend(proxy);
+    }
+    tools
 }
 
 fn run(project: &Project, name: &str, args: &Args) -> Result<String> {
@@ -233,8 +273,70 @@ fn run(project: &Project, name: &str, args: &Args) -> Result<String> {
             let vm = find_vm(project, args)?.to_owned();
             reported(|status| launch::restart(project, &[vm], &caller, status))
         }
+        "proxy_flows" => proxy_flows(project, args),
+        "proxy_flow" => proxy_flow(project, args),
         other => bail!("unknown tool {other}"),
     }
+}
+
+fn proxy_flows(project: &Project, args: &Args) -> Result<String> {
+    let limit = usize::try_from(int_arg(args, "limit", FLOWS_LIMIT, 1)?).unwrap_or(usize::MAX);
+    let consumer = args.get("consumer").and_then(Value::as_str);
+    let flows: Vec<_> = crate::flows::connect(project)?
+        .flows()?
+        .into_iter()
+        .filter(|flow| consumer.is_none_or(|consumer| flow.consumer.as_deref() == Some(consumer)))
+        .collect();
+    let recent: Vec<Value> = flows[flows.len().saturating_sub(limit)..]
+        .iter()
+        .map(|flow| {
+            let mut summary = crate::flows::flow_json(flow);
+            // Headers are proxy_flow's to give.
+            if let Some(summary) = summary.as_object_mut() {
+                summary.remove("request_headers");
+                summary.remove("response_headers");
+            }
+            summary
+        })
+        .collect();
+    Ok(printable(&serde_json::to_string_pretty(&recent)?))
+}
+
+fn proxy_flow(project: &Project, args: &Args) -> Result<String> {
+    let id = args
+        .get("id")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| anyhow!("id must be a flow's number"))?;
+    let direction = match args.get("body").and_then(Value::as_str) {
+        None => None,
+        Some(name) => Some(
+            pontoon_proxy_proto::Direction::from_name(name)
+                .ok_or_else(|| anyhow!("body must be request or response"))?,
+        ),
+    };
+    let max_bytes =
+        usize::try_from(int_arg(args, "max_bytes", FLOW_BODY_BYTES, 1)?).unwrap_or(usize::MAX);
+    let mut client = crate::flows::connect(project)?;
+    let flow = client
+        .flow(id)?
+        .ok_or_else(|| anyhow!("the proxy does not hold flow {id}"))?;
+    let mut text = printable(&serde_json::to_string_pretty(&crate::flows::flow_json(
+        &flow,
+    ))?);
+    if let Some(direction) = direction {
+        let body = client.body(id, direction)?;
+        let shown = &body[..body.len().min(max_bytes)];
+        let _ = write!(
+            text,
+            "\n\n{} body, the first {} of {} bytes held ({} passed):\n{}",
+            direction.name(),
+            shown.len(),
+            body.len(),
+            flow.body(direction).size,
+            printable_bytes(shown)
+        );
+    }
+    Ok(text)
 }
 
 /// What `run` wrote to `out`; when it failed, its error with that output after it.
@@ -489,14 +591,6 @@ fn audit(project: &Project, entry: &str) {
 
 /// The local time of day as HH:MM:SS.
 fn clock() -> String {
-    // SAFETY: time accepts a null pointer and tm is plain data that localtime_r fills in.
-    let tm = unsafe {
-        let now = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&raw const now, &raw mut tm).is_null() {
-            return "??:??:??".to_owned();
-        }
-        tm
-    };
-    format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec)
+    // SAFETY: time accepts a null pointer.
+    crate::term::time_of_day(unsafe { libc::time(std::ptr::null_mut()) })
 }
