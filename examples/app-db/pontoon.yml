@@ -11,7 +11,7 @@ networks:
 
 services:
   db:
-    memory: 128m
+    memory: 144m
     cpus: 1
     layers:
       - postgres

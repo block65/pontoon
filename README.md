@@ -681,7 +681,7 @@ Each QEMU runs as the user pontoon runs as (under sudo, the caller) and is start
 
 ```
 doctor: memory
-  [ok] db: 128m ram, 37.9m rootfs → ~52m free at boot, ~18m once serving (kernel + rootfs + 50m postgres); root capped at 91m, ~53m of it free
+  [ok] db: 144m ram, 38.0m rootfs → ~67m free at boot, ~29m once serving (kernel + rootfs + 55m postgres); root capped at 107m, ~69m of it free
   [ok] web: 64m ram, 12.9m rootfs → ~23m free at boot, ~29m once serving (kernel + rootfs); root capped at 27m, ~14m of it free
 ```
 

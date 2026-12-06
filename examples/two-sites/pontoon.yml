@@ -124,7 +124,7 @@ services:
       start_period: 1s
 
   db-b:
-    memory: 128m
+    memory: 144m
     cpus: 1
     layers:
       - postgres

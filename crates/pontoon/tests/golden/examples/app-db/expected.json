@@ -14,7 +14,7 @@
     },
     "services": {
       "db": {
-        "memory": "128m",
+        "memory": "144m",
         "cpus": 1,
         "layers": [
           "postgres"
@@ -143,7 +143,7 @@
       "-sandbox",
       "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
       "-m",
-      "128",
+      "144",
       "-smp",
       "1",
       "-kernel",

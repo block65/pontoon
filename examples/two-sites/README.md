@@ -24,7 +24,7 @@ towards site A. Also a test fixture:
 | router-a | site-a 10.20.6.1, p2p 10.20.8.1, up 10.20.5.1 | 64m | 10.20.7.0/24 via 10.20.8.2 |
 | app-a | site-a 10.20.6.10 | 64m | default via 10.20.6.1 |
 | router-b | p2p 10.20.8.2, site-b 10.20.7.1 | 64m | 10.20.6.0/24 via 10.20.8.1 |
-| db-b | site-b 10.20.7.10 | 128m | default via 10.20.7.1 |
+| db-b | site-b 10.20.7.10 | 144m | default via 10.20.7.1 |
 | svc-b | site-b 10.20.7.20 | 64m | default via 10.20.7.1 |
 
 Pontoon gives each VM its addresses, its default route from `gateway` and the

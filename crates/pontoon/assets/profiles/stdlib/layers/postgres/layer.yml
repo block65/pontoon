@@ -16,9 +16,10 @@ run:
 # that only duplicates files already in RAM) take 24 MB of shared memory, and
 # WAL may build up to max_wal_size, 64 MB, between checkpoints; these settings
 # take 8 MB and hold WAL to 4 MB of 1 MB segments.
-# Measured in a 128 MB VM with postgres idle after boot: 50 MB on top of the
-# image's files (30 MB of databases, 4 MB WAL, shared memory, the backends).
-runtime_memory: 50m
+# Measured in a 128 MB VM: 50 MB on top of the image's files with postgres
+# idle after boot (30 MB of databases, 4 MB WAL, shared memory, the backends),
+# up to 54 MB once it has served queries and WAL has grown toward max_wal_size.
+runtime_memory: 55m
 # Configured at run time from the service environment, as the official
 # postgres image is:
 #   POSTGRES_PASSWORD           the superuser's password; required unless
