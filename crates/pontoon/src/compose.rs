@@ -316,6 +316,7 @@ impl Compose {
         compose.links = validate::links(&compose.networks, &compose.services)?;
         validate::captures(&mut compose.services)?;
         validate::addresses(&compose.services)?;
+        validate::gateways(&compose.services)?;
         validate::cpus(&compose.services)?;
         validate::console(&compose.services)?;
         validate::scratch(&mut compose.services)?;

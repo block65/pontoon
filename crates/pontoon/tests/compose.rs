@@ -386,6 +386,28 @@ fn a_volume_must_be_declared_and_named_validly() {
         error("services:\n  vm:\n    layers: [base]\n    kernel_args: {mount.seed: m0}\n")
             .contains("kernel_args.mount.seed is pontoon's own")
     );
+    for key in ["reboot", "initramfs_options", "rootfstype", "net.dns"] {
+        assert!(
+            error(&format!(
+                "services:\n  vm:\n    layers: [base]\n    kernel_args: {{{key}: x}}\n"
+            ))
+            .contains(&format!("kernel_args.{key} is pontoon's own"))
+        );
+    }
+}
+
+#[test]
+fn a_vm_takes_one_gateway() {
+    let yml = "networks:\n  a: {subnet: 10.1.0.0/24}\n  b: {subnet: 10.2.0.0/24}\n\
+               services:\n  vm:\n    layers: [base]\n    networks:\n      \
+               a: {ipv4_address: 10.1.0.2, gateway: 10.1.0.1}\n      \
+               b: {ipv4_address: 10.2.0.2, gateway: 10.2.0.1}\n";
+    assert!(
+        error(yml).contains("vm: networks.a and networks.b both set a gateway"),
+        "{}",
+        error(yml)
+    );
+    assert!(load(&yml.replace(", gateway: 10.2.0.1", "")).is_ok());
 }
 
 #[test]

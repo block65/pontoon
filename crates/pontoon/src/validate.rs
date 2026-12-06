@@ -61,10 +61,16 @@ const VIRTIO_TRANSPORTS: usize = 8;
 /// Transports every VM takes: the virtio-serial device, the 9p share and the balloon.
 const FIXED_TRANSPORTS: usize = 3;
 /// Kernel command-line keys pontoon writes; the rest are the user's.
-const RESERVED_KERNEL_ARGS: [&str; 12] = [
+const RESERVED_KERNEL_ARGS: [&str; 18] = [
     "console",
     "net.ifnames",
     "rdinit",
+    "rootfstype",
+    "initramfs_options",
+    "page_reporting.page_reporting_order",
+    "reboot",
+    "virtio_mmio.device",
+    "net.dns",
     "net.hostname",
     "net.ip",
     "net.gw",
@@ -1087,6 +1093,32 @@ pub fn addresses(services: &Map) -> Result<()> {
                 );
             }
             seen.push((net, addr, vm));
+        }
+    }
+    Ok(())
+}
+
+/// At most one `gateway` per service: the guest has one default route, and
+/// further routes are `net.route`'s.
+///
+/// # Errors
+/// A service with a gateway on more than one network.
+pub fn gateways(services: &Map) -> Result<()> {
+    for (vm, svc) in services_of(services) {
+        let nets: Vec<&str> = attachments(svc)
+            .filter(|(_, attachment)| {
+                attachment
+                    .as_map()
+                    .and_then(|cfg| cfg.get("gateway"))
+                    .is_some_and(Node::truthy)
+            })
+            .map(|(net, _)| net)
+            .collect();
+        if let [first, second, ..] = nets.as_slice() {
+            bail!(
+                "{vm}: networks.{first} and networks.{second} both set a gateway, but a VM has one \
+                 default route; keep one and route the others with kernel_args net.route (DEST=GW,DEST=GW)"
+            );
         }
     }
     Ok(())
