@@ -1,0 +1,112 @@
+{
+  "config": {
+    "name": "disk-root",
+    "profile": null,
+    "mapping": null,
+    "defaults": {
+      "kernel": "{kernel}/vmlinuz"
+    },
+    "networks": {},
+    "services": {
+      "runner": {
+        "memory": "512m",
+        "layers": [
+          "base"
+        ],
+        "root": "disk",
+        "scratch": {
+          "size": "20g",
+          "target": "/home/pontoon"
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/disk-root"
+        }
+      }
+    },
+    "secrets": {},
+    "build": {},
+    "vsock": {}
+  },
+  "plan": {
+    "project": "disk-root",
+    "cid_base": 3,
+    "launch_order": [
+      [
+        "runner"
+      ]
+    ],
+    "links": {},
+    "bridges": {},
+    "switches": {},
+    "vms": {
+      "runner": {
+        "index": 0,
+        "cid": 3,
+        "interfaces": [],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=475m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=runner root.scratch=/home/pontoon",
+        "env_sha256": "692625d3cc1bc6f0c2b3c16a37057da79f1ac0a7d1c7714ff9c273999dea345e"
+      }
+    }
+  },
+  "qemu": {
+    "runner": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.disk-root.runner",
+      "-pidfile",
+      "{run_root}/disk-root/runner/pid",
+      "-M",
+      "microvm,acpi=off,pit=off,pic=off,rtc=off,mem-merge=off,dump-guest-core=off",
+      "-enable-kvm",
+      "-cpu",
+      "host,-vmx,-svm",
+      "-sandbox",
+      "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
+      "-m",
+      "512",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/vm/build/initrd-runner.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/disk-root/runner/monitor.sock,server=on,wait=off",
+      "-add-fd",
+      "fd={console_fd},set=1",
+      "-chardev",
+      "socket,id=char0,path={run_root}/disk-root/runner/console.sock,server=on,wait=off,logfile=/dev/fdset/1,logappend=on",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/disk-root/runner/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/disk-root/runner/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-drive",
+      "file={base}/vm/build/root-runner.erofs,format=raw,if=none,id=root,readonly=on",
+      "-device",
+      "virtio-blk-device,drive=root,serial=pontoon-root",
+      "-drive",
+      "file={state_root}/disk-root/runner/scratch.img,format=raw,if=none,id=scratch,cache=unsafe,discard=unmap,detect-zeroes=unmap",
+      "-device",
+      "virtio-blk-device,drive=scratch,serial=pontoon-scratch",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=475m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=runner root.scratch=/home/pontoon"
+    ]
+  },
+  "env": {
+    "runner": [
+      "export PONTOON_PROJECT_DIR='/disk-root'"
+    ]
+  }
+}

@@ -17,6 +17,7 @@ pub mod console;
 pub mod consolelog;
 pub mod cp;
 pub mod depends;
+pub mod diskroot;
 pub mod doctor;
 pub mod dotenv;
 pub mod egress;

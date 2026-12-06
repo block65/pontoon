@@ -10,6 +10,7 @@ use crate::project::Project;
 use crate::validate::{mount_tag, parse_memory};
 use crate::vmstate::{QEMU, qemu_name};
 use crate::yaml::{Map, Node};
+use std::path::Path;
 
 /// QEMU's `-sandbox` setting: every filter it offers turned on.
 pub const SANDBOX: &str = "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny";
@@ -123,20 +124,7 @@ pub fn argv(
     ]
     .into();
     argv.extend(directories(vm, svc)?);
-    if crate::scratch::of(svc).is_some() {
-        // Disposable data: no host flush (cache=unsafe), and blocks the guest
-        // frees or zeroes go back to the host file's holes.
-        let image = state.join(crate::scratch::IMAGE).display().to_string();
-        argv.extend([
-            "-drive".to_owned(),
-            format!(
-                "file={},format=raw,if=none,id=scratch,cache=unsafe,discard=unmap,detect-zeroes=unmap",
-                image.replace(',', ",,")
-            ),
-            "-device".to_owned(),
-            format!("virtio-blk-device,drive=scratch,serial={}", crate::scratch::SERIAL),
-        ]);
-    }
+    argv.extend(disks(project, vm, svc, &state));
     argv.extend(netdevs);
     if svc.get("vsock").is_some_and(Node::truthy) {
         let cid = project.cid(vm).unwrap_or_default();
@@ -249,6 +237,45 @@ pub fn netdev(project: &Project, vm: &str, iface: usize, net: &str) -> Result<Op
             project.peer_socket(vm, net)?.display()
         ))
     })
+}
+
+/// The VM's disks: a disk root's shared read-only image, and its scratch disk.
+fn disks(project: &Project, vm: &str, svc: &Map, state: &Path) -> Vec<String> {
+    let mut disks = Vec::new();
+    if crate::diskroot::of(svc) {
+        // The service's image, shared read-only by its VMs: the host's page
+        // cache holds one copy of what they read.
+        let image = crate::diskroot::image_path(&project.compose, vm)
+            .display()
+            .to_string();
+        disks.extend([
+            "-drive".to_owned(),
+            format!(
+                "file={},format=raw,if=none,id=root,readonly=on",
+                image.replace(',', ",,")
+            ),
+            "-device".to_owned(),
+            format!(
+                "virtio-blk-device,drive=root,serial={}",
+                crate::diskroot::SERIAL
+            ),
+        ]);
+    }
+    if crate::scratch::of(svc).is_some() {
+        // Disposable data: no host flush (cache=unsafe), and blocks the guest
+        // frees or zeroes go back to the host file's holes.
+        let image = state.join(crate::scratch::IMAGE).display().to_string();
+        disks.extend([
+            "-drive".to_owned(),
+            format!(
+                "file={},format=raw,if=none,id=scratch,cache=unsafe,discard=unmap,detect-zeroes=unmap",
+                image.replace(',', ",,")
+            ),
+            "-device".to_owned(),
+            format!("virtio-blk-device,drive=scratch,serial={}", crate::scratch::SERIAL),
+        ]);
+    }
+    disks
 }
 
 /// The guest kernel command line: console, hostname, addresses, gateway,
@@ -381,7 +408,14 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Option<String> {
         parts.push(format!("mount.seed={}", seeded.join(",")));
     }
     if let Some((_, target)) = crate::scratch::of(svc) {
-        parts.push(format!("{}={target}", crate::scratch::ARG));
+        // A disk root's boot initramfs mounts the disk under the overlay and
+        // binds its data at the target; the init is not to mount it again.
+        let arg = if crate::diskroot::of(svc) {
+            crate::diskroot::SCRATCH_ARG
+        } else {
+            crate::scratch::ARG
+        };
+        parts.push(format!("{arg}={target}"));
     }
     let published: Vec<String> = crate::publish::ports(svc)
         .iter()

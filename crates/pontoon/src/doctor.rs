@@ -403,14 +403,17 @@ impl<W: Write> Report<'_, W> {
             kernel.is_some_and(|kernel| !kernel.is_empty() && Path::new(&kernel).exists()),
             "pontoon build-kernel",
         )?;
-        let with_layers: Vec<&str> = compose
+        let with_layers: Vec<(&str, &crate::yaml::Map)> = compose
             .services()
             .filter(|(_, svc)| svc.get("layers").is_some_and(Node::truthy))
-            .map(|(vm, _)| vm)
             .collect();
+        // A disk root's image is beside its boot initrd, and only a disk root has one.
         let built = with_layers
             .iter()
-            .filter(|vm| initrd_path(compose, vm).exists())
+            .filter(|(vm, svc)| {
+                initrd_path(compose, vm).exists()
+                    && crate::diskroot::image_path(compose, vm).exists() == crate::diskroot::of(svc)
+            })
             .count();
         self.check(
             &format!("initrds built ({built}/{})", with_layers.len()),
@@ -419,7 +422,7 @@ impl<W: Write> Report<'_, W> {
         )?;
         let build_dir = crate::initrd::build_dir(compose);
         let now = crate::imagelock::now();
-        for vm in with_layers {
+        for (vm, _) in with_layers {
             if !initrd_path(compose, vm).exists() {
                 continue;
             }
@@ -466,13 +469,27 @@ impl<W: Write> Report<'_, W> {
                 text
             });
             let cap = root_cap_mb(mem_mb, Some(estimate.rootfs_mb));
-            let label = format!(
-                "{vm}: {mem_mb}m ram, {:.1}m rootfs → ~{:.0}m free at boot, ~{:.0}m once serving (kernel + rootfs{declared}); root capped at {cap}m, ~{:.0}m of it free",
-                estimate.rootfs_mb,
-                estimate.boot_free_mb,
-                estimate.serving_free_mb,
-                f64::from(u32::try_from(cap).unwrap_or(u32::MAX)) - estimate.rootfs_mb
-            );
+            // A disk root's image is read as needed through the page cache,
+            // which the guest reclaims; what it writes goes to the scratch disk.
+            let image = crate::diskroot::image_path(compose, vm);
+            let label = if crate::diskroot::of(svc) {
+                // REASON: sizes in MB are far below f64's exact integer range.
+                #[allow(clippy::cast_precision_loss)]
+                let image_mb = std::fs::metadata(&image).map_or(0.0, |meta| meta.len() as f64)
+                    / f64::from(1 << 20);
+                format!(
+                    "{vm}: {mem_mb}m ram, root on disk ({image_mb:.1}m image, read as needed) → ~{:.0}m free at boot, ~{:.0}m once serving (kernel{declared}); writes go to the scratch disk",
+                    estimate.boot_free_mb, estimate.serving_free_mb,
+                )
+            } else {
+                format!(
+                    "{vm}: {mem_mb}m ram, {:.1}m rootfs → ~{:.0}m free at boot, ~{:.0}m once serving (kernel + rootfs{declared}); root capped at {cap}m, ~{:.0}m of it free",
+                    estimate.rootfs_mb,
+                    estimate.boot_free_mb,
+                    estimate.serving_free_mb,
+                    f64::from(u32::try_from(cap).unwrap_or(u32::MAX)) - estimate.rootfs_mb
+                )
+            };
             self.check(
                 &label,
                 estimate.free_mb() >= MIN_HEADROOM_MB,

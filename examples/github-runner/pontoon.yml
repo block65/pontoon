@@ -23,6 +23,9 @@ services:
         gateway: 10.20.14.254
     # Jobs work on host storage rather than in RAM, as a hosted runner's disk.
     scratch: {size: 4g, target: /home/pontoon}
+    # The image (Debian, the runner, the JDK) stays in one read-only file on
+    # the host, read as needed, and what jobs write goes to the scratch disk.
+    root: disk
     environment:
       # Minted per VM by the host; unset, the VM stays up for debugging.
       GH_RUNNER_JIT: ${GH_RUNNER_JIT:-}

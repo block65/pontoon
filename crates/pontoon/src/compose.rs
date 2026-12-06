@@ -320,6 +320,7 @@ impl Compose {
         validate::cpus(&compose.services)?;
         validate::console(&compose.services)?;
         validate::scratch(&mut compose.services)?;
+        validate::root(&compose.services)?;
         crate::boot::validate(&compose.services)?;
         validate::vsock(&compose.services)?;
         crate::publish::normalize(&mut compose.services)?;

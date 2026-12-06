@@ -1,0 +1,6 @@
+services:
+  runner:
+    memory: 512m
+    layers: [base]
+    root: disk
+    scratch: {size: 20g, target: /home/pontoon}

@@ -1,0 +1,5 @@
+{
+  "error": [
+    "error: vm: root must be ram or disk, got 'ssd'"
+  ]
+}

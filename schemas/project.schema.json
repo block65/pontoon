@@ -857,6 +857,21 @@
             "$ref": "#/$defs/mount"
           }
         },
+        "root": {
+          "type": "string",
+          "enum": [
+            "ram",
+            "disk"
+          ],
+          "default": "ram",
+          "description": "Where the VM's image lives. ram (the default) unpacks it into the VM's memory at boot. disk keeps it in one read-only file on this machine, shared by the service's VMs, that each reads as it needs; what the VM writes goes to its scratch disk, which disk requires.",
+          "astru": {
+            "class": "filesystem",
+            "does": "keep the image of \"{services}\" in a read-only file on this machine instead of the VM's memory",
+            "means": "pontoon build writes the image as an EROFS file in its build directory, and the VM reads from it as it needs; what the VM writes goes to its scratch disk and is gone at its next boot.",
+            "without": "\"{services}\" holds its whole image in its RAM."
+          }
+        },
         "scratch": {
           "type": "object",
           "properties": {

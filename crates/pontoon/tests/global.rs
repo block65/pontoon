@@ -951,7 +951,7 @@ fn a_service_fits_the_microvm_virtio_transports() {
     load(4, "").unwrap();
     let out = error(load(5, ""));
     assert!(
-        out.contains("needs 9 virtio devices (1 networks and attachments, 5 mounts, 0 vsock, 0 scratch and 3 of pontoon's own)")
+        out.contains("needs 9 virtio devices (1 networks and attachments, 5 mounts, 0 vsock, 0 scratch, 0 disk root and 3 of pontoon's own)")
             && out.contains("has 8"),
         "{out}"
     );
@@ -965,6 +965,11 @@ fn a_service_fits_the_microvm_virtio_transports() {
         ),
         "{out}"
     );
+    // A disk root's image takes one more.
+    let disk = format!("{scratch}    root: disk\n");
+    load(2, &disk).unwrap();
+    let out = error(load(3, &disk));
+    assert!(out.contains("1 scratch, 1 disk root and 3"), "{out}");
 }
 
 #[test]

@@ -5,12 +5,14 @@
 //! `pontoon-agent net`, run once by the init before any of that, configures
 //! the guest's network from the kernel cmdline (see net.rs), and
 //! `pontoon-agent as USER COMMAND` runs a command as a user in the caller's
-//! session (see session.rs).
+//! session (see session.rs). Run as `/init`, PID 1 of a disk-root VM's boot
+//! initramfs, it mounts the VM's root and runs the image's init (see root.rs).
 
 mod forward;
 mod net;
 mod port;
 mod proto;
+mod root;
 mod session;
 mod vsock;
 
@@ -81,6 +83,13 @@ fn serve(port: &Port) -> std::io::Result<()> {
 }
 
 fn main() -> ExitCode {
+    if std::process::id() == 1
+        && std::env::args_os()
+            .next()
+            .is_some_and(|arg0| arg0 == "/init")
+    {
+        return root::main();
+    }
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     match args.first().and_then(|arg| arg.to_str()) {
         Some("net") => return net::main(),

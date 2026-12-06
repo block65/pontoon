@@ -147,6 +147,47 @@ pub fn tar_to_newc(tar: &mut (impl Read + Seek), out: &mut impl Write) -> Result
     Ok(())
 }
 
+/// The boot initramfs of a disk-root VM ([`crate::diskroot`]): `binary`, the
+/// guest agent, as `/init`, the directories it mounts on, and `/dev/console`,
+/// which the kernel opens as init's standard streams before devtmpfs is up.
+///
+/// # Errors
+/// Writing to `out` fails.
+pub fn write_boot(binary: &[u8], out: &mut impl Write) -> Result<()> {
+    let dir = |name: &'static [u8]| NewcHeader {
+        mode: libc::S_IFDIR | 0o755,
+        ..NewcHeader::named(name)
+    };
+    for name in [
+        &b"."[..],
+        b"dev",
+        b"proc",
+        b"sys",
+        b"lower",
+        b"scratch",
+        b"newroot",
+    ] {
+        dir(name).write(out)?;
+    }
+    NewcHeader {
+        mode: libc::S_IFCHR | 0o600,
+        rdev: (5, 1),
+        ..NewcHeader::named(b"dev/console")
+    }
+    .write(out)?;
+    let size = binary.len() as u64;
+    NewcHeader {
+        mode: libc::S_IFREG | 0o755,
+        size,
+        ..NewcHeader::named(b"init")
+    }
+    .write(out)?;
+    out.write_all(binary)?;
+    pad(out, size)?;
+    NewcHeader::named(b"TRAILER!!!").write(out)?;
+    Ok(())
+}
+
 /// One newc entry's header.
 #[derive(Debug, Clone, Copy)]
 struct NewcHeader<'a> {

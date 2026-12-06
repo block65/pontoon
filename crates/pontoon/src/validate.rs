@@ -30,7 +30,7 @@ const DEFAULTS_KEYS: [&str; 3] = ["kernel", "alpine", "debian"];
 const BUILD_KEYS: [&str; 2] = ["env", "directory"];
 const VSOCK_KEYS: [&str; 1] = ["cid_base"];
 const NETWORK_KEYS: [&str; 5] = ["subnet", "internal", "link", "egress", "host"];
-const SERVICE_KEYS: [&str; 19] = [
+const SERVICE_KEYS: [&str; 20] = [
     "layers",
     "alpine",
     "debian",
@@ -50,6 +50,7 @@ const SERVICE_KEYS: [&str; 19] = [
     "attachments",
     "boot",
     "scratch",
+    "root",
 ];
 const SCRATCH_KEYS: [&str; 2] = ["size", "target"];
 const CONSOLE_KEYS: [&str; 2] = ["user", "workdir"];
@@ -61,10 +62,16 @@ const VIRTIO_TRANSPORTS: usize = 8;
 /// Transports every VM takes: the virtio-serial device, the 9p share and the balloon.
 const FIXED_TRANSPORTS: usize = 3;
 /// Kernel command-line keys pontoon writes; the rest are the user's.
-const RESERVED_KERNEL_ARGS: [&str; 18] = [
+const RESERVED_KERNEL_ARGS: [&str; 24] = [
     "console",
     "net.ifnames",
     "rdinit",
+    "root",
+    "init",
+    "ro",
+    "rw",
+    "rootflags",
+    crate::diskroot::SCRATCH_ARG,
     "rootfstype",
     "initramfs_options",
     "page_reporting.page_reporting_order",
@@ -717,11 +724,12 @@ pub fn transports(services: &Map) -> Result<()> {
             };
         let vsock = usize::from(svc.get("vsock").and_then(Node::as_bool) == Some(true));
         let scratch = usize::from(svc.get("scratch").is_some());
-        let needed = FIXED_TRANSPORTS + networks + mounts + vsock + scratch;
+        let root = usize::from(crate::diskroot::of(svc));
+        let needed = FIXED_TRANSPORTS + networks + mounts + vsock + scratch + root;
         if needed > VIRTIO_TRANSPORTS {
             bail!(
                 "{vm}: needs {needed} virtio devices ({networks} networks and attachments, {mounts} mounts, \
-                 {vsock} vsock, {scratch} scratch and {FIXED_TRANSPORTS} of pontoon's own), but QEMU's \
+                 {vsock} vsock, {scratch} scratch, {root} disk root and {FIXED_TRANSPORTS} of pontoon's own), but QEMU's \
                  microvm machine has {VIRTIO_TRANSPORTS}; drop some networks or mounts"
             );
         }
@@ -1119,6 +1127,29 @@ pub fn gateways(services: &Map) -> Result<()> {
                 "{vm}: networks.{first} and networks.{second} both set a gateway, but a VM has one \
                  default route; keep one and route the others with kernel_args net.route (DEST=GW,DEST=GW)"
             );
+        }
+    }
+    Ok(())
+}
+
+/// A service's `root`: `ram` (the default) or `disk`, which takes its
+/// writable layer from the service's scratch disk.
+///
+/// # Errors
+/// Another value, or `disk` without `scratch`.
+pub fn root(services: &Map) -> Result<()> {
+    for (vm, svc) in services_of(services) {
+        let Some(node) = svc.get(crate::diskroot::KEY) else {
+            continue;
+        };
+        match node.as_str() {
+            Some(crate::diskroot::RAM) => {}
+            Some(crate::diskroot::DISK) if svc.get("scratch").is_some() => {}
+            Some(crate::diskroot::DISK) => bail!(
+                "{vm}: root: disk keeps what the VM writes on its scratch disk; give it one, \
+                 such as scratch: {{size: 20g, target: /home/pontoon}}"
+            ),
+            _ => bail!("{vm}: root must be ram or disk, got {}", node.repr()),
         }
     }
     Ok(())

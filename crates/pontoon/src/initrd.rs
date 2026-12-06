@@ -676,7 +676,14 @@ pub fn unbuilt(compose: &Compose, vms: &[String], env: &Environ) -> Result<Vec<S
     let mut unbuilt = Vec::new();
     for vm in vms {
         let context = build_dir.join(format!("ctx-{vm}"));
+        // A disk-root VM's image is beside its boot initrd; a RAM-root VM has none.
+        let disk = compose
+            .services
+            .get(vm)
+            .and_then(Node::as_map)
+            .is_some_and(crate::diskroot::of);
         let stale = !initrd_path(compose, vm).is_file()
+            || crate::diskroot::image_path(compose, vm).is_file() != disk
             || (context.is_dir() && plan(compose, vm, env, &agent)?.differs_from(&context));
         if stale {
             unbuilt.push(vm.clone());
@@ -831,6 +838,44 @@ pub fn pack_initrd(rootfs: &Path, initrd: &Path) -> Result<()> {
     written.with_context(|| format!("packing {} into {}", rootfs.display(), initrd.display()))
 }
 
+/// Pack a VM's rootfs tar: for a disk root, its EROFS image and the boot
+/// initrd of the agent alone; otherwise the initrd of the whole rootfs, and
+/// no image left from an earlier disk root.
+fn pack_vm(
+    build_dir: &Path,
+    rootfs: &Path,
+    disk: bool,
+    initrd: &Path,
+    root_image: &Path,
+    agent: &Path,
+) -> Result<()> {
+    if disk {
+        crate::diskroot::build_image(build_dir, rootfs, root_image)
+            .context("the disk root image")?;
+        crate::diskroot::write_boot_initrd(agent, initrd)?;
+    } else {
+        let mut partial = initrd.as_os_str().to_owned();
+        partial.push(".partial");
+        let partial = PathBuf::from(partial);
+        let packed = pack_initrd(rootfs, &partial).and_then(|()| {
+            std::fs::rename(&partial, initrd)
+                .with_context(|| format!("cannot move {} into place", partial.display()))
+        });
+        if packed.is_err() {
+            let _ = std::fs::remove_file(&partial);
+        }
+        packed?;
+        match std::fs::remove_file(root_image) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(error)
+                    .with_context(|| format!("cannot remove {}", root_image.display()));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Pin the base images of `contexts` in the build directory's lock: those
 /// not yet pinned, or, with `refresh`, every one, to the digest each
 /// resolves to now. Whether the lock changed.
@@ -972,15 +1017,14 @@ pub fn build(
         )
         .with_context(|| format!("{vm}: image build"))?;
         let initrd = initrd_path(compose, vm);
-        let partial = build_dir.join(format!(".initrd-{vm}.gz.partial"));
-        let packed = pack_initrd(&rootfs, &partial).and_then(|()| {
-            std::fs::rename(&partial, &initrd)
-                .with_context(|| format!("cannot move {} into place", partial.display()))
-        });
-        if packed.is_err() {
-            let _ = std::fs::remove_file(&partial);
-        }
-        packed?;
+        let root_image = crate::diskroot::image_path(compose, vm);
+        let disk = compose
+            .services
+            .get(vm)
+            .and_then(Node::as_map)
+            .is_some_and(crate::diskroot::of);
+        pack_vm(&build_dir, &rootfs, disk, &initrd, &root_image, &agent)
+            .with_context(|| format!("{vm}: packing"))?;
         let image = context.base.image();
         let record = Record {
             pin: crate::imagelock::read(&build_dir).remove(&image),
@@ -990,7 +1034,8 @@ pub fn build(
         };
         let previous = Record::read(&build_dir, vm).and_then(|record| record.packages);
         record.write(&build_dir, vm)?;
-        let size_kb = std::fs::metadata(&initrd).map_or(0, |meta| meta.len() / 1024);
+        let shown = if disk { &root_image } else { &initrd };
+        let size_kb = std::fs::metadata(shown).map_or(0, |meta| meta.len() / 1024);
         let packages = match (&previous, &record.packages) {
             (Some(before), Some(after)) if before == after => ", packages unchanged",
             (Some(_), Some(_)) => ", packages changed",
@@ -999,7 +1044,7 @@ pub fn build(
         writeln!(
             status,
             "  [{vm}] → {} ({size_kb} KB{packages})",
-            initrd.display()
+            shown.display()
         )?;
     }
     writeln!(status, "build: done")?;

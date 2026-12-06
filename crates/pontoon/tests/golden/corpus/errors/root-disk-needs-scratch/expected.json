@@ -1,0 +1,5 @@
+{
+  "error": [
+    "error: vm: root: disk keeps what the VM writes on its scratch disk; give it one, such as scratch: {size: 20g, target: /home/pontoon}"
+  ]
+}
