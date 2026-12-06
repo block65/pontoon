@@ -35,21 +35,40 @@ const ENV_MEGABYTES: &str = "PONTOON_E2E_LOAD_MB";
 /// failure: the range's own are removed with it.
 const ENV_KEEP: &str = "PONTOON_E2E_LOAD_KEEP";
 
-/// Set, the slow reader keeps its interface's GRO, as a guest has it by
-/// default, for a look at what that does to its drops and the resends.
+/// `0` turns GRO off on the slow reader's interface, which a guest has on
+/// by default: its drop counts are then of segments, not of GRO packets,
+/// and the resend check also holds resends to [`RESENDS_A_DROP`].
 const ENV_GRO: &str = "PONTOON_E2E_LOAD_GRO";
+/// `passt` runs a test's load behind passt in place of the built-in
+/// gateway, for a comparison: its figures are passt's, and the checks of
+/// the built-in gateway's counters mean nothing then.
+const ENV_GATEWAY: &str = "PONTOON_E2E_LOAD_GATEWAY";
 
 const MIB: usize = 1 << 20;
 /// What the slow reader reads at, over all its flows: 2 MB/s.
 const SLOW_RATE: usize = 2_000_000;
 /// L4's downloads.
 const SMALL: usize = 4 * MIB;
-/// Resent segments allowed for each segment the guest counted as dropped.
+/// The most times the data at one acknowledgement may be resent while the
+/// acknowledgement stands: the replay when a window reopens, and a
+/// retransmission timer that doubles from a second, which reaches its
+/// seventh firing in two minutes. A sender that resends into every
+/// reopened window of a guest short of memory was seen at thousands.
+const REPEATS: u64 = 8;
+/// Of a hundred resends, how many the guest may have held already: a
+/// retransmission timer now and then fires on data whose acknowledgement
+/// is on its way (1 in 9,769 in one run).
+const UNNEEDED_PERCENT: u64 = 1;
+/// With GRO off: resent segments allowed for each segment the guest counted as dropped.
 const RESENDS_A_DROP: u64 = 3;
 /// A lookup must be answered within this.
 const LOOKUP_MS: f64 = 1000.0;
 /// L2: the longest a download may be idle with its window open.
 const IDLE: f64 = 5.0;
+/// L3: the most frames the switch may give up for the stopped VM. The
+/// stream gate lets 64 KiB of the gateway's segments queue for a port, 44
+/// frames, and the runs gave 44 to 46; without the gate it was 994.
+const STOPPED_DROPS: u64 = 100;
 /// L3: when the VM is stopped, and for how long.
 const STOP_AFTER: Duration = Duration::from_secs(30);
 const STOPPED_FOR: Duration = Duration::from_secs(30);
@@ -73,6 +92,8 @@ struct Load {
     range: Range,
     server: Server,
     redirect: String,
+    /// Where the passt wrapper is, when the load runs behind passt.
+    _passt: Option<tempfile::TempDir>,
 }
 
 impl Load {
@@ -84,23 +105,44 @@ impl Load {
             .map_or(0, |port| port.parse().expect("a port number"));
         let server = Server::start(port);
         let redirect = format!("{SERVER}:{0}=127.0.0.1:{0}", server.port);
-        let range = Range::up_with(EXAMPLE, &[("PONTOON_EGRESS_REDIRECT", &redirect)])?;
-        // The guest counts a dropped GRO packet once, however many segments
-        // it held, and the resend check compares segments with drops: the
-        // VM whose capture it reads takes each segment as it arrives.
-        if std::env::var_os(ENV_GRO).is_none() {
+        let passt = std::env::var(ENV_GATEWAY)
+            .is_ok_and(|gateway| gateway == "passt")
+            .then(|| tempfile::tempdir().expect("a directory for the passt wrapper"));
+        let wrapper = passt
+            .as_ref()
+            .map(|dir| passt_with_the_server_mapped(dir.path()));
+        let env: Vec<(&str, &str)> = match &wrapper {
+            Some(wrapper) => vec![
+                ("PONTOON_GATEWAY", "passt"),
+                ("PONTOON_PASST", wrapper.to_str().expect("a path")),
+            ],
+            None => vec![("PONTOON_EGRESS_REDIRECT", &redirect)],
+        };
+        let range = Range::up_with(EXAMPLE, &env)?;
+        if !gro() {
             range.exec(SLOW, "python3 /opt/load/gro_off.py eth0");
         }
+        println!(
+            "egress-load: {SLOW} has GRO {}, tcp_mem {}",
+            if gro() { "on" } else { "off" },
+            range.exec(SLOW, "cat /proc/sys/net/ipv4/tcp_mem")
+        );
         Some(Self {
             range,
             server,
             redirect,
+            _passt: passt,
         })
     }
 
     fn url(&self, kind: &str, length: usize) -> String {
         format!("http://{SERVER}:{}/{kind}/{length}", self.server.port)
     }
+}
+
+/// Whether the slow reader keeps GRO, as a guest has it.
+fn gro() -> bool {
+    std::env::var(ENV_GRO).map_or(true, |gro| gro != "0")
 }
 
 /// Megabytes of one download of L1 to L3.
@@ -289,6 +331,10 @@ fn assert_answered(vm: &str, seen: Lookups) {
 struct GuestDrops {
     receive_queue: u64,
     all: u64,
+    /// Times its TCP came under memory pressure, and what it pruned for it.
+    pressures: u64,
+    prunes: u64,
+    pruned: u64,
 }
 
 fn guest_drops(r: &Range, vm: &str) -> GuestDrops {
@@ -309,6 +355,9 @@ fn guest_drops(r: &Range, vm: &str) -> GuestDrops {
     GuestDrops {
         receive_queue,
         all: receive_queue + of("TCPOFODrop") + of("TCPZeroWindowDrop") + of("TCPBacklogDrop"),
+        pressures: of("TCPMemoryPressures"),
+        prunes: of("PruneCalled"),
+        pruned: of("RcvPruned"),
     }
 }
 
@@ -317,6 +366,9 @@ impl GuestDrops {
         Self {
             receive_queue: self.receive_queue - before.receive_queue,
             all: self.all - before.all,
+            pressures: self.pressures - before.pressures,
+            prunes: self.prunes - before.prunes,
+            pruned: self.pruned - before.pruned,
         }
     }
 }
@@ -332,31 +384,70 @@ fn sent_to(r: &Range, vm: &str) -> Sent {
     pcap::sent_by(&capture, GATEWAY_MAC)
 }
 
-/// The pcap check: no resends beyond what the guest counted as dropped.
+/// The pcap check: every resent segment carried data the guest was given,
+/// inside a window it had advertised, and did not keep. None had its first
+/// copy lost on the way, at most [`UNNEEDED_PERCENT`] in a hundred were of
+/// data the guest said it held, nothing was sent past the guest's windows,
+/// the same data was not resent more than [`REPEATS`] times with no
+/// acknowledgement between, and a guest that counted no drop saw no resend. With GRO off the guest counts segments, and the resends are
+/// also held to [`RESENDS_A_DROP`] for each.
 fn assert_resends(test: &str, vm: &str, sent: &Sent, drops: GuestDrops) {
+    let needed = sent.resent_segments - sent.lost - sent.unneeded;
     println!(
         "egress-load {test}: {vm} was sent {} segments, {} bytes on {} flows; resent {} segments, \
-         {} bytes ({:.3} % of bytes sent); {} repeated window probes; guest drops {} (TCPRcvQDrop {})",
+         {} bytes ({:.3} % of bytes sent): {needed} of data the guest dropped, {} lost on the way, \
+         {} the guest already held; {} past its window; most repeats at one acknowledgement {}; \
+         {} repeated window probes; guest drops {} \
+         (TCPRcvQDrop {}), TCPMemoryPressures {}, PruneCalled {}, RcvPruned {}",
         sent.segments,
         sent.bytes,
         sent.flows,
         sent.resent_segments,
         sent.resent_bytes,
         sent.resent_share(),
+        sent.lost,
+        sent.unneeded,
+        sent.beyond,
+        sent.most_repeats,
         sent.probes,
         drops.all,
         drops.receive_queue,
+        drops.pressures,
+        drops.prunes,
+        drops.pruned,
     );
     assert!(
         sent.flows > 0,
         "{vm}'s capture holds no data from the gateway"
     );
-    assert!(
-        sent.resent_segments <= RESENDS_A_DROP * drops.all,
-        "{vm}: {} segments resent for {} the guest dropped: more than {RESENDS_A_DROP} a drop",
-        sent.resent_segments,
-        drops.all
+    assert_eq!(
+        (sent.lost, sent.beyond),
+        (0, 0),
+        "{vm}: segments resent whose first copy never reached it, and segments sent past its window"
     );
+    assert!(
+        sent.unneeded * 100 <= sent.resent_segments * UNNEEDED_PERCENT,
+        "{vm}: {} of {} resent segments were of data it already held",
+        sent.unneeded,
+        sent.resent_segments
+    );
+    assert!(
+        sent.most_repeats <= REPEATS,
+        "{vm}: the data at one acknowledgement was resent {} times while it stood",
+        sent.most_repeats
+    );
+    assert!(
+        needed == 0 || drops.all > 0,
+        "{vm}: {needed} segments resent, and the guest counted no drop"
+    );
+    if !gro() {
+        assert!(
+            sent.resent_segments <= RESENDS_A_DROP * drops.all,
+            "{vm}: {} segments resent for {} the guest dropped: more than {RESENDS_A_DROP} a drop",
+            sent.resent_segments,
+            drops.all
+        );
+    }
 }
 
 /// What the switch counted, from its log.
@@ -609,9 +700,15 @@ fn l3_a_stopped_vm_holds_no_one_else_back() {
         assert_eq!(sent_halted.flows, FLOWS, "flows with data in its capture");
         assert_eq!(sent_halted.reset, 0, "flows reset");
     });
-    range.check("the stopped VM's drops are counted", |_| {
-        assert!(counted.stalled > 0, "{counted:?}");
-    });
+    range.check(
+        "the stopped VM's drops are counted, and no more than the gate lets queue",
+        |_| {
+            assert!(
+                (1..=STOPPED_DROPS).contains(&counted.stalled),
+                "{counted:?}"
+            );
+        },
+    );
     load.range.finish();
 }
 
@@ -954,10 +1051,17 @@ fn l7_a_very_slow_reader_draws_no_resends() {
         assert_answered(SLOW, slow);
         assert_answered(OTHER, other);
     });
-    range.check("no data segment is resent", |_| {
-        assert_resends("L7", SLOW, &sent, drops);
-        assert_eq!(sent.resent_segments, 0, "segments resent");
-    });
+    range.check(
+        "no data segment is resent but for what the guest dropped",
+        |_| {
+            assert_resends("L7", SLOW, &sent, drops);
+            // A guest with GRO drops data inside its own window here; one
+            // without drops nothing, and is then resent nothing.
+            if !gro() {
+                assert_eq!(sent.resent_segments, 0, "segments resent");
+            }
+        },
+    );
     load.range.finish();
 }
 

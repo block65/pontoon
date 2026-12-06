@@ -90,21 +90,39 @@ the internet. Each test prints its figures on lines that start `egress-load`.
 |---|---|---|
 | `l1` | 6 parallel 64 MB downloads to a VM reading at 2 MB/s; a lookup each second from it and from a second VM | every lookup answered within 1 s; every download byte-exact; the switch's overflow, stall and refusal counts zero; the resend check |
 | `l2` | the same with 30 downloads | as `l1`; no download idle for more than 5 s with its window open, none idle to the end of the capture |
-| `l3` | `l1`, while a third VM's QEMU is stopped for 30 s in the middle of its 6 downloads (64 MiB each, sent at 1 MB/s, so its windows are open and data is on its way to it) | the two running VMs meet `l1` (but for the stall count); the stopped VM's downloads finish byte-exact, none of its flows is reset, and the switch counted what it dropped for it |
+| `l3` | `l1`, while a third VM's QEMU is stopped for 30 s in the middle of its 6 downloads (64 MiB each, sent at 1 MB/s, so its windows are open and data is on its way to it) | the two running VMs meet `l1` (but for the stall count); the stopped VM's downloads finish byte-exact, none of its flows is reset, and the switch counted what it dropped for it: at least one frame and at most 100, the stream gate letting 44 queue |
 | `l4` | 30 parallel 4 MiB downloads with no length (HTTP/1.0), 2 MB/s in all | each has the full body and ends with FIN, none reset; the resend check |
 | `l5` | 1000 connections from one VM held 20 s and closed, three times against one switch; then once with an unread 1 MiB answer behind each | all 1000 open each time; the switch's RSS under 96 MiB while open; 90 % of the growth returned after the first close; after the third close no more than 2 MiB above the first; its descriptors back to the starting count; with data held, RSS within the gateway's memory account of the start |
 | `l6` | one VM sends UDP datagrams as fast as it can while another downloads 1 GiB | the download keeps half its rate without the flood; the resend check |
-| `l7` | 6 downloads of 512 KiB to a VM reading at 32 KiB/s in all; lookups as `l1` | byte-exact; lookups within 1 s; no data segment resent |
+| `l7` | 6 downloads of 512 KiB to a VM reading at 32 KiB/s in all; lookups as `l1` | byte-exact; lookups within 1 s; the resend check |
 | `l8` | one unthrottled 1 GiB download, three times | the built-in gateway's mean is at least 90 % of passt's on the same host and path; the figures with 32 KiB and 256 KiB buffers (`PONTOON_EGRESS_BUFFER`) are printed beside it. Needs `passt` |
 
-The resend check reads the slow reader's capture (`pcap.rs`, `sent_by`): per
-flow it follows the highest sequence the gateway has sent and counts the data
-segments at or below it, and the test fails on more than 3 for each segment
-the guest counted as dropped (`TCPRcvQDrop`, with its out-of-order, zero-window
-and backlog drops), so a guest that dropped nothing must see none. A one-octet
-window probe sent again while the window is zero is counted apart. The slow
-reader's interface has GRO off, because a guest counts a dropped GRO packet
-once however many segments it held; `PONTOON_E2E_LOAD_GRO=1` leaves it on.
+The resend check reads the slow reader's capture (`pcap.rs`, `sent_by`). Per
+flow it follows the highest sequence the gateway has sent, the guest's
+acknowledgements and SACK blocks, and the furthest edge its windows reached.
+A data segment at or below the highest sequence is a resend, and the test
+fails unless every one carried data the guest was given, inside a window it
+advertised, and did not keep:
+
+- none whose data the capture had not held before (the first copy was lost
+  between the gateway and the VM);
+- at most 1 in 100 that the guest said it held, all of it: acknowledged or
+  selectively acknowledged when it came, or answered with a duplicate SACK;
+- the data at one acknowledgement resent at most 8 times while that
+  acknowledgement stands, so a sender must back off from a guest that drops
+  what it is sent;
+- nothing sent past every window the guest had advertised;
+- none at all for a guest that counted no drop (`TCPRcvQDrop`, with its
+  out-of-order, zero-window and backlog drops).
+
+Resent bytes are printed as a share of the bytes sent, with the guest's
+`TCPMemoryPressures`, `PruneCalled` and `RcvPruned`. A one-octet segment sent
+again is a window probe and counted apart. The slow reader has GRO on, as a
+guest does: it then counts a dropped GRO packet once however many segments it
+held, so resends are not held to a number for each drop. `PONTOON_E2E_LOAD_GRO=0`
+turns GRO off, and the check then also allows at most 3 resent segments for
+each drop, and `l7` none at all. `PONTOON_E2E_LOAD_GATEWAY=passt` runs a
+test's load behind passt, for a comparison of the figures.
 
 `PONTOON_E2E_LOAD_NET` (default `10.20.14`) gives the VMs another /24 and
 `PONTOON_E2E_LOAD_PORT` the server a fixed port. `PONTOON_E2E_LOAD_KEEP=DIR`

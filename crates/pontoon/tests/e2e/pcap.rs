@@ -1,7 +1,7 @@
 //! The pcap files pontoon's capture writes for `capture: true`: classic
 //! little-endian pcap, Ethernet link type.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{BufReader, Read as _};
 use std::net::Ipv4Addr;
@@ -163,9 +163,24 @@ pub struct Sent {
     /// had already sent on their flow.
     pub resent_segments: u64,
     pub resent_bytes: u64,
-    /// One-octet segments sent again while the receiver's window was zero:
-    /// window probes, whose octet the receiver is to refuse. Not resends.
+    /// One-octet segments sent again: window probes, whose octet the
+    /// receiver refuses while its window is zero. Not resends.
     pub probes: u64,
+    /// Of the resent segments, those whose data the capture had not held
+    /// before: the first copy was lost on its way to the receiver.
+    pub lost: u64,
+    /// Of the resent segments, those the receiver said it had already, all
+    /// of each: it had acknowledged or selectively acknowledged the data
+    /// when they came, or answered them with a duplicate SACK. Every other
+    /// resend carried data the receiver was given and did not keep.
+    pub unneeded: u64,
+    /// Segments, window probes apart, that ended past every window the
+    /// receiver had advertised when they came.
+    pub beyond: u64,
+    /// The most times one flow was resent the data at one acknowledgement
+    /// while that acknowledgement stood: a sender that backs off reaches a
+    /// handful, one that answers every reopened window does not stop.
+    pub most_repeats: u64,
     /// The longest time a flow's sender sent no data while its receiver's
     /// window was open: of each gap between two data segments, the part
     /// after the window last opened from zero, when it is open at the end.
@@ -211,6 +226,130 @@ struct Sending {
     opened: Option<f64>,
     data: bool,
     longest_idle: f64,
+    /// The receiver's highest acknowledgement, relative to `base`, and the
+    /// furthest right edge its windows have reached.
+    acked: u32,
+    edge: Option<u32>,
+    /// Ranges below `high` the capture has not held: lost before the receiver.
+    holes: Vec<(u32, u32)>,
+    /// Ranges past `acked` the receiver's SACKs say it holds.
+    held: Vec<(u32, u32)>,
+    /// The latest resends not yet known to be duplicates.
+    resent: VecDeque<(u32, u32)>,
+    /// The acknowledgement the data at it was last resent from, and how
+    /// many times.
+    repeated: (u32, u64),
+}
+
+/// Resends remembered for a flow, for a duplicate SACK to name.
+const REMEMBERED: usize = 512;
+
+/// The options of the TCP header in `options`: each kind and its value.
+fn tcp_options(options: &[u8]) -> Vec<(u8, &[u8])> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(&kind) = options.get(at) {
+        match (kind, options.get(at + 1)) {
+            (0, _) => break,
+            (1, _) => at += 1,
+            (_, Some(&length)) if length >= 2 => {
+                let Some(value) = options.get(at + 2..at + usize::from(length)) else {
+                    break;
+                };
+                found.push((kind, value));
+                at += usize::from(length);
+            }
+            _ => break,
+        }
+    }
+    found
+}
+
+impl Sending {
+    /// A data segment of `start..end`, a window `probe` or not: new, or a
+    /// resend whose first copy was lost, was not needed, or is yet to be judged.
+    fn data(&mut self, sent: &mut Sent, start: u32, end: u32, probe: bool) {
+        if end <= self.high && probe {
+            sent.probes += 1;
+        } else if end <= self.high {
+            sent.resent_segments += 1;
+            sent.resent_bytes += u64::from(end - start);
+            if start == self.acked {
+                self.repeated = if self.repeated.0 == start {
+                    (start, self.repeated.1 + 1)
+                } else {
+                    (start, 1)
+                };
+                sent.most_repeats = sent.most_repeats.max(self.repeated.1);
+            }
+            let hole = self
+                .holes
+                .iter()
+                .position(|&(from, to)| start < to && end > from);
+            if let Some(hole) = hole {
+                // What it leaves of the hole stays one.
+                let (from, to) = self.holes.swap_remove(hole);
+                if from < start {
+                    self.holes.push((from, start));
+                }
+                if end < to {
+                    self.holes.push((end, to));
+                }
+                sent.lost += 1;
+            } else if end <= self.acked
+                || self
+                    .held
+                    .iter()
+                    .any(|&(from, to)| from <= start && end <= to)
+            {
+                sent.unneeded += 1;
+            } else {
+                self.resent.push_back((start, end));
+                if self.resent.len() > REMEMBERED {
+                    self.resent.pop_front();
+                }
+            }
+        } else {
+            if start > self.high {
+                self.holes.push((self.high, start));
+            }
+            if !probe && self.edge.is_some_and(|edge| end > edge) {
+                sent.beyond += 1;
+            }
+            self.high = end;
+        }
+    }
+
+    /// The receiver's acknowledgement up to `acked` with `window` beyond
+    /// it, and its SACK `blocks`.
+    fn acknowledged(&mut self, sent: &mut Sent, acked: u32, window: u32, blocks: &[(u32, u32)]) {
+        if acked > self.acked && acked <= self.high {
+            self.acked = acked;
+        }
+        let edge = self.acked + window;
+        self.edge = Some(self.edge.map_or(edge, |known| known.max(edge)));
+        // The SACK blocks: what the receiver holds past its
+        // acknowledgement, or, first, a duplicate it was sent.
+        for (index, &(from, to)) in blocks.iter().enumerate() {
+            let duplicate = index == 0
+                && (to <= self.acked
+                    || blocks
+                        .get(1)
+                        .is_some_and(|&(outer, end)| outer <= from && to <= end));
+            if duplicate {
+                let before = self.resent.len();
+                // The whole of a resend: a duplicate of its first octet
+                // alone is the window probe the receiver took after all.
+                self.resent
+                    .retain(|&(start, end)| !(from <= start && end <= to));
+                sent.unneeded += (before - self.resent.len()) as u64;
+            } else {
+                self.held.push((from, to));
+            }
+        }
+        let acked = self.acked;
+        self.held.retain(|&(_, to)| to > acked);
+    }
 }
 
 /// Count what the sender with MAC `sender` sent in the capture at `path`:
@@ -251,7 +390,12 @@ pub fn sent_by(path: &Path, sender: [u8; 6]) -> Sent {
             sending.reset |= rst;
             if payload > 0 {
                 let base = *sending.base.get_or_insert(sequence.wrapping_sub(1));
-                let end = sequence.wrapping_sub(base) + payload;
+                let start = sequence.wrapping_sub(base);
+                let end = start + payload;
+                // One octet alone is a window probe. The receiver's window
+                // may read as open by the time a probe is captured: its
+                // update and the probe pass each other.
+                let probe = payload == 1;
                 if let Some(last) = sending.last_data
                     && sending.window != Some(0)
                 {
@@ -260,14 +404,7 @@ pub fn sent_by(path: &Path, sender: [u8; 6]) -> Sent {
                 }
                 sent.segments += 1;
                 sent.bytes += u64::from(payload);
-                if end <= sending.high && payload == 1 && sending.window == Some(0) {
-                    sent.probes += 1;
-                } else if end <= sending.high {
-                    sent.resent_segments += 1;
-                    sent.resent_bytes += u64::from(payload);
-                } else {
-                    sending.high = end;
-                }
+                sending.data(&mut sent, start, end, probe);
                 sending.last_data = Some(at);
                 sending.data = true;
             }
@@ -275,22 +412,13 @@ pub fn sent_by(path: &Path, sender: [u8; 6]) -> Sent {
         } else {
             let key = (flow.src, flow.sport, flow.dst, flow.dport);
             let sending = flows.entry(key).or_default();
+            let options = tcp_options(frame.get(tcp + 20..tcp + header).unwrap_or_default());
             if syn {
                 // The window scale option of the receiver's SYN.
-                let options = frame.get(tcp + 20..tcp + header).unwrap_or_default();
-                let mut at_option = 0;
-                while let Some(&kind) = options.get(at_option) {
-                    match (kind, options.get(at_option + 1)) {
-                        (0, _) => break,
-                        (1, _) => at_option += 1,
-                        (3, Some(3)) => {
-                            sending.scale = options.get(at_option + 2).copied().unwrap_or(0);
-                            at_option += 3;
-                        }
-                        (_, Some(&length)) if length >= 2 => at_option += usize::from(length),
-                        _ => break,
-                    }
-                }
+                sending.scale = options
+                    .iter()
+                    .find_map(|&(kind, value)| (kind == 3).then(|| value.first().copied())?)
+                    .unwrap_or(0);
                 continue;
             }
             sending.reset |= rst;
@@ -302,6 +430,21 @@ pub fn sent_by(path: &Path, sender: [u8; 6]) -> Sent {
                     sending.opened = Some(at);
                 }
                 sending.window = Some(window);
+                if let Some(base) = sending.base {
+                    let blocks: Vec<(u32, u32)> = options
+                        .iter()
+                        .filter(|&&(kind, _)| kind == 5)
+                        .flat_map(|&(_, value)| value.as_chunks::<8>().0)
+                        .map(|block| {
+                            let edge = |at: usize| {
+                                u32::from_be_bytes(block[at..at + 4].try_into().expect("4"))
+                                    .wrapping_sub(base)
+                            };
+                            (edge(0), edge(4))
+                        })
+                        .collect();
+                    sending.acknowledged(&mut sent, word(8).wrapping_sub(base), window, &blocks);
+                }
             }
         }
     }
@@ -428,6 +571,12 @@ fn counts_resends_idle_and_unfinished_flows() {
             record.extend(frame);
             record
         };
+    // The receiver's acknowledgement of everything before `sequence`.
+    let acknowledged = |at: f64, port: u16, sequence: u32| {
+        let mut record = segment(at, false, port, 1, ACK, 1000, 0);
+        record[16 + 14 + 20 + 8..][..4].copy_from_slice(&sequence.to_be_bytes());
+        record
+    };
     let mut pcap = MAGIC_LE.to_vec();
     pcap.extend([2, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0, 0]);
     pcap.extend(LINKTYPE_ETHERNET.to_le_bytes());
@@ -446,6 +595,22 @@ fn counts_resends_idle_and_unfinished_flows() {
         segment(2.5, true, 1000, 5201, ACK, 1000, 1),
         segment(3.0, false, 1000, 1, ACK, 1000, 0),
         segment(3.5, true, 1000, 5201, ACK | FIN, 1000, 50),
+        // Port 3000: the second segment never comes, the third does, and
+        // the second is then sent: lost on the way, not resent for a drop.
+        // The first sent again once acknowledged is not needed.
+        segment(3.6, false, 3000, 0, SYN, 1000, 0),
+        segment(3.6, true, 3000, 7000, SYN | ACK, 1000, 0),
+        segment(3.7, true, 3000, 7001, ACK, 1000, 100),
+        segment(3.7, true, 3000, 7201, ACK, 1000, 100),
+        segment(3.8, true, 3000, 7101, ACK, 1000, 100),
+        acknowledged(3.8, 3000, 7301),
+        segment(3.9, true, 3000, 7001, ACK, 1000, 100),
+        // What follows the acknowledgement, and the same twice more.
+        segment(3.9, true, 3000, 7301, ACK, 1000, 100),
+        segment(3.9, true, 3000, 7301, ACK, 1000, 100),
+        segment(3.9, true, 3000, 7301, ACK, 1000, 100),
+        // And one past the 1000 octets of window it was given.
+        segment(3.9, true, 3000, 8301, ACK | FIN, 1000, 100),
         // Port 2000: data, and then nothing from either end.
         segment(4.0, false, 2000, 0, SYN, 1000, 0),
         segment(4.0, true, 2000, 9000, SYN | ACK, 1000, 0),
@@ -458,10 +623,12 @@ fn counts_resends_idle_and_unfinished_flows() {
     fs::write(&path, &pcap).unwrap();
 
     let sent = sent_by(&path, GATEWAY);
-    assert_eq!((sent.flows, sent.segments, sent.bytes), (2, 7, 362));
-    assert_eq!((sent.resent_segments, sent.resent_bytes), (1, 100));
+    assert_eq!((sent.flows, sent.segments, sent.bytes), (3, 15, 1162));
+    assert_eq!((sent.resent_segments, sent.resent_bytes), (5, 500));
     assert_eq!(sent.probes, 1);
+    assert_eq!((sent.lost, sent.unneeded, sent.beyond), (1, 1, 1));
+    assert_eq!(sent.most_repeats, 2);
     assert!((sent.longest_idle - 0.5).abs() < 1e-6, "{sent:?}");
     assert_eq!((sent.dead, sent.reset), (1, 0));
-    assert!((sent.resent_share() - 100.0 * 100.0 / 362.0).abs() < 1e-9);
+    assert!((sent.resent_share() - 500.0 * 100.0 / 1162.0).abs() < 1e-9);
 }
