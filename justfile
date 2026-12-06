@@ -59,7 +59,7 @@ integration *names: build
     for n in {{names}}; do filters+=("${n//-/_}::"); done
     PONTOON_E2E=1 PONTOON_BIN={{bin}} cargo test -q --locked --test e2e -- --nocapture "${filters[@]}"
 
-# Run the load tests of the built-in egress gateway (L1 to L8), all or the named ones, e.g. `just e2e-load l5` (needs KVM, QEMU and docker; passt for L8)
+# Run the load tests of the built-in egress gateway (L1 to L8), all or the named ones, e.g. `just e2e-load l5` (needs KVM, QEMU and docker)
 e2e-load *names: build
     #!/usr/bin/env bash
     set -euo pipefail

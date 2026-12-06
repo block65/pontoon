@@ -1,6 +1,6 @@
 # One network of each wiring: a VM alone, two VMs wired directly, three VMs
 # on a switch, an egress network's switch, and a host network's bridge,
-# with egress by host routing. b's default route is passt's, so it is named
+# with egress by host routing. b's default route is the gateway's, so it is named
 # as b's resolver; c's is the host's, and a's a VM's, so neither is.
 networks:
   solo:

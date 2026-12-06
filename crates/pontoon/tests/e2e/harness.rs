@@ -556,8 +556,7 @@ impl Range {
                 continue;
             }
             if cfg["egress"].as_bool() == Some(true) || members.len() > 2 {
-                // `switch pid=N`, and on an egress network its gateway after
-                // it: ` gateway: built in`, or passt's ` gateway pid=M`.
+                // `switch pid=N`, and on an egress network ` gateway: built in` after it.
                 let pid: i32 = line
                     .strip_prefix("switch pid=")
                     .and_then(|rest| rest.split_whitespace().next()?.parse().ok())
@@ -565,13 +564,7 @@ impl Range {
                         panic!("{net}: expected a running switch, ps says {line:?}")
                     });
                 if cfg["egress"].as_bool() == Some(true) {
-                    let expected = if std::env::var_os("PONTOON_GATEWAY")
-                        .is_some_and(|value| value == "passt")
-                    {
-                        " gateway pid="
-                    } else {
-                        " gateway: built in"
-                    };
+                    let expected = " gateway: built in";
                     assert!(
                         line.contains(expected),
                         "{net}: expected{expected:?}, ps says {line:?}"

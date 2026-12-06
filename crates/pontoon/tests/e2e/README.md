@@ -95,7 +95,7 @@ the internet. Each test prints its figures on lines that start `egress-load`.
 | `l5` | 1000 connections from one VM held 20 s and closed, three times against one switch; then once with an unread 1 MiB answer behind each | all 1000 open each time; the switch's RSS under 96 MiB while open; 90 % of the growth returned after the first close; after the third close no more than 2 MiB above the first; its descriptors back to the starting count; with data held, RSS within the gateway's memory account of the start |
 | `l6` | one VM sends UDP datagrams as fast as it can while another downloads 1 GiB | the download keeps half its rate without the flood; the resend check |
 | `l7` | 6 downloads of 512 KiB to a VM reading at 32 KiB/s in all; lookups as `l1` | byte-exact; lookups within 1 s; the resend check |
-| `l8` | one unthrottled 1 GiB download, three times | the built-in gateway's mean is at least 90 % of passt's on the same host and path; the figures with 32 KiB and 256 KiB buffers (`PONTOON_EGRESS_BUFFER`) are printed beside it. Needs `passt` |
+| `l8` | one unthrottled 1 GiB download, three times | none: its figures, and those with 32 KiB and 256 KiB buffers (`PONTOON_EGRESS_BUFFER`), are printed for comparison between runs and hosts |
 
 The resend check reads the slow reader's capture (`pcap.rs`, `sent_by`). Per
 flow it follows the highest sequence the gateway has sent, the guest's
@@ -121,8 +121,7 @@ again is a window probe and counted apart. The slow reader has GRO on, as a
 guest does: it then counts a dropped GRO packet once however many segments it
 held, so resends are not held to a number for each drop. `PONTOON_E2E_LOAD_GRO=0`
 turns GRO off, and the check then also allows at most 3 resent segments for
-each drop, and `l7` none at all. `PONTOON_E2E_LOAD_GATEWAY=passt` runs a
-test's load behind passt, for a comparison of the figures.
+each drop, and `l7` none at all.
 
 `PONTOON_E2E_LOAD_NET` (default `10.20.14`) gives the VMs another /24 and
 `PONTOON_E2E_LOAD_PORT` the server a fixed port. `PONTOON_E2E_LOAD_KEEP=DIR`

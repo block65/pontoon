@@ -211,45 +211,6 @@ struct Report<'a, W: Write> {
     ok: bool,
 }
 
-/// What `passt --version` prints, written to a file rather than a pipe:
-/// Debian's passt prints nothing into a pipe (likely its `AppArmor`
-/// profile, which revalidates inherited descriptors at exec), though it
-/// does into a file or a terminal. Where even that gives nothing, dpkg's
-/// record of the package, in passt's own words.
-fn passt_version_output(program: &std::ffi::OsStr) -> String {
-    let path = std::env::temp_dir().join(format!(".pontoon-passt-version-{}", std::process::id()));
-    let printed = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .ok()
-        .and_then(|file| {
-            std::process::Command::new(program)
-                .arg("--version")
-                .stdin(std::process::Stdio::null())
-                .stdout(file)
-                .stderr(std::process::Stdio::null())
-                .status()
-                .ok()
-        })
-        .and_then(|_| std::fs::read_to_string(&path).ok())
-        .unwrap_or_default();
-    let _ = std::fs::remove_file(&path);
-    if !printed.trim().is_empty() {
-        return printed;
-    }
-    std::process::Command::new("dpkg-query")
-        .args(["-W", "-f", "passt ${Version}\n", "passt"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map_or_else(String::new, |output| {
-            String::from_utf8_lossy(&output.stdout).into_owned()
-        })
-}
-
 /// Whether `network up` writes host egress rules here.
 fn manages_iptables() -> bool {
     let value = std::env::var(crate::egress::ENV_IPTABLES).ok();
@@ -625,75 +586,6 @@ impl<W: Write> Report<'_, W> {
         Ok(())
     }
 
-    /// With `PONTOON_GATEWAY=passt`: whether the egress gateway's passt is
-    /// there, and at least [`crate::switch::passt::MIN_PASST`]; reported
-    /// either way.
-    fn passt(&mut self) -> Result<bool> {
-        use crate::switch::passt::{ENV_PASST, FIN_PASST, MIN_PASST, passt_program, passt_version};
-        let program = passt_program();
-        let named = std::env::var_os(ENV_PASST).is_some_and(|path| !path.is_empty());
-        let installed = if named {
-            std::path::Path::new(&program).is_file()
-        } else {
-            on_path(crate::switch::passt::PASST)
-        };
-        let label = if named {
-            format!(
-                "passt at {} ({ENV_PASST}), the egress gateway chosen by PONTOON_GATEWAY",
-                program.to_string_lossy()
-            )
-        } else {
-            "passt in PATH (the egress gateway chosen by PONTOON_GATEWAY)".to_owned()
-        };
-        self.check(
-            &label,
-            installed,
-            &format!(
-                "install passt, set {ENV_PASST}, or leave {} unset for the built-in gateway",
-                crate::switch::ENV_GATEWAY
-            ),
-        )?;
-        if !installed {
-            return Ok(false);
-        }
-        let output = passt_version_output(&program);
-        let (year, month, day) = MIN_PASST;
-        match passt_version(&output) {
-            Some((date, commit)) => {
-                self.check(
-                    &format!(
-                        "passt {:04}-{:02}-{:02} ({commit}), {year:04}-{month:02}-{day:02} or later",
-                        date.0, date.1, date.2
-                    ),
-                    date >= MIN_PASST,
-                    &format!(
-                        "install passt {year:04}-{month:02}-{day:02} or later (Debian 13 has it), or set {ENV_PASST} to one"
-                    ),
-                )?;
-                if date >= MIN_PASST && date < FIN_PASST {
-                    let (year, month, day) = FIN_PASST;
-                    self.note(
-                        "this passt does not resend a FIN it could not write, so under load a \
-                         download that ends at the connection's close can hang",
-                        &[format!(
-                            "set {ENV_PASST} to a passt {year:04}-{month:02}-{day:02} or later, or leave \
-                             {} unset for the built-in gateway",
-                            crate::switch::ENV_GATEWAY
-                        )],
-                    )?;
-                }
-            }
-            None => self.note(
-                &format!(
-                    "passt's version is unknown ({:?}): the gateway needs {year:04}-{month:02}-{day:02} or later",
-                    output.lines().next().unwrap_or("")
-                ),
-                &[],
-            )?,
-        }
-        Ok(true)
-    }
-
     /// What the built-in egress gateway needs of the host: a nameserver to
     /// carry `.254`'s DNS to, and, short of failing, ping sockets and room
     /// for its flows' sockets.
@@ -834,22 +726,14 @@ impl<W: Write> Report<'_, W> {
                 .socket_networks()
                 .any(|net| compose.network_flag(net, "egress"))
             {
-                if crate::switch::passt_chosen() {
-                    let installed = self.passt()?;
-                    if installed {
-                        self.check(
-                            "passt starts (it sandboxes itself in unprivileged user namespaces)",
-                            crate::switch::passt::passt_starts().is_ok(),
-                            &format!(
-                                "allow unprivileged user namespaces (on Ubuntu, AppArmor restricts \
-                                 them), or leave {} unset for the built-in gateway",
-                                crate::switch::ENV_GATEWAY
-                            ),
-                        )?;
-                    }
-                } else {
-                    self.gateway()?;
+                if std::env::var_os("PONTOON_GATEWAY").is_some() {
+                    self.note(
+                        "PONTOON_GATEWAY is set, but egress has only the built-in gateway now \
+                         (passt was removed); it is ignored",
+                        &["unset PONTOON_GATEWAY".to_owned()],
+                    )?;
                 }
+                self.gateway()?;
             }
             let queue = std::fs::read_to_string(MAX_DGRAM_QLEN)
                 .ok()

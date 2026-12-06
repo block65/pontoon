@@ -162,14 +162,12 @@ fn children(parent: u32) -> Vec<u32> {
         .collect()
 }
 
-/// An egress switch of two ports, `a.sock` and `b.sock`, in `dir`, started
-/// with `flags` after its subnet; `None` when it cannot start here, said.
-fn start_egress(dir: &Path, flags: &[&str]) -> Option<Child> {
+/// An egress switch of two ports, `a.sock` and `b.sock`, in `dir`.
+fn start_egress(dir: &Path) -> Child {
     let mut child = Command::new(env!("CARGO_BIN_EXE_pontoon"))
         .args(["__switch", "test", "wan"])
         .arg(dir)
         .args(["--egress", "10.30.0.0/24"])
-        .args(flags)
         .arg("--")
         .args([dir.join("a.sock"), dir.join("b.sock")])
         .stdin(Stdio::null())
@@ -184,16 +182,12 @@ fn start_egress(dir: &Path, flags: &[&str]) -> Option<Child> {
         if let Some(status) = child.try_wait().unwrap() {
             let mut error = String::new();
             std::io::Read::read_to_string(child.stderr.as_mut().unwrap(), &mut error).unwrap();
-            if error.contains("user namespaces") {
-                println!("skipped: passt cannot start here: {error}");
-                return None;
-            }
             panic!("the switch exited with {status}: {error}");
         }
         assert!(Instant::now() < deadline, "the switch never started");
         std::thread::sleep(Duration::from_millis(20));
     }
-    Some(child)
+    child
 }
 
 const MAC_A: [u8; 6] = [2, 0, 0, 0, 0, 0xa];
@@ -261,7 +255,7 @@ fn an_egress_switch_is_its_own_gateway_at_254_and_answers_what_it_does_not_carry
     }
     let dir = tempfile::tempdir().unwrap();
     let (a, b) = (port(dir.path(), "a.sock"), port(dir.path(), "b.sock"));
-    let mut child = start_egress(dir.path(), &[]).expect("the built-in gateway starts anywhere");
+    let mut child = start_egress(dir.path());
     assert_eq!(
         children(child.id()),
         [] as [u32; 0],
@@ -292,45 +286,6 @@ fn an_egress_switch_is_its_own_gateway_at_254_and_answers_what_it_does_not_carry
 
     child.kill().unwrap();
     child.wait().unwrap();
-}
-
-#[test]
-fn with_passt_chosen_an_egress_switch_puts_passt_behind_it_and_keeps_its_quirks_from_the_vms() {
-    let passt_present = Command::new("passt")
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success());
-    if !passt_present {
-        println!("skipped: needs passt");
-        return;
-    }
-    let dir = tempfile::tempdir().unwrap();
-    let (a, b) = (port(dir.path(), "a.sock"), port(dir.path(), "b.sock"));
-    let Some(mut child) = start_egress(dir.path(), &["--passt"]) else {
-        return;
-    };
-    let gateways = children(child.id());
-    assert_eq!(gateways.len(), 1, "one passt behind the switch");
-    assert!(
-        all_received(&a, Duration::from_millis(500))
-            .iter()
-            .all(|frame| frame[6..12] != GATEWAY_MAC),
-        "passt's own ARP requests, the host's LAN neighbours among them, reach no VM"
-    );
-    assert_gateway_is_254(dir.path(), &a, &b);
-
-    child.kill().unwrap();
-    child.wait().unwrap();
-    let deadline = Instant::now() + WAIT;
-    while gateways
-        .iter()
-        .any(|pid| std::path::Path::new(&format!("/proc/{pid}")).exists())
-    {
-        assert!(Instant::now() < deadline, "a passt outlived its switch");
-        std::thread::sleep(Duration::from_millis(20));
-    }
 }
 
 #[test]
@@ -473,7 +428,7 @@ const MAC_C: [u8; 6] = [2, 0, 0, 0, 0, 0xc];
 /// The bug this guards against: a burst toward a guest that is not reading
 /// for a moment. A Unix datagram socket fits about 93 full-size frames in
 /// flight; the switch used to drop the rest, and with them DNS replies
-/// passt sent among a download's frames.
+/// the gateway sent among a download's frames.
 #[test]
 fn a_burst_toward_a_port_that_reads_late_arrives_whole_and_in_order() {
     let dir = tempfile::tempdir().unwrap();

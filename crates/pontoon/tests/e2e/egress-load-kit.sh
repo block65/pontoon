@@ -1,7 +1,7 @@
 #!/bin/sh
 # The egress load tests (L1 to L8) from a kit `just e2e-load-kit` packed, on
 # a host with neither cargo nor docker. Needs read-write /dev/kvm,
-# /dev/vhost-vsock, qemu-system-x86_64, and passt for L8.
+# /dev/vhost-vsock, and qemu-system-x86_64.
 #
 # usage: ./run.sh [TEST...]      all of them, or the named ones: l1 ... l8
 #

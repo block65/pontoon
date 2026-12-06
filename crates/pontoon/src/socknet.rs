@@ -156,29 +156,6 @@ impl Project {
             .join(format!("{network}.log")))
     }
 
-    /// Whether the switch running as `pid` has passt for its gateway, not
-    /// the built-in one: it was started with `--passt`.
-    #[must_use]
-    pub fn gateway_is_passt(&self, pid: i32) -> bool {
-        proc_cmdline(pid).iter().any(|arg| arg == "--passt")
-    }
-
-    /// The pid of the passt gateway of `network`'s switch: its child passt
-    /// (which may run as `passt.avx2` and the like, the binary passt picks
-    /// for the CPU).
-    #[must_use]
-    pub fn gateway_pid(&self, network: &str) -> Option<i32> {
-        let switch = self.switch_pid(network)?;
-        std::fs::read_dir("/proc")
-            .ok()?
-            .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<i32>().ok())
-            .find(|&pid| {
-                parent_pid(pid) == Some(switch)
-                    && std::fs::read_to_string(format!("/proc/{pid}/comm"))
-                        .is_ok_and(|comm| comm.starts_with(crate::switch::passt::PASST))
-            })
-    }
-
     /// What `network`'s switch runs with, as the configuration stands.
     ///
     /// # Errors
@@ -229,7 +206,6 @@ impl Project {
             project: self.name.clone(),
             network: network.to_owned(),
             dir: self.net_dir()?,
-            passt: egress.is_some() && crate::switch::passt_chosen(),
             egress,
             segment,
             ports,
@@ -296,23 +272,9 @@ impl Project {
                 if options.is(&proc_cmdline(pid)) {
                     continue;
                 }
-                // Why it is not the switch wanted: its gateway is of the
-                // other kind (PONTOON_GATEWAY differs from when it was
-                // started), or its ports are other VMs'.
-                let running = proc_cmdline(pid);
-                let why = if running.iter().any(|arg| arg == "--passt") == options.passt {
-                    "VMs changed".to_owned()
-                } else {
-                    format!(
-                        "gateway is {} and {} now asks for {}, which ends its VMs' open connections",
-                        gateway_kind(!options.passt),
-                        crate::switch::ENV_GATEWAY,
-                        gateway_kind(options.passt)
-                    )
-                };
                 writeln!(
                     status,
-                    "{verb}: network {network}'s {why}; replacing its switch (pid={pid})"
+                    "{verb}: network {network}'s VMs changed; replacing its switch (pid={pid})"
                 )?;
                 kill_parallel(&[pid]);
             }
@@ -380,11 +342,6 @@ impl Project {
     }
 }
 
-/// What a switch's gateway is called, by whether it is passt.
-fn gateway_kind(passt: bool) -> &'static str {
-    if passt { "passt" } else { "built in" }
-}
-
 /// Start the switch `options` describes, detached, its output in `log`
 /// (the previous run's kept as `<log>.1`), and return its pid once it holds
 /// its pidfile lock: once its gateway, if it has one, runs.
@@ -439,13 +396,6 @@ impl StartLock {
         }
         Ok(Self { _file: file })
     }
-}
-
-/// The parent of process `pid`, from /proc.
-fn parent_pid(pid: i32) -> Option<i32> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let after = &stat[stat.rfind(')')? + 2..];
-    after.split_whitespace().nth(1)?.parse().ok()
 }
 
 /// The `-netdev` with id `net{iface}` in a QEMU argv.

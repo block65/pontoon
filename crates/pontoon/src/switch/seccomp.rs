@@ -2,8 +2,8 @@
 //!
 //! After Landlock ([`super::sandbox`]) the switch of a built-in gateway
 //! installs a seccomp filter: a call that is not in [`ALLOWED`] ends the
-//! process (`SECCOMP_RET_KILL_PROCESS`), as passt's filter does. The filter
-//! reads the call's number and nothing of its arguments; what a permitted
+//! process (`SECCOMP_RET_KILL_PROCESS`). The filter reads
+//! the call's number and nothing of its arguments; what a permitted
 //! call may reach is Landlock's part.
 //!
 //! The list was not guessed. It is what the switch was seen to call, on

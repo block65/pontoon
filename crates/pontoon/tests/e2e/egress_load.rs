@@ -7,7 +7,6 @@
 //! Each prints its figures on lines that start `egress-load`.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt as _;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -23,7 +22,7 @@ const OTHER: &str = "other";
 const HALTED: &str = "halted";
 const NETWORK: &str = "uplink";
 /// A public address nothing answers at (TEST-NET-2), which the redirect
-/// hook, or passt's own mapping, connects to the server on the host.
+/// hook connects to the server on the host.
 const SERVER: &str = "198.51.100.9";
 /// The server's port on the host's loopback, when a free one will not do.
 const ENV_PORT: &str = "PONTOON_E2E_LOAD_PORT";
@@ -39,11 +38,6 @@ const ENV_KEEP: &str = "PONTOON_E2E_LOAD_KEEP";
 /// by default: its drop counts are then of segments, not of GRO packets,
 /// and the resend check also holds resends to [`RESENDS_A_DROP`].
 const ENV_GRO: &str = "PONTOON_E2E_LOAD_GRO";
-/// `passt` runs a test's load behind passt in place of the built-in
-/// gateway, for a comparison: its figures are passt's, and the checks of
-/// the built-in gateway's counters mean nothing then.
-const ENV_GATEWAY: &str = "PONTOON_E2E_LOAD_GATEWAY";
-
 const MIB: usize = 1 << 20;
 /// What the slow reader reads at, over all its flows: 2 MB/s.
 const SLOW_RATE: usize = 2_000_000;
@@ -92,8 +86,6 @@ struct Load {
     range: Range,
     server: Server,
     redirect: String,
-    /// Where the passt wrapper is, when the load runs behind passt.
-    _passt: Option<tempfile::TempDir>,
 }
 
 impl Load {
@@ -105,20 +97,7 @@ impl Load {
             .map_or(0, |port| port.parse().expect("a port number"));
         let server = Server::start(port);
         let redirect = format!("{SERVER}:{0}=127.0.0.1:{0}", server.port);
-        let passt = std::env::var(ENV_GATEWAY)
-            .is_ok_and(|gateway| gateway == "passt")
-            .then(|| tempfile::tempdir().expect("a directory for the passt wrapper"));
-        let wrapper = passt
-            .as_ref()
-            .map(|dir| passt_with_the_server_mapped(dir.path()));
-        let env: Vec<(&str, &str)> = match &wrapper {
-            Some(wrapper) => vec![
-                ("PONTOON_GATEWAY", "passt"),
-                ("PONTOON_PASST", wrapper.to_str().expect("a path")),
-            ],
-            None => vec![("PONTOON_EGRESS_REDIRECT", &redirect)],
-        };
-        let range = Range::up_with(EXAMPLE, &env)?;
+        let range = Range::up_with(EXAMPLE, &[("PONTOON_EGRESS_REDIRECT", &redirect)])?;
         if !gro() {
             range.exec(SLOW, "python3 /opt/load/gro_off.py eth0");
         }
@@ -131,7 +110,6 @@ impl Load {
             range,
             server,
             redirect,
-            _passt: passt,
         })
     }
 
@@ -1079,34 +1057,17 @@ fn restart(r: &Range, env: &[(&str, &str)]) {
     r.report_with(&["up"], env, UP_TIMEOUT);
 }
 
-/// A program that runs passt with [`SERVER`] as the host's loopback, where
-/// pontoon's own arguments give the VMs no way to the host.
-fn passt_with_the_server_mapped(dir: &std::path::Path) -> std::path::PathBuf {
-    let passt = std::env::var("PONTOON_PASST").unwrap_or_else(|_| "passt".to_owned());
-    let path = dir.join("passt-mapped");
-    fs::write(
-        &path,
-        format!(
-            "#!/bin/sh\nfor arg in \"$@\"; do\n  shift\n  if [ \"$arg\" = --no-map-gw ]; then set -- \"$@\" \
-             --map-host-loopback {SERVER}; else set -- \"$@\" \"$arg\"; fi\ndone\nexec {passt} \"$@\"\n"
-        ),
-    )
-    .expect("the passt wrapper");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("its mode");
-    path
-}
-
-/// L8: one unthrottled flow is not limited by the ring or the loop's
-/// tick: at least 90 % of passt's figure on the same host and path. The
-/// figures with 32 KiB and 256 KiB buffers are recorded beside it.
+/// L8: what one unthrottled flow carries, with the default buffers and
+/// with 32 KiB and 256 KiB ones: figures recorded for comparison between
+/// runs and hosts, not checked.
 #[test]
 #[ignore = "a load test: just e2e-load"]
-fn l8_one_unthrottled_flow_against_passt() {
-    let Some(mut load) = Load::up() else {
+fn l8_one_unthrottled_flow() {
+    let Some(load) = Load::up() else {
         return;
     };
     let url = load.url("fast", FAST);
-    let built_in = throughput(&load.range, &url, "built-in gateway");
+    throughput(&load.range, &url, "built-in gateway");
     for buffer in BUFFERS {
         restart(
             &load.range,
@@ -1121,28 +1082,5 @@ fn l8_one_unthrottled_flow_against_passt() {
             &format!("built-in gateway, {} KiB buffers", buffer >> 10),
         );
     }
-    let wrapper = tempfile::tempdir().expect("a directory for the passt wrapper");
-    let passt = passt_with_the_server_mapped(wrapper.path());
-    load.range.check(
-        "the built-in gateway carries at least 90 % of passt's figure",
-        |r| {
-            restart(
-                r,
-                &[
-                    ("PONTOON_GATEWAY", "passt"),
-                    ("PONTOON_PASST", passt.to_str().expect("a path")),
-                ],
-            );
-            let passt = throughput(r, &url, "passt");
-            println!(
-                "egress-load L8: built-in {built_in:.1} MB/s is {:.0} % of passt's {passt:.1} MB/s",
-                built_in * 100.0 / passt
-            );
-            assert!(
-                built_in >= 0.9 * passt,
-                "{built_in:.1} MB/s against passt's {passt:.1} MB/s"
-            );
-        },
-    );
     load.range.finish();
 }

@@ -11,7 +11,7 @@
 //!
 //! The queue is bounded and served fairly across flows (deficit round
 //! robin), so a DNS reply does not wait behind a bulk download. What queues
-//! here from another VM, or from a passt, cannot be held back at its source:
+//! here from another VM cannot be held back at its source:
 //! when the queue overflows it gives up frames from its longest flow, so a
 //! bulk transfer loses a little and resends, and the drop is counted. The
 //! built-in gateway is held back instead: it sends a port only what the
@@ -51,7 +51,7 @@ pub const GATE_AGE: Duration = Duration::from_millis(250);
 /// Who queued a frame: what the built-in gateway's gates count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Origin {
-    /// Another port, or a passt: it cannot be held back.
+    /// Another port: it cannot be held back.
     Switched,
     /// The built-in gateway, a TCP segment.
     Stream,
@@ -127,7 +127,7 @@ impl Port {
     /// Send `frame` here, or queue it behind what waits.
     pub fn push(&mut self, frame: &[u8], now: Instant, drops: &mut Drops) {
         if self.stuck {
-            drops.vm_stalled += 1;
+            drops.stalled += 1;
             return;
         }
         if self.bytes == 0 {
@@ -272,7 +272,7 @@ impl Port {
             self.progress = now;
         } else if now.duration_since(self.progress) >= STALL {
             let queued: usize = self.flows.values().map(|queue| queue.frames.len()).sum();
-            drops.vm_stalled += u64::try_from(queued).unwrap_or(u64::MAX);
+            drops.stalled += u64::try_from(queued).unwrap_or(u64::MAX);
             self.flows.clear();
             self.round.clear();
             self.bytes = 0;
@@ -294,7 +294,7 @@ impl Port {
         let dropped = queue.frames.pop_back().map(|(frame, _)| frame.len());
         if let Some(length) = dropped {
             queue.bytes -= length;
-            drops.vm_overflow += 1;
+            drops.overflow += 1;
         }
         if queue.frames.is_empty() {
             self.flows.remove(&flow);
@@ -312,7 +312,7 @@ impl Port {
         let mut renewed = false;
         for attempt in 0..2 {
             let Some(socket) = self.connected(now, attempt > 0) else {
-                drops.vm_gone += 1;
+                drops.gone += 1;
                 self.gone = true;
                 return Sent::Lost;
             };
@@ -343,12 +343,12 @@ impl Port {
                     renewed = true;
                 }
                 _ => {
-                    drops.vm_other += 1;
+                    drops.other += 1;
                     return Sent::Lost;
                 }
             }
         }
-        drops.vm_gone += 1;
+        drops.gone += 1;
         self.gone = true;
         Sent::Lost
     }
