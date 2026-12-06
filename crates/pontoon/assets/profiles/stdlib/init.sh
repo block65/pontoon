@@ -76,6 +76,19 @@ if [ -n "$NET_HOSTNAME" ]; then
     echo "$NET_HOSTNAME" > /proc/sys/kernel/hostname
 fi
 
+# Names that resolve with no resolver, as on any host: localhost, and the
+# VM's own name on Debian's 127.0.1.1. Alpine's base ships an /etc/hosts;
+# a Debian image has none, since Docker writes one into each container at
+# run time and none into the image, so localhost would go to DNS and fail.
+# An image's own /etc/hosts is kept.
+if [ ! -e /etc/hosts ]; then
+    {
+        echo "127.0.0.1	localhost"
+        echo "::1	localhost ip6-localhost ip6-loopback"
+        [ -z "$NET_HOSTNAME" ] || echo "127.0.1.1	$NET_HOSTNAME"
+    } > /etc/hosts
+fi
+
 # Loopback, each interface's address and the routes (net.ip, net.gw,
 # net.route), over rtnetlink; a route whose gateway is not reachable yet is
 # retried a while, then left out with a warning.
