@@ -728,8 +728,8 @@ impl<W: Write> Report<'_, W> {
             {
                 if std::env::var_os("PONTOON_GATEWAY").is_some() {
                     self.note(
-                        "PONTOON_GATEWAY is set, but egress has only the built-in gateway now \
-                         (passt was removed); it is ignored",
+                        "PONTOON_GATEWAY is set, but egress has only the built-in gateway now; \
+                         it is ignored",
                         &["unset PONTOON_GATEWAY".to_owned()],
                     )?;
                 }

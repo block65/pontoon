@@ -53,8 +53,8 @@ const MEMORY: usize = 128 << 20;
 /// The size of each connection's two buffers, while its port's share of
 /// [`MEMORY`] is under half used; past that `slirm` gives a new connection
 /// its small ones. What a buffer holds is the most a flow has on its way to
-/// the VM: `slirm`'s default of 64 KiB held one download to 86 % of what
-/// passt carried on the same host, and this size to 105 %.
+/// the VM: with `slirm`'s default of 64 KiB one download carried about a
+/// fifth less than with this size.
 const BUFFER: usize = 256 << 10;
 /// Sockets the switch wants for flows, when the descriptor limit allows.
 pub const SOCKETS: usize = 4096;
