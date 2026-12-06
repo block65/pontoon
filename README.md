@@ -7,6 +7,7 @@ QEMU microVM orchestrator. Define VMs, networks, and layers in a `pontoon.yml` f
 - Linux with KVM (`/dev/kvm`)
 - QEMU (`qemu-system-x86_64`) built with seccomp (libseccomp), as distribution packages are; `pontoon doctor` checks it
 - Docker (for building VM images and the kernel); pontoon runs the `docker` CLI, so rootless Docker works through `DOCKER_HOST` or a context
+
 Optional:
 
 - [passt](https://passt.top) 2025-05-03 (Debian 13's) or later, and unprivileged user namespaces, only where `PONTOON_GATEWAY=passt` chooses it as an [egress network's gateway](#internet-egress) in place of the built-in one. `pontoon doctor` checks for it only then. `PONTOON_PASST=/path/to/passt` runs that one instead of `PATH`'s; distribution packages keep their AppArmor profile, which applies by path, and their security updates
@@ -25,7 +26,7 @@ install -m 0755 target/x86_64-unknown-linux-musl/release/pontoon target/x86_64-u
 ```
 pontoon doctor            # check prerequisites
 pontoon build-kernel      # build the guest kernel into ~/.cache/pontoon/kernel/ (one-time, shared)
-pontoon build             # build per-VM initrds from layers
+pontoon build             # build per-VM images from layers
 pontoon up                # start all VMs
 ```
 
