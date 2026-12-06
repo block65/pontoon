@@ -57,15 +57,49 @@ pub fn image_path(compose: &Compose, vm: &str) -> PathBuf {
     crate::initrd::build_dir(compose).join(format!("root-{vm}.erofs"))
 }
 
-/// Write the EROFS image of the rootfs tar `rootfs` to `image`, through a
-/// temporary file renamed into place, so VMs running from the last one keep it.
+/// Where a build directory keeps its EROFS images, each named by the
+/// SHA-256 of the rootfs tar it was made from; `root-<vm>.erofs` is a hard
+/// link to one. Services whose builds are identical so share one file, on
+/// disk and in the host's page cache, and an unchanged image is not made again.
+const STORE: &str = "erofs";
+
+/// Link `image` to the EROFS image of the rootfs tar `rootfs`, making it
+/// first unless the build directory has one from an identical tar. The link
+/// is renamed into place, so VMs running from the last image keep it; images
+/// no service links to any more are removed.
 ///
 /// # Errors
-/// The build context cannot be written, or the Docker build fails.
+/// The tar cannot be read, the Docker build fails, or the image cannot be linked.
 pub fn build_image(build_dir: &Path, rootfs: &Path, image: &Path) -> Result<()> {
+    let store = build_dir.join(STORE);
+    std::fs::create_dir_all(&store)
+        .with_context(|| format!("cannot create {}", store.display()))?;
+    let stored = store.join(format!("{}.erofs", sha256_hex(rootfs)?));
+    if !stored.is_file() {
+        let made = make_image(build_dir, rootfs)?;
+        std::fs::rename(made.path().join("root.erofs"), &stored)
+            .with_context(|| format!("the EROFS build left no image for {}", image.display()))?;
+    }
+    let mut partial = image.as_os_str().to_owned();
+    partial.push(".partial");
+    let partial = PathBuf::from(partial);
+    let _ = std::fs::remove_file(&partial);
+    if std::fs::hard_link(&stored, &partial).is_err() {
+        std::fs::copy(&stored, &partial).with_context(|| {
+            format!("cannot copy {} to {}", stored.display(), partial.display())
+        })?;
+    }
+    std::fs::rename(&partial, image)
+        .with_context(|| format!("cannot move {} into place", partial.display()))?;
+    prune(&store);
+    Ok(())
+}
+
+/// Run `mkfs.erofs` over the rootfs tar `rootfs` in a Docker build; the
+/// image is `root.erofs` in the directory returned.
+fn make_image(build_dir: &Path, rootfs: &Path) -> Result<crate::initrd::TempDir> {
     let work = crate::initrd::TempDir::new(build_dir, ".build-erofs-")?;
     let context = work.path().join("context");
-    let out = work.path().join("out");
     std::fs::create_dir(&context)
         .with_context(|| format!("cannot create {}", context.display()))?;
     std::fs::write(context.join("Dockerfile"), DOCKERFILE)?;
@@ -74,9 +108,51 @@ pub fn build_image(build_dir: &Path, rootfs: &Path, image: &Path) -> Result<()> 
         std::fs::copy(rootfs, &tar)
             .with_context(|| format!("cannot copy {} into the build", rootfs.display()))?;
     }
-    crate::initrd::docker_build(&["-q"], &crate::initrd::local_output(&out), &context)?;
-    std::fs::rename(out.join("root.erofs"), image)
-        .with_context(|| format!("the EROFS build left no image for {}", image.display()))
+    let out = crate::initrd::TempDir::new(build_dir, ".erofs-out-")?;
+    crate::initrd::docker_build(&["-q"], &crate::initrd::local_output(out.path()), &context)?;
+    Ok(out)
+}
+
+/// The SHA-256 of the file at `path`, in hex.
+fn sha256_hex(path: &Path) -> Result<String> {
+    use sha2::Digest as _;
+    let mut file =
+        std::fs::File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+    let mut hasher = sha2::Sha256::new();
+    let mut chunk = vec![0_u8; 1 << 20];
+    loop {
+        let read = std::io::Read::read(&mut file, &mut chunk)
+            .with_context(|| format!("cannot read {}", path.display()))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&chunk[..read]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .fold(String::with_capacity(64), |mut hex, byte| {
+            use std::fmt::Write as _;
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        }))
+}
+
+/// Remove the images in `store` that no `root-<vm>.erofs` links to: their
+/// only link is the store's own. A VM still running from one keeps it open.
+fn prune(store: &Path) {
+    use std::os::unix::fs::MetadataExt as _;
+    let Ok(entries) = std::fs::read_dir(store) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry
+            .metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.nlink() == 1)
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Write the boot initramfs of a disk-root VM, the guest agent at `agent` as
