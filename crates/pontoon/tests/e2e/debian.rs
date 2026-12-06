@@ -62,6 +62,25 @@ fn range() {
             "pontoon\n/home/pontoon"
         );
     });
+    // Debian images carry no /etc/hosts (Docker writes one per container),
+    // so the init writes it. 127.0.1.1 shows the answer came from that file:
+    // a resolver behind .254 may answer localhost itself, never this.
+    range.check(
+        "localhost and the VM's own name resolve from /etc/hosts",
+        |r| {
+            assert_eq!(
+                r.exec(VM, "getent ahostsv4 localhost | head -n 1 | cut -d' ' -f1"),
+                "127.0.0.1"
+            );
+            assert_eq!(
+                r.exec(
+                    VM,
+                    "getent ahostsv4 \"$(hostname)\" | head -n 1 | cut -d' ' -f1"
+                ),
+                "127.0.1.1"
+            );
+        },
+    );
     range.check("names resolve through .254", |r| {
         let (status, out) = r.rc(VM, "getent hosts example.com", 15);
         assert_eq!(status, 0, "{out}");
