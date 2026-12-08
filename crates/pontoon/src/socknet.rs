@@ -196,7 +196,7 @@ impl Project {
                     registry: self.run_dir()?.join(crate::attach::REGISTRY_DIR),
                     export: export.name.clone(),
                     proxy: export.proxy_address(),
-                    port: export.port,
+                    ports: export.ports(),
                     proxy_mac: parse_mac(&mac)
                         .ok_or_else(|| anyhow!("{} has no MAC on {network}", export.service))?,
                 })

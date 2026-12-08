@@ -134,8 +134,8 @@ pub struct Segment {
     pub export: String,
     /// The proxy's address.
     pub proxy: Ipv4Addr,
-    /// The proxy's port.
-    pub port: u16,
+    /// The provider's ports: all a consumer may reach.
+    pub ports: Vec<u16>,
     /// The proxy interface's MAC.
     pub proxy_mac: [u8; 6],
 }
@@ -170,7 +170,16 @@ impl Options {
                 "--segment".to_owned(),
                 segment.registry.display().to_string(),
                 segment.export.clone(),
-                format!("{}:{}", segment.proxy, segment.port),
+                format!(
+                    "{}:{}",
+                    segment.proxy,
+                    segment
+                        .ports
+                        .iter()
+                        .map(u16::to_string)
+                        .collect::<Vec<_>>()
+                        .join(",")
+                ),
                 format_mac(segment.proxy_mac),
             ]);
         }
@@ -195,7 +204,7 @@ impl Options {
         let usage = || {
             anyhow!(
                 "{COMMAND}: usage: PROJECT NETWORK DIR [--egress SUBNET [--allow DEST:PORT]... \
-                 [--no-internet]] [--segment REGISTRY EXPORT PROXY:PORT MAC] -- PORT..."
+                 [--no-internet]] [--segment REGISTRY EXPORT PROXY:PORT[,PORT]... MAC] -- PORT..."
             )
         };
         let [project, network, dir, flags @ ..] = head else {
@@ -227,19 +236,24 @@ impl Options {
                     rest = tail;
                 }
                 [flag, registry, export, proxy, mac, tail @ ..] if flag == "--segment" => {
-                    let (address, port) = proxy
+                    let (address, ports) = proxy
                         .rsplit_once(':')
-                        .and_then(|(address, port)| {
-                            Some((address.parse().ok()?, port.parse().ok()?))
+                        .and_then(|(address, ports)| {
+                            let ports: Option<Vec<u16>> =
+                                ports.split(',').map(|port| port.parse().ok()).collect();
+                            Some((
+                                address.parse().ok()?,
+                                ports.filter(|ports| !ports.is_empty())?,
+                            ))
                         })
                         .ok_or_else(|| {
-                            anyhow!("{COMMAND}: --segment {proxy} is not ADDRESS:PORT")
+                            anyhow!("{COMMAND}: --segment {proxy} is not ADDRESS:PORT[,PORT]...")
                         })?;
                     segment = Some(Segment {
                         registry: PathBuf::from(registry),
                         export: export.clone(),
                         proxy: address,
-                        port,
+                        ports,
                         proxy_mac: parse_mac(mac)
                             .ok_or_else(|| anyhow!("{COMMAND}: --segment {mac} is not a MAC"))?,
                     });
@@ -378,7 +392,7 @@ fn format_mac(mac: [u8; 6]) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Isolation {
     proxy: Ipv4Addr,
-    port: u16,
+    ports: Vec<u16>,
     proxy_mac: [u8; 6],
     consumers: Vec<([u8; 6], Ipv4Addr)>,
 }
@@ -389,7 +403,7 @@ impl Isolation {
     pub fn new(segment: &Segment, consumers: Vec<([u8; 6], Ipv4Addr)>) -> Self {
         Self {
             proxy: segment.proxy,
-            port: segment.port,
+            ports: segment.ports.clone(),
             proxy_mac: segment.proxy_mac,
             consumers,
         }
@@ -427,9 +441,13 @@ impl Isolation {
                 ARP => arp_addresses(frame).is_some_and(|(sha, spa, tpa)| {
                     sha == self.proxy_mac && spa == self.proxy && tpa == address
                 }),
-                IPV4 => tcp_ports(frame).is_some_and(|(from, to, source_port, _)| {
-                    from == self.proxy && to == address && source_port == self.port
-                }),
+                // A segment with ACK set: a SYN alone, opening a connection
+                // from a served port, goes nowhere either.
+                IPV4 => {
+                    tcp_ports(frame).is_some_and(|(from, to, source_port, _)| {
+                        from == self.proxy && to == address && self.ports.contains(&source_port)
+                    }) && tcp_flags(frame).is_some_and(|flags| flags & TCP_ACK != 0)
+                }
                 _ => false,
             };
             return allowed.then_some(index + 1);
@@ -448,7 +466,7 @@ impl Isolation {
             IPV4 => {
                 to_proxy
                     && tcp_ports(frame).is_some_and(|(from, to, _, port)| {
-                        from == address && to == self.proxy && port == self.port
+                        from == address && to == self.proxy && self.ports.contains(&port)
                     })
             }
             _ => false,
@@ -462,6 +480,16 @@ fn tcp_ports(frame: &[u8]) -> Option<(Ipv4Addr, Ipv4Addr, u16, u16)> {
     let (protocol, source, destination, source_port, port) = transport(frame)?;
     (protocol == TCP).then_some((source, destination, source_port, port))
 }
+
+/// An unfragmented IPv4 TCP segment's flags byte.
+fn tcp_flags(frame: &[u8]) -> Option<u8> {
+    tcp_ports(frame)?;
+    let header = usize::from(*frame.get(14)? & 0x0f) * 4;
+    frame.get(14 + header + 13).copied()
+}
+
+/// The TCP header's ACK flag.
+const TCP_ACK: u8 = 0x10;
 
 /// An unfragmented IPv4 TCP or UDP datagram's protocol, source and
 /// destination addresses, and source and destination ports.
@@ -1456,7 +1484,7 @@ mod tests {
                 registry: PathBuf::from("/r"),
                 export: "http".to_owned(),
                 proxy: Ipv4Addr::from(PROXY_IP),
-                port: 3128,
+                ports: vec![3128],
                 proxy_mac: PROXY_MAC,
             },
             vec![(MAC_A, Ipv4Addr::from(IP_A)), (MAC_B, Ipv4Addr::from(IP_B))],
@@ -1487,8 +1515,30 @@ mod tests {
         let source_port = if source == PROXY_IP { 3128 } else { 40000_u16 };
         header.extend(source_port.to_be_bytes());
         header.extend(port.to_be_bytes());
-        header.extend([0; 16]);
+        // Sequence and acknowledgment numbers, a 20-byte header with ACK set,
+        // and window, checksum and urgent pointer.
+        header.extend([0; 8]);
+        header.extend([0x50, TCP_ACK]);
+        header.extend([0; 6]);
         frame(macs.1, macs.0, [0x08, 0x00], &header)
+    }
+
+    #[test]
+    fn a_consumer_reaches_each_of_the_provider_s_ports_and_no_other() {
+        let segment = Isolation::new(
+            &Segment {
+                registry: PathBuf::from("/r"),
+                export: "cache".to_owned(),
+                proxy: Ipv4Addr::from(PROXY_IP),
+                ports: vec![3000, 9092],
+                proxy_mac: PROXY_MAC,
+            },
+            vec![(MAC_A, Ipv4Addr::from(IP_A))],
+        );
+        let to_provider = |port: u16| tcp((MAC_A, PROXY_MAC), IP_A, PROXY_IP, port, 0);
+        assert_eq!(segment.route(1, &to_provider(3000)), Some(0));
+        assert_eq!(segment.route(1, &to_provider(9092)), Some(0));
+        assert_eq!(segment.route(1, &to_provider(3128)), None, "another port");
     }
 
     #[test]
@@ -1580,6 +1630,13 @@ mod tests {
             None,
             "a connection the proxy opens to a consumer"
         );
+        let mut syn = tcp((PROXY_MAC, MAC_B), PROXY_IP, IP_B, 40000, 0);
+        syn[47] = 0x02;
+        assert_eq!(
+            segment.route(0, &syn),
+            None,
+            "a connection the proxy opens from its own port"
+        );
         assert_eq!(
             segment.route(0, &tcp((PROXY_MAC, MAC_B), PROXY_IP, IP_A, 40000, 0)),
             None,
@@ -1610,7 +1667,7 @@ mod tests {
                 registry: PathBuf::from("/r/.attachments"),
                 export: "http".to_owned(),
                 proxy: Ipv4Addr::from(PROXY_IP),
-                port: 3128,
+                ports: vec![3128, 9092],
                 proxy_mac: PROXY_MAC,
             }),
             ports: vec![PathBuf::from("/r/proxy/net1.sock")],

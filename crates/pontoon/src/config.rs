@@ -45,6 +45,9 @@ pub fn config_json(project: &Project) -> anyhow::Result<Value> {
             if let Some(binding) = &output.binding {
                 reference["binding"] = json!(binding);
             }
+            if let Some(endpoint) = &output.endpoint {
+                reference["endpoint"] = json!(endpoint);
+            }
             environment.insert(output.variable.clone(), reference);
         }
     }
@@ -149,8 +152,13 @@ fn exports_json(project: &Project) -> Value {
             name.clone(),
             json!({
                 "service": export.service,
-                "type": crate::export::HTTP_PROXY,
-                "url": export.url(),
+                "type": export.kind.name(),
+                "url": (export.kind == crate::export::Kind::HttpProxy).then(|| export.url()),
+                "endpoints": export
+                    .endpoints
+                    .keys()
+                    .map(|endpoint| (endpoint.clone(), json!(export.endpoint_url(endpoint))))
+                    .collect::<Map<String, Value>>(),
                 "network": export.network(),
                 "subnet": export.subnet.to_string(),
                 "credentials": credentials,

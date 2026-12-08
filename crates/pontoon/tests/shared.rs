@@ -297,6 +297,95 @@ fn a_shared_project_is_selected_by_name_from_anywhere_and_given_its_segment() {
     }
 }
 
+const CACHES: &str = "\
+version: 1
+profiles:
+  p:
+    attachments:
+      caches.ci: {}
+projects:
+  caches:
+    services:
+      cache:
+        layers: [shell]
+        healthcheck: {test: [CMD, nc, -z, 127.0.0.1, '9092']}
+    exports:
+      ci:
+        service: cache
+        type: tcp
+        network: {subnet: 10.254.1.0/24}
+        endpoints:
+          bazel: {port: 9092, scheme: grpc}
+          npm: {port: 4873, path: /}
+  agent:
+    attachments:
+      cache: {project: caches, export: ci, start: if-needed}
+    services:
+      vm:
+        layers: [shell]
+        attachments: [cache]
+        environment:
+          MOON_REMOTE_HOST: {attachment: cache, output: url, endpoint: bazel}
+          NPM_PORT: {attachment: cache, output: port, endpoint: npm}
+          CACHE_HOST: {attachment: cache, output: address}
+directories:
+  '@/work':
+    project: agent
+    instance: agent
+    profile: p
+";
+
+#[test]
+fn a_tcp_export_gives_its_service_the_segment_and_nothing_of_a_proxy() {
+    let fixture = Fixture::new(&["work"]);
+    fixture.write(CACHES);
+    let config = json(&fixture.pontoon(&fixture.path("work"), &["-p", "caches", "config"]));
+    let cache = &config["services"]["cache"];
+    assert_eq!(cache["networks"]["export-ci"]["ipv4_address"], "10.254.1.1");
+    assert_eq!(cache["environment"]["PROXY_LISTEN"], Value::Null);
+    assert_eq!(cache["kernel_args"]["svc.start"], Value::Null);
+    assert_eq!(cache["mounts"], Value::Null);
+    let export = &config["exports"]["ci"];
+    assert_eq!(export["type"], "tcp");
+    assert_eq!(export["url"], Value::Null);
+    assert_eq!(export["endpoints"]["bazel"], "grpc://10.254.1.1:9092");
+    assert_eq!(export["endpoints"]["npm"], "http://10.254.1.1:4873/");
+    let consumer = json(&fixture.pontoon(&fixture.path("work"), &["config"]));
+    assert_eq!(
+        consumer["services"]["vm"]["environment"]["MOON_REMOTE_HOST"],
+        serde_json::json!({"attachment": "cache", "output": "url", "endpoint": "bazel"})
+    );
+}
+
+#[test]
+fn a_tcp_export_and_its_consumers_are_checked() {
+    let fixture = Fixture::new(&["work"]);
+    for (from, to, dir, said) in [
+        (
+            "        healthcheck: {test: [CMD, nc, -z, 127.0.0.1, '9092']}\n",
+            "",
+            "-p caches",
+            "service cache needs a healthcheck",
+        ),
+        (
+            "CACHE_HOST: {attachment: cache, output: address}",
+            "CACHE_HOST: {attachment: cache, output: address, endpoint: npm}",
+            "",
+            "address takes none",
+        ),
+    ] {
+        fixture.write(&CACHES.replace(from, to));
+        let mut args: Vec<&str> = dir.split_whitespace().collect();
+        args.push("config");
+        let out = fixture.pontoon(&fixture.path("work"), &args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && stderr.contains(said),
+            "{to}: {stderr}"
+        );
+    }
+}
+
 #[test]
 fn cli_ps_of_a_shared_project_selected_by_name_claims_no_mapping() {
     let fixture = Fixture::new(&["elsewhere"]);

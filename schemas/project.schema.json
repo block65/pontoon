@@ -283,6 +283,8 @@
                       "output": {
                         "enum": [
                           "url",
+                          "address",
+                          "port",
                           "ca_bundle_path"
                         ]
                       }
@@ -290,6 +292,32 @@
                     "required": [
                       "attachment",
                       "output"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "attachment": {
+                        "type": "string",
+                        "pattern": "^[a-z0-9][a-z0-9_-]*$"
+                      },
+                      "output": {
+                        "enum": [
+                          "url",
+                          "port"
+                        ]
+                      },
+                      "endpoint": {
+                        "type": "string",
+                        "pattern": "^[a-z0-9][a-z0-9_-]*$",
+                        "description": "One of a tcp export's endpoints."
+                      }
+                    },
+                    "required": [
+                      "attachment",
+                      "output",
+                      "endpoint"
                     ],
                     "additionalProperties": false
                   },
@@ -316,7 +344,7 @@
                     "additionalProperties": false
                   }
                 ],
-                "description": "A value that is taken from an attachment at each launch: the URL of the proxy, the guest path of its CA certificate, or a sentinel that the proxy replaces with the bound secret."
+                "description": "A value that is taken from an attachment at each launch: an http-proxy export's proxy URL, address or port, the guest path of its CA certificate, or a sentinel that the proxy replaces with the bound secret; or a tcp export's address, or an endpoint's URL or port."
               }
             ],
             "astru": {
@@ -970,86 +998,160 @@
       }
     },
     "export": {
-      "type": "object",
-      "properties": {
-        "type": {
-          "const": "http-proxy"
-        },
-        "service": {
-          "type": "string",
-          "pattern": "^[a-z0-9][a-z0-9_-]*$"
-        },
-        "port": {
-          "$ref": "#/$defs/port",
-          "description": "Defaults to 3128."
-        },
-        "network": {
+      "oneOf": [
+        {
           "type": "object",
           "properties": {
-            "isolation": {
-              "const": "per-attachment"
+            "type": {
+              "const": "http-proxy"
             },
-            "access": {
-              "const": "proxy-only"
-            },
-            "subnet": {
+            "service": {
               "type": "string",
-              "pattern": "^[0-9.]+/(1[6-9]|2[0-8])$",
-              "description": "Defaults to 10.254.0.0/24."
+              "pattern": "^[a-z0-9][a-z0-9_-]*$"
+            },
+            "port": {
+              "$ref": "#/$defs/port",
+              "description": "Defaults to 3128."
+            },
+            "network": {
+              "type": "object",
+              "properties": {
+                "isolation": {
+                  "const": "per-attachment"
+                },
+                "access": {
+                  "const": "proxy-only"
+                },
+                "subnet": {
+                  "type": "string",
+                  "pattern": "^[0-9.]+/(1[6-9]|2[0-8])$",
+                  "description": "Defaults to 10.254.0.0/24."
+                }
+              },
+              "required": [],
+              "additionalProperties": false,
+              "description": "The segment between the proxy and its consumers."
+            },
+            "credentials": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]*$"
+              },
+              "additionalProperties": {
+                "type": "object",
+                "description": "The host and header in which the proxy places the bound secret.",
+                "properties": {
+                  "host": {
+                    "type": "string",
+                    "pattern": "^(\\*\\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$",
+                    "description": "A host, or *.suffix for the subdomains of suffix."
+                  },
+                  "port": {
+                    "$ref": "#/$defs/port",
+                    "description": "Defaults to 443."
+                  },
+                  "header": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "scheme": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Text that precedes the secret in the header, as in Bearer <secret>."
+                  }
+                },
+                "required": [
+                  "host",
+                  "header"
+                ],
+                "additionalProperties": false
+              },
+              "description": "The credentials that a profile may bind to secrets for the consumers of this export."
             }
           },
-          "required": [],
+          "required": [
+            "type",
+            "service"
+          ],
           "additionalProperties": false,
-          "description": "The segment between the proxy and its consumers."
+          "description": "An intercepting proxy. Its service must include the stdlib http-proxy layer."
         },
-        "credentials": {
+        {
           "type": "object",
-          "propertyNames": {
-            "type": "string",
-            "pattern": "^[a-z0-9][a-z0-9_-]*$"
-          },
-          "additionalProperties": {
-            "type": "object",
-            "description": "The host and header in which the proxy places the bound secret.",
-            "properties": {
-              "host": {
-                "type": "string",
-                "pattern": "^(\\*\\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$",
-                "description": "A host, or *.suffix for the subdomains of suffix."
-              },
-              "port": {
-                "$ref": "#/$defs/port",
-                "description": "Defaults to 443."
-              },
-              "header": {
-                "type": "string",
-                "minLength": 1
-              },
-              "scheme": {
-                "type": "string",
-                "minLength": 1,
-                "description": "Text that precedes the secret in the header, as in Bearer <secret>."
-              }
+          "properties": {
+            "type": {
+              "const": "tcp"
             },
-            "required": [
-              "host",
-              "header"
-            ],
-            "additionalProperties": false
+            "service": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]*$"
+            },
+            "network": {
+              "type": "object",
+              "properties": {
+                "isolation": {
+                  "const": "per-attachment"
+                },
+                "access": {
+                  "const": "proxy-only"
+                },
+                "subnet": {
+                  "type": "string",
+                  "pattern": "^[0-9.]+/(1[6-9]|2[0-8])$",
+                  "description": "Defaults to 10.254.0.0/24."
+                }
+              },
+              "required": [],
+              "additionalProperties": false,
+              "description": "The segment between the service and its consumers."
+            },
+            "endpoints": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]*$"
+              },
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "port": {
+                    "$ref": "#/$defs/port"
+                  },
+                  "scheme": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9+.-]*$",
+                    "description": "The URL's scheme. Defaults to http."
+                  },
+                  "path": {
+                    "type": "string",
+                    "pattern": "^/[!-~]*$",
+                    "description": "The URL's path, from /, with no query. Defaults to none."
+                  }
+                },
+                "required": [
+                  "port"
+                ],
+                "additionalProperties": false,
+                "description": "A TCP port of the service that consumers may reach, and how its URL is written."
+              },
+              "minProperties": 1,
+              "description": "The ports consumers reach, by name, each its own port."
+            }
           },
-          "description": "The credentials that a profile may bind to secrets for the consumers of this export."
+          "required": [
+            "type",
+            "service",
+            "endpoints"
+          ],
+          "additionalProperties": false,
+          "description": "A plain TCP service on named ports. Its service must have a healthcheck."
         }
-      },
-      "required": [
-        "type",
-        "service"
       ],
-      "additionalProperties": false,
-      "description": "Its service must include the stdlib http-proxy layer.",
       "astru": {
         "class": "authority",
         "does": "offer a service to other projects, as the export \"{name}\"",
-        "means": "Projects a profile grants it to connect through it, and it adds the credentials listed here to their requests.",
+        "means": "Projects a profile grants it to reach the service it names; an http-proxy export also adds the credentials listed to their requests.",
         "without": "projects attached to it cannot start."
       }
     }

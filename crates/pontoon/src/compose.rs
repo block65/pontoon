@@ -676,10 +676,12 @@ pub const EXPORTS_DIR: &str = "exports";
 pub const CA_DIR: &str = "ca";
 
 /// Give an export's service what serving consumers takes: an interface on the
-/// export's segment at its proxy address, the CA directory mounted writable
-/// (the proxy creates its CA there on first start), the address to listen
-/// on, the `http-proxy` layer started, and, unless it has one, a healthcheck
-/// that passes once the proxy listens.
+/// export's segment at its proxy address, and for an `http-proxy` export the
+/// CA directory mounted writable (the proxy creates its CA there on first
+/// start), the address to listen on, the `http-proxy` layer started, and,
+/// unless it has one, a healthcheck that passes once the proxy listens. A
+/// `tcp` export's service must have its own healthcheck, which consumers'
+/// launches wait on.
 fn provide(root: &mut Map, export: &Export, ca_dir: &Path) -> Result<()> {
     let network = export.network();
     let place = format!("exports.{}", export.name);
@@ -714,6 +716,28 @@ fn provide(root: &mut Map, export: &Export, ca_dir: &Path) -> Result<()> {
             export.service
         );
     };
+    let mut address = Map::new();
+    address.set(
+        "ipv4_address",
+        Node::string(export.proxy_address().to_string()),
+    );
+    entry(svc, "networks")?.set(&network, Node::Map(address));
+    if export.kind == export::Kind::Tcp {
+        if svc.get("healthcheck").is_none_or(Node::is_null) {
+            bail!(
+                "{place}: service {} needs a healthcheck: consumers' launches wait until it \
+                 passes, so their first connection finds the service listening",
+                export.service
+            );
+        }
+        return Ok(());
+    }
+    serve_proxy(svc, export, ca_dir, &place)
+}
+
+/// Give an `http-proxy` export's service its layer started, the CA directory,
+/// the address to listen on, and a healthcheck unless it has one.
+fn serve_proxy(svc: &mut Map, export: &Export, ca_dir: &Path, place: &str) -> Result<()> {
     let layered = matches!(svc.get("layers"), Some(Node::Seq(layers))
         if layers.iter().any(|layer| layer.as_str() == Some(export::PROXY_LAYER)));
     if !layered {
@@ -723,12 +747,6 @@ fn provide(root: &mut Map, export: &Export, ca_dir: &Path) -> Result<()> {
             export::PROXY_LAYER
         );
     }
-    let mut address = Map::new();
-    address.set(
-        "ipv4_address",
-        Node::string(export.proxy_address().to_string()),
-    );
-    entry(svc, "networks")?.set(&network, Node::Map(address));
     let mut mount = Map::new();
     mount.set(
         "source",

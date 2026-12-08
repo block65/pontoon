@@ -1,13 +1,18 @@
 //! Exports: what a global project offers other projects, and the grants and
 //! requests that attach a consumer to one.
 //!
-//! The one export type is `http-proxy`: the export's service runs the stdlib
-//! `http-proxy` layer, and each consumer VM that attaches gets its own port on
-//! an isolated segment to it (see [`crate::switch`]), its own address and
-//! generated sentinels, and the credentials its profile binds. The proxy
-//! guards credentials: each is bound to one destination and header, and its
-//! sentinel is replaced only on a request there. Where consumers may connect
-//! is not the proxy's concern but the provider's networks'.
+//! An export is one of two types. Either way each consumer VM that attaches
+//! gets its own port on an isolated segment to the export's service (see
+//! [`crate::switch`]), its own address, and reaches only the export's ports.
+//!
+//! - `http-proxy`: the service runs the stdlib `http-proxy` layer, and a
+//!   consumer also gets generated sentinels for the credentials its profile
+//!   binds. The proxy guards credentials: each is bound to one destination and
+//!   header, and its sentinel is replaced only on a request there. Where
+//!   consumers may connect is not the proxy's concern but the provider's networks'.
+//! - `tcp`: the service runs whatever it likes, and the export names its
+//!   `endpoints`, each a TCP port with the scheme and path of its URL; a
+//!   consumer takes an endpoint's URL, port, or the service's address.
 
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
@@ -18,8 +23,10 @@ use crate::hostnet::Cidr;
 use crate::paths::valid_name;
 use crate::yaml::{Map, Node, repr_str};
 
-/// The one export type.
+/// The export type of an intercepting proxy guarding credentials.
 pub const HTTP_PROXY: &str = "http-proxy";
+/// The export type of a plain TCP service with named endpoints.
+pub const TCP: &str = "tcp";
 /// The stdlib layer an `http-proxy` export's service must run.
 pub const PROXY_LAYER: &str = "http-proxy";
 /// The port the proxy listens on when the export names none.
@@ -35,23 +42,66 @@ pub const GUEST_ATTACHMENTS: &str = "/run/pontoon-proxy/attachments";
 /// The values `start` takes: the provider is started when it is not running.
 pub const START_IF_NEEDED: &str = "if-needed";
 
-const EXPORT_KEYS: [&str; 5] = ["service", "type", "port", "network", "credentials"];
+const EXPORT_KEYS: [&str; 6] = [
+    "service",
+    "type",
+    "port",
+    "network",
+    "credentials",
+    "endpoints",
+];
+const ENDPOINT_KEYS: [&str; 3] = ["port", "scheme", "path"];
 const NETWORK_KEYS: [&str; 3] = ["isolation", "access", "subnet"];
 const CREDENTIAL_KEYS: [&str; 4] = ["host", "port", "header", "scheme"];
 const REQUEST_KEYS: [&str; 4] = ["project", "export", "start", "intercept"];
 const GRANT_KEYS: [&str; 1] = ["bindings"];
 /// The outputs a consumer's environment may take from an attachment.
-pub const OUTPUTS: [&str; 3] = ["url", "ca_bundle_path", "sentinel"];
+pub const OUTPUTS: [&str; 5] = ["url", "address", "port", "ca_bundle_path", "sentinel"];
+
+/// What an export serves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// The stdlib intercepting proxy, guarding credentials.
+    HttpProxy,
+    /// A plain TCP service at its endpoints.
+    Tcp,
+}
+
+impl Kind {
+    /// Its `type`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::HttpProxy => HTTP_PROXY,
+            Self::Tcp => TCP,
+        }
+    }
+}
+
+/// A port of a `tcp` export's service, and how its URL is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Endpoint {
+    /// The TCP port.
+    pub port: u16,
+    /// The URL's scheme, `http` unless named.
+    pub scheme: String,
+    /// The URL's path, empty or from `/`.
+    pub path: String,
+}
 
 /// An export a global project offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Export {
     /// Its name under `exports`.
     pub name: String,
-    /// The service that runs the proxy.
+    /// What it serves.
+    pub kind: Kind,
+    /// The service that runs the proxy or the TCP service.
     pub service: String,
-    /// The port the proxy listens on.
+    /// The port the proxy listens on; unused by a `tcp` export.
     pub port: u16,
+    /// A `tcp` export's endpoints, by name.
+    pub endpoints: BTreeMap<String, Endpoint>,
     /// The attachment segment: the proxy at its first host address, consumers after it.
     pub subnet: Cidr,
     /// The credentials a profile may bind for its consumers, by name.
@@ -95,6 +145,32 @@ impl Export {
     #[must_use]
     pub fn url(&self) -> String {
         format!("http://{}:{}", self.proxy_address(), self.port)
+    }
+
+    /// The URL of endpoint `name` of a `tcp` export.
+    #[must_use]
+    pub fn endpoint_url(&self, name: &str) -> Option<String> {
+        let endpoint = self.endpoints.get(name)?;
+        Some(format!(
+            "{}://{}:{}{}",
+            endpoint.scheme,
+            self.proxy_address(),
+            endpoint.port,
+            endpoint.path
+        ))
+    }
+
+    /// Every port a consumer may reach: the proxy's, or each endpoint's.
+    #[must_use]
+    pub fn ports(&self) -> Vec<u16> {
+        match self.kind {
+            Kind::HttpProxy => vec![self.port],
+            Kind::Tcp => self
+                .endpoints
+                .values()
+                .map(|endpoint| endpoint.port)
+                .collect(),
+        }
     }
 
     /// The provider network that carries the export's segment.
@@ -200,6 +276,8 @@ pub struct Output {
     pub output: String,
     /// For a `sentinel`, the credential whose sentinel it is.
     pub binding: Option<String>,
+    /// For a `url` or `port` of a `tcp` export, the endpoint's name.
+    pub endpoint: Option<String>,
 }
 
 /// Take the `{attachment, output, binding}` values out of service `vm`'s
@@ -258,7 +336,11 @@ pub fn take_outputs(
         }
         let variable = key.to_text();
         let place = format!("{vm}.environment.{variable}");
-        let reference = mapping(value, &place, &["attachment", "output", "binding"])?;
+        let reference = mapping(
+            value,
+            &place,
+            &["attachment", "output", "binding", "endpoint"],
+        )?;
         let Some(attachment) = reference.get("attachment").and_then(Node::as_str) else {
             bail!("{place}.attachment is required: one of the attachments {vm} lists");
         };
@@ -285,12 +367,26 @@ pub fn take_outputs(
                  takes; it is required for sentinel and refused otherwise"
             );
         }
+        let endpoint = reference
+            .get("endpoint")
+            .map(|endpoint| {
+                endpoint
+                    .as_str()
+                    .filter(|name| valid_name(name))
+                    .map(str::to_owned)
+                    .ok_or_else(|| anyhow::anyhow!("{place}.endpoint must name an endpoint"))
+            })
+            .transpose()?;
+        if endpoint.is_some() && !matches!(output, "url" | "port") {
+            bail!("{place}: endpoint picks a tcp export's url or port; {output} takes none");
+        }
         outputs.push(Output {
             vm: vm.to_owned(),
             variable,
             attachment: attachment.to_owned(),
             output: output.to_owned(),
             binding,
+            endpoint,
         });
     }
     *environment = kept;
@@ -320,17 +416,38 @@ fn export_definition(name: &str, node: &Node, place: &str) -> Result<Export> {
     else {
         bail!("{place}.service is required: the service that runs the proxy");
     };
-    match map.get("type").and_then(Node::as_str) {
-        Some(HTTP_PROXY) => {}
+    let kind = match map.get("type").and_then(Node::as_str) {
+        Some(HTTP_PROXY) => Kind::HttpProxy,
+        Some(TCP) => Kind::Tcp,
         other => bail!(
-            "{place}.type must be {HTTP_PROXY}, the one export type, got {}",
+            "{place}.type must be {HTTP_PROXY} or {TCP}, got {}",
             other.map_or_else(|| "nothing".to_owned(), repr_str)
         ),
-    }
+    };
+    let only = |key: &str, of: Kind| -> Result<()> {
+        if kind != of && map.get(key).is_some() {
+            bail!(
+                "{place}.{key} is for a {} export, and this one is {}",
+                of.name(),
+                kind.name()
+            );
+        }
+        Ok(())
+    };
+    only("port", Kind::HttpProxy)?;
+    only("credentials", Kind::HttpProxy)?;
+    only("endpoints", Kind::Tcp)?;
     let port = match map.get("port") {
         None => DEFAULT_PORT,
         Some(port) => port_number(port, &format!("{place}.port"))?,
     };
+    let endpoints = endpoint_definitions(map.get("endpoints"), &format!("{place}.endpoints"))?;
+    if kind == Kind::Tcp && endpoints.is_empty() {
+        bail!(
+            "{place}.endpoints is required for a tcp export: name each port consumers reach, as \
+             {{web: {{port: 8080}}}}"
+        );
+    }
     let mut subnet = Cidr::parse(DEFAULT_SUBNET).unwrap_or(Cidr {
         address: Ipv4Addr::new(10, 254, 0, 0),
         prefix: 24,
@@ -369,11 +486,66 @@ fn export_definition(name: &str, node: &Node, place: &str) -> Result<Export> {
     }
     Ok(Export {
         name: name.to_owned(),
+        kind,
         service: service.to_owned(),
         port,
+        endpoints,
         subnet,
         credentials,
     })
+}
+
+fn endpoint_definitions(node: Option<&Node>, place: &str) -> Result<BTreeMap<String, Endpoint>> {
+    let mut endpoints: BTreeMap<String, Endpoint> = BTreeMap::new();
+    for (name, definition) in entries(node, place, "an endpoint")? {
+        let place = format!("{place}.{name}");
+        let map = mapping(&definition, &place, &ENDPOINT_KEYS)?;
+        let Some(port) = map.get("port") else {
+            bail!("{place}.port is required: the TCP port the service listens on");
+        };
+        let port = port_number(port, &format!("{place}.port"))?;
+        if let Some((other, _)) = endpoints.iter().find(|(_, endpoint)| endpoint.port == port) {
+            bail!("{place}.port {port} is endpoint {other}'s too; give each endpoint its own port");
+        }
+        let scheme = match map.get("scheme") {
+            None => "http".to_owned(),
+            Some(scheme) => scheme
+                .as_str()
+                .filter(|scheme| {
+                    scheme.starts_with(|c: char| c.is_ascii_lowercase())
+                        && scheme.chars().all(|c| {
+                            c.is_ascii_lowercase() || c.is_ascii_digit() || "+.-".contains(c)
+                        })
+                })
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "{place}.scheme must be a lowercase URL scheme such as grpc, got {}",
+                        scheme.repr()
+                    )
+                })?,
+        };
+        let path = match map.get("path") {
+            None => String::new(),
+            Some(path) => path
+                .as_str()
+                .filter(|path| {
+                    path.starts_with('/')
+                        && path
+                            .chars()
+                            .all(|c| c.is_ascii_graphic() && c != '?' && c != '#')
+                })
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "{place}.path must be a URL path from /, with no query, got {}",
+                        path.repr()
+                    )
+                })?,
+        };
+        endpoints.insert(name, Endpoint { port, scheme, path });
+    }
+    Ok(endpoints)
 }
 
 fn credential_definition(node: &Node, place: &str) -> Result<Credential> {
@@ -693,6 +865,77 @@ http:
             let error = parsed(&PROXY.replace(from, to)).unwrap_err().to_string();
             assert!(error.contains(said), "{to}: {error}");
         }
+    }
+
+    const CACHE: &str = "
+cache:
+  service: cache
+  type: tcp
+  network: {subnet: 10.254.1.0/24}
+  endpoints:
+    bazel: {port: 9092, scheme: grpc}
+    actions: {port: 3000}
+    npm: {port: 4873, path: /}
+";
+
+    #[test]
+    fn a_tcp_export_reads_its_endpoints_and_their_urls() {
+        let exports = parsed(CACHE).unwrap();
+        let export = &exports["cache"];
+        assert_eq!(export.kind, Kind::Tcp);
+        assert_eq!(export.ports(), vec![3000, 9092, 4873]);
+        assert_eq!(
+            export.endpoint_url("bazel").as_deref(),
+            Some("grpc://10.254.1.1:9092")
+        );
+        assert_eq!(
+            export.endpoint_url("actions").as_deref(),
+            Some("http://10.254.1.1:3000")
+        );
+        assert_eq!(
+            export.endpoint_url("npm").as_deref(),
+            Some("http://10.254.1.1:4873/")
+        );
+        assert_eq!(export.endpoint_url("other"), None);
+        assert!(export.credentials.is_empty());
+    }
+
+    #[test]
+    fn a_tcp_export_refuses_what_is_not_its_own() {
+        for (from, to, said) in [
+            (
+                "  type: tcp",
+                "  type: tcp\n  port: 80",
+                "port is for a http-proxy export",
+            ),
+            (
+                "  type: tcp",
+                "  type: tcp\n  credentials: {}",
+                "credentials is for a http-proxy export",
+            ),
+            ("    bazel: {port: 9092, scheme: grpc}\n", "", ""),
+            ("{port: 3000}", "{port: 9092}", "is endpoint bazel's too"),
+            ("{port: 3000}", "{scheme: http}", "port is required"),
+            ("scheme: grpc", "scheme: GRPC", "lowercase URL scheme"),
+            ("path: /", "path: '/?x=1'", "no query"),
+            ("path: /", "path: x", "URL path from /"),
+            ("    actions:", "    Actions:", "invalid name"),
+        ] {
+            let text = CACHE.replace(from, to);
+            let result = parsed(&text);
+            if said.is_empty() {
+                assert!(result.is_ok(), "{to}: {result:?}");
+                continue;
+            }
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains(said), "{to}: {error}");
+        }
+        let bare = "web: {service: web, type: tcp}";
+        let error = parsed(bare).unwrap_err().to_string();
+        assert!(error.contains("endpoints is required"), "{error}");
+        let proxy = PROXY.replace("  type: http-proxy", "  type: http-proxy\n  endpoints: {}");
+        let error = parsed(&proxy).unwrap_err().to_string();
+        assert!(error.contains("endpoints is for a tcp export"), "{error}");
     }
 
     #[test]

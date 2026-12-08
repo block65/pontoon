@@ -373,7 +373,7 @@ directories:
 
 ### Shared projects and attachments
 
-A global project with `exports` is a shared project: it runs as one instance named by its key, for no directory and with no profile, and is selected with `pontoon -p NAME` from anywhere. The one export type is `http-proxy`, an intercepting proxy run by the stdlib `http-proxy` layer, which pontoon builds from the source it carries. A consumer, global or a `pontoon.yml`, asks for an export under `attachments`, lists the attachment on each service that uses it, and takes its outputs into the environment:
+A global project with `exports` is a shared project: it runs as one instance named by its key, for no directory and with no profile, and is selected with `pontoon -p NAME` from anywhere. An export is of one of two types: `http-proxy`, an intercepting proxy run by the stdlib `http-proxy` layer, which pontoon builds from the source it carries, or `tcp`, any service on named TCP ports (see [TCP exports](#tcp-exports)). A consumer, global or a `pontoon.yml`, asks for an export under `attachments`, lists the attachment on each service that uses it, and takes its outputs into the environment:
 
 ```yaml
 projects:
@@ -414,14 +414,62 @@ profiles:
 ```
 
 - **Attaching:** each `up`, `start` and `restart` of a consumer VM starts the shared project's export service if it is not running, then gives the VM its own port on the export's segment: an address, a MAC, and a sentinel for each credential its profile binds, generated for that launch. The profile that selects the consumer must grant the export; each of the export's credentials it binds to a secret is one the consumer may use. The secret is read then, staged in locked memory, and moved into the proxy VM's RAM, never the consumer's. The VM gets the segment as an interface after its networks, with no gateway.
-- **Isolation:** the segment's switch passes a consumer's frames only from its own MAC and address, and only ARP for the proxy and IPv4 TCP to the proxy's port; the proxy's reach a consumer only as ARP or replies from the proxy's port, so the proxy opens no connection to a consumer. Consumers never share a segment, and none reaches anything but the proxy's port, over IPv6 or otherwise. The proxy identifies a consumer by its address.
+- **Isolation:** the segment's switch passes a consumer's frames only from its own MAC and address, and only ARP for the proxy and IPv4 TCP to the proxy's port (a `tcp` export's: its endpoints' ports); the proxy's reach a consumer only as ARP or TCP segments with ACK set from those ports, so the proxy opens no connection to a consumer. Consumers never share a segment, and none reaches anything but the export's ports, over IPv6 or otherwise. The proxy identifies a consumer by its address.
 - **Credentials, not destinations:** the proxy forwards every request as sent. It replaces a sentinel with its secret only on a request from the attachment the sentinel was generated for, to the destination and in the header its credential is bound to, inside TLS the proxy terminated; the sentinel anywhere else in a request's headers or URL (another host or port, another header, the path, plain HTTP) would carry the secret where it is not bound, so that request is refused and logged. Bodies are not scanned. Where the proxy, and so its consumers, can connect is decided by the shared project's networks: an `egress` network reaches the internet, an internal one only its own VMs. The proxy VM itself is reachable through the proxy (a request for its own address or `127.0.0.1`), except the proxy's flow protocol, which the proxy refuses to reach, in a request it forwards or a tunnel it passes unread; reachability rules are a separate topic.
 - **Which tunnels are read:** the proxy decrypts every HTTPS tunnel unless the attachment names the hosts to read, as `intercept: [api.example.com, '*.blob.core.windows.net']` (a host or `*.suffix` each); a tunnel to any other host is then relayed as TCP, unread, and logged as `proxy passed tunnel` with the bytes each way. A client keeps its own TLS end to end there, so its pinned certificates, WebSockets and the like work as without a proxy. `intercept` must cover every credential the attachment is granted, or the attachment is refused, and an attachment that holds a sentinel gets no unread tunnel at all: the proxy refuses it (403, logged), since a sentinel sent inside one could leave.
-- **Outputs:** `url` is the proxy, `ca_bundle_path` the guest path of the proxy CA's certificate, `sentinel` the value for `binding`. `pontoon config` shows where each comes from, never a value, and what the profile grants.
+- **Outputs:** `url` is the proxy, `address` and `port` its parts, `ca_bundle_path` the guest path of the proxy CA's certificate, `sentinel` the value for `binding`. `pontoon config` shows where each comes from, never a value, and what the profile grants.
 - **CA:** the proxy creates its CA on first start in `$XDG_STATE_HOME/pontoon/<shared project>/exports/<export>/ca/`, mounted into the proxy VM alone. A consumer gets the certificate only. `down --purge` of the shared project discards the CA.
 - **Revocation:** `stop` and `down` of a consumer revoke its attachments; the shared project keeps serving the rest. `stop` or `down` of an export's service while consumers are attached is refused unless `--force`, which cuts them off; a consumer's next `up` starts the shared project again and gives its running VM its attachment back. A restarted proxy is given every live attachment back before its launch completes, and refuses every request until then.
 - **Logs:** each proxy event names the attachment (`<instance>.<service>.<attachment>`) and consumer instance; see [examples/shared-egress](examples/shared-egress/README.md). Body capture (`PROXY_CAPTURE_BODIES`) is the shared proxy's setting: every consumer's bodies land in the shared project's log, kept after `down` unless `--purge`.
 - **Flows:** `PROXY_FLOWS_LISTEN` on the export's service, a port on the proxy VM's loopback, serves the proxy's flow protocol: every consumer's requests as they happen, with their headers and, under `PROXY_CAPTURE_BODIES`, their bodies. Publish the port with [`ports`](#services); `pontoon flows`, the `proxy_flows` and `proxy_flow` MCP tools and the web UI (`crates/pontoon-proxy-ui`) are clients of it, and `crates/pontoon-proxy/proto` holds the messages and a client for any other. `just proxy-ui` serves the web UI on the host (it needs `cargo-leptos` and the `wasm32-unknown-unknown` target); [examples/shared-egress](examples/shared-egress/README.md#read-requests-as-they-happen) shows how to point it at a proxy. The flows are held in the proxy VM's memory (`PROXY_FLOWS_MEMORY_MB`, 16 by default; the oldest go first) and written nowhere. A header carrying a credential the proxy put in is shown as the binding's name, never its value. See [examples/shared-egress](examples/shared-egress/README.md#read-requests-as-they-happen).
+
+#### TCP exports
+
+A `tcp` export shares a service as it is: a build cache, a package registry mirror, a database. It names each port consumers may reach under `endpoints`, with the scheme and path of its URL; pontoon gives the service its address on the export's segment and nothing else, and the service learns nothing of its consumers. Every consumer attached reaches the same service, so what one writes the others read:
+
+```yaml
+projects:
+  ci-caches:
+    networks:
+      wan: {subnet: 10.214.12.0/24, egress: true}
+    volumes:
+      bazel: {disk: 50g}
+      npm: {disk: 20g}
+    services:
+      cache:
+        layers: [bazel-remote, npm-cache]
+        networks: {wan: {ipv4_address: 10.214.12.2, gateway: 10.214.12.254}}
+        volumes: [bazel:/var/lib/bazel-remote, npm:/var/cache/npm-cache]
+        kernel_args: {svc.start: "bazel-remote,npm-cache"}
+        healthcheck: {test: [CMD, nc, -z, 127.0.0.1, '9092']}
+    exports:
+      ci:
+        service: cache
+        type: tcp
+        network: {subnet: 10.254.1.0/24}       # the default is 10.254.0.0/24, as for any export
+        endpoints:
+          bazel: {port: 9092, scheme: grpc}    # scheme http, path empty, unless named
+          npm: {port: 4873, path: /}
+          node: {port: 4874}
+  runner:
+    attachments:
+      cache: {project: ci-caches, export: ci, start: if-needed}
+    services:
+      runner:
+        attachments: [cache]
+        environment:
+          MOON_REMOTE_HOST: {attachment: cache, output: url, endpoint: bazel}
+          npm_config_registry: {attachment: cache, output: url, endpoint: npm}
+profiles:
+  ci:
+    attachments:
+      ci-caches.ci: {}                         # granted, with no credentials to bind
+```
+
+- **Endpoints:** each has its own `port`; `url` and `port` outputs name one with `endpoint`, even when the export has one, so adding another later breaks no consumer. `address` is the service's address on the segment. A `tcp` export takes no `port` or `credentials`, and its attachments no `intercept`.
+- **Readiness:** the export's service must have a `healthcheck`. A consumer's launch that starts the shared project waits until it passes, so the consumer's first connection finds the service listening.
+- **One service:** every endpoint is a port of the export's one service. Ports on other VMs of the project are other exports.
+- **TCP alone:** consumers reach the endpoints over IPv4 TCP; UDP, and so QUIC, does not cross the segment.
 
 ### Networks
 

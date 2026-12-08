@@ -94,8 +94,12 @@ pub struct Record {
     pub segment: PathBuf,
     /// The consumer VM's pidfile: the attachment is live while its QEMU holds it.
     pub pidfile: PathBuf,
-    /// The proxy URL.
+    /// The proxy URL; for a `tcp` export, the service's address as a URL with no port.
     pub url: String,
+    /// The export service's address on the segment.
+    pub provider_address: Option<Ipv4Addr>,
+    /// A `tcp` export's endpoints, by name: each port and URL.
+    pub endpoints: BTreeMap<String, (u16, String)>,
     /// Each credential bound, by name, with the destination and header it goes in.
     pub credentials: BTreeMap<String, Credential>,
     /// The hosts the proxy intercepts for it; `None`, every one.
@@ -132,6 +136,12 @@ impl Record {
             "segment": self.segment,
             "pidfile": self.pidfile,
             "url": self.url,
+            "provider_address": self.provider_address.map(|address| address.to_string()),
+            "endpoints": self
+                .endpoints
+                .iter()
+                .map(|(name, (port, url))| (name.clone(), json!({"port": port, "url": url})))
+                .collect::<JsonMap<_, _>>(),
             "credentials": self
                 .credentials
                 .iter()
@@ -203,6 +213,24 @@ impl Record {
             segment: PathBuf::from(text("segment")?),
             pidfile: PathBuf::from(text("pidfile")?),
             url: text("url")?,
+            // Records written before these keys existed are an http-proxy's.
+            provider_address: value
+                .get("provider_address")
+                .and_then(Value::as_str)
+                .and_then(|address| address.parse().ok()),
+            endpoints: value
+                .get("endpoints")
+                .and_then(Value::as_object)
+                .map_or_else(BTreeMap::new, |endpoints| {
+                    endpoints
+                        .iter()
+                        .filter_map(|(name, endpoint)| {
+                            let port = u16::try_from(endpoint.get("port")?.as_u64()?).ok()?;
+                            let url = endpoint.get("url")?.as_str()?.to_owned();
+                            Some((name.clone(), (port, url)))
+                        })
+                        .collect()
+                }),
             credentials,
             bindings: names("bindings")?,
             sentinels: names("sentinels")?,
@@ -453,6 +481,10 @@ impl Provider {
         sources: &BTreeMap<String, Source>,
         owner: Option<(u32, u32)>,
     ) -> Result<()> {
+        // A tcp export's service learns nothing of its consumers.
+        if self.export.kind == crate::export::Kind::Tcp {
+            return Ok(());
+        }
         let guest = Guest::of(&self.project, &self.export.service)?;
         let name = format!(
             "{STAGE_PREFIX}{}",
@@ -501,7 +533,7 @@ impl Provider {
 
     /// Take the registration at `address` from the proxy, if it runs.
     fn unregister(&self, address: Ipv4Addr) -> Result<()> {
-        if !self.running()? {
+        if self.export.kind == crate::export::Kind::Tcp || !self.running()? {
             return Ok(());
         }
         let guest = Guest::of(&self.project, &self.export.service)?;
@@ -720,8 +752,35 @@ pub fn output_values(project: &Project, vm: &str) -> Result<Vec<(String, String)
         .filter(|output| output.vm == vm)
     {
         let record = Record::read(&record_path(project, vm, &output.attachment)?)?;
+        let endpoint = || {
+            let name = output.endpoint.as_deref().unwrap_or_default();
+            record.endpoints.get(name).ok_or_else(|| {
+                anyhow!(
+                    "{vm}.environment.{}: attachment {} has no endpoint {name}",
+                    output.variable,
+                    output.attachment
+                )
+            })
+        };
+        let proxy = record.endpoints.is_empty();
         let value = match output.output.as_str() {
-            "url" => record.url.clone(),
+            "url" if proxy => record.url.clone(),
+            "url" => endpoint()?.1.clone(),
+            "port" if proxy => record
+                .url
+                .rsplit_once(':')
+                .map_or_else(String::new, |(_, port)| port.to_owned()),
+            "port" => endpoint()?.0.to_string(),
+            "address" => record
+                .provider_address
+                .map(|address| address.to_string())
+                .with_context(|| {
+                    format!(
+                        "{vm}.environment.{}: attachment {} records no address; \
+                         `pontoon restart {vm}` attaches it afresh",
+                        output.variable, output.attachment
+                    )
+                })?,
             "ca_bundle_path" => guest_ca_path(&output.attachment),
             _ => {
                 let binding = output.binding.as_deref().unwrap_or_default();
@@ -799,8 +858,12 @@ fn attach_one(
             );
         }
     }
+    check_outputs(project, vm, request, &provider.export)?;
     provider.ensure_running(caller, status)?;
-    let certificate = provider.ca_certificate()?;
+    let certificate = match provider.export.kind {
+        crate::export::Kind::HttpProxy => Some(provider.ca_certificate()?),
+        crate::export::Kind::Tcp => None,
+    };
     let id = format!("{}.{vm}.{}", project.name, request.name);
     let registry = provider.registry()?;
     let _lock = RegistryLock::take(&registry, caller.owner)?;
@@ -827,12 +890,15 @@ fn attach_one(
             &record,
             caller.owner,
         )?;
-        write_private(
-            &dir.join("share")
-                .join(format!("{CA_SHARE_PREFIX}{}.crt", request.name)),
-            &certificate,
-            caller.owner,
-        )
+        match &certificate {
+            Some(certificate) => write_private(
+                &dir.join("share")
+                    .join(format!("{CA_SHARE_PREFIX}{}.crt", request.name)),
+                certificate,
+                caller.owner,
+            ),
+            None => Ok(()),
+        }
     })();
     if let Err(error) = result {
         let _ = std::fs::remove_file(registry.join(format!("{file_name}.json")));
@@ -846,6 +912,64 @@ fn attach_one(
         request.name,
         request.grant_key()
     )?;
+    Ok(())
+}
+
+/// Refuse `vm`'s outputs from attachment `request` that `export` does not
+/// give: a `tcp` export's `url` and `port` name one of its endpoints, and it
+/// has no CA or sentinels; an `http-proxy` export has no endpoints.
+fn check_outputs(project: &Project, vm: &str, request: &Request, export: &Export) -> Result<()> {
+    if export.kind == crate::export::Kind::Tcp && request.intercept.is_some() {
+        bail!(
+            "attachment {}: intercept is for an http-proxy export, and {} is tcp",
+            request.name,
+            request.grant_key()
+        );
+    }
+    for output in project
+        .compose
+        .outputs
+        .iter()
+        .filter(|output| output.vm == vm && output.attachment == request.name)
+    {
+        let place = format!("environment.{}", output.variable);
+        let kind = export.kind.name();
+        match (export.kind, output.output.as_str(), &output.endpoint) {
+            (crate::export::Kind::Tcp, "url" | "port", None) => bail!(
+                "{place}: export {} is tcp, so {} names one of its endpoints ({}) with endpoint",
+                request.grant_key(),
+                output.output,
+                export
+                    .endpoints
+                    .keys()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            (crate::export::Kind::Tcp, _, Some(name)) if !export.endpoints.contains_key(name) => {
+                bail!(
+                    "{place}: export {} has no endpoint {name}; it has {}",
+                    request.grant_key(),
+                    export
+                        .endpoints
+                        .keys()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
+            (crate::export::Kind::Tcp, "ca_bundle_path" | "sentinel", _) => bail!(
+                "{place}: export {} is {kind}, which has no {}",
+                request.grant_key(),
+                output.output
+            ),
+            (crate::export::Kind::HttpProxy, _, Some(_)) => bail!(
+                "{place}: export {} is {kind}, which has no endpoints",
+                request.grant_key()
+            ),
+            _ => {}
+        }
+    }
     Ok(())
 }
 
@@ -892,7 +1016,22 @@ fn new_record(
             .switch_files(&provider.export.network())?
             .socket,
         pidfile: project.pid_file(vm)?,
-        url: provider.export.url(),
+        url: match provider.export.kind {
+            crate::export::Kind::HttpProxy => provider.export.url(),
+            crate::export::Kind::Tcp => format!("tcp://{}", provider.export.proxy_address()),
+        },
+        provider_address: Some(provider.export.proxy_address()),
+        endpoints: provider
+            .export
+            .endpoints
+            .iter()
+            .filter_map(|(name, endpoint)| {
+                Some((
+                    name.clone(),
+                    (endpoint.port, provider.export.endpoint_url(name)?),
+                ))
+            })
+            .collect(),
         credentials,
         intercept: request.intercept.clone(),
         bindings: grant
