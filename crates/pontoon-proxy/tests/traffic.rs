@@ -67,7 +67,22 @@ impl Proxy {
     }
 
     /// Start with `PROXY_CAPTURE_BODIES` set to `capture`.
+    ///
+    /// Its ports are found free and let go before it binds them, so another
+    /// socket on the host can take one in between; then it starts again on others.
     fn start_capturing(dir: &Path, upstream_ca: Option<&Path>, capture: &str) -> Result<Self> {
+        let mut attempt = 1;
+        loop {
+            match Self::spawn(dir, upstream_ca, capture) {
+                Err(error) if attempt < 3 && format!("{error:#}").contains("cannot bind") => {
+                    attempt += 1;
+                }
+                started => return started,
+            }
+        }
+    }
+
+    fn spawn(dir: &Path, upstream_ca: Option<&Path>, capture: &str) -> Result<Self> {
         let reservation = TcpListener::bind("127.0.0.1:0")?;
         let address = reservation.local_addr()?;
         let flows_reservation = TcpListener::bind("127.0.0.1:0")?;
@@ -117,12 +132,26 @@ impl Proxy {
     }
 
     /// Wait for an event matching `wanted`, keeping every line seen.
+    /// Should the proxy exit first, the error is the one it printed.
     fn wait_for(&mut self, wanted: impl Fn(&Value) -> bool) -> Result<Value> {
         loop {
-            let line = self
-                .events
-                .recv_timeout(TIMEOUT)
-                .context("the awaited proxy event never came")?;
+            let line = match self.events.recv_timeout(TIMEOUT) {
+                Ok(line) => line,
+                Err(error) => {
+                    let failed = self
+                        .seen
+                        .iter()
+                        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                        .find(|event| event["fields"]["message"] == "proxy failed");
+                    return Err(match failed {
+                        Some(event) => {
+                            anyhow::anyhow!("proxy failed: {}", event["fields"]["error"])
+                        }
+                        None => error.into(),
+                    })
+                    .context("the awaited proxy event never came");
+                }
+            };
             self.seen.push(line.clone());
             let event: Value = serde_json::from_str(&line)?;
             if wanted(&event) {
