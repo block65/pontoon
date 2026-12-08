@@ -638,19 +638,22 @@ fn allocate_cids(project: &Project, own: &[i32]) -> Option<Project> {
     Some(allocated)
 }
 
-/// Fail before launch if a vsock VM's CID is held by a QEMU outside `own`,
-/// rather than letting QEMU fail one VM at a time.
+/// Fail before launch if a vsock VM's CID is held by another QEMU, rather
+/// than letting QEMU fail one VM at a time.
 ///
 /// A set base is never shifted: consumers address VMs by CID, so those
 /// CIDs change only when the config or environment says so. An unset one
-/// was picked free by [`allocate_cids`].
-fn check_cids(project: &Project, vms: &[String], own: &[i32]) -> Result<()> {
+/// was picked free by [`allocate_cids`]. A CID held by one of the project's
+/// own running VMs (`own`) is one that VM took before services moved:
+/// CIDs follow `services` order, so a service added ahead of running VMs
+/// wants a CID one of them still holds, and they restart together.
+fn check_cids(project: &Project, vms: &[String], own: &[(String, i32)]) -> Result<()> {
     let in_use: Vec<(i64, i32)> = qemu_processes()
         .into_iter()
-        .filter(|(pid, _)| !own.contains(pid))
         .filter_map(|(pid, argv)| Some((guest_cid(&argv)?, pid)))
         .collect();
     let mut lines = Vec::new();
+    let mut held_by_own = false;
     for vm in vms {
         let vsock = project
             .compose
@@ -662,14 +665,50 @@ fn check_cids(project: &Project, vms: &[String], own: &[i32]) -> Result<()> {
         let Some(cid) = project.cid(vm).filter(|_| vsock) else {
             continue;
         };
-        if let Some((_, pid)) = in_use.iter().find(|(taken, _)| *taken == cid) {
+        let Some((_, pid)) = in_use.iter().find(|(taken, _)| *taken == cid) else {
+            continue;
+        };
+        if own.iter().any(|(_, own_pid)| own_pid == pid) {
+            held_by_own = true;
+        } else {
             lines.push(format!("  {vm}: cid {cid} held by pid {pid}"));
         }
+    }
+    if held_by_own {
+        // Every running VM whose CID is not the one its place now gives it
+        // restarts with the launch, or the next of them collides in turn.
+        let moved: Vec<&str> = own
+            .iter()
+            .filter(|(vm, pid)| {
+                let held = in_use
+                    .iter()
+                    .find(|(_, holder)| holder == pid)
+                    .map(|(cid, _)| *cid);
+                held.is_some() && held != project.cid(vm)
+            })
+            .map(|(vm, _)| vm.as_str())
+            .collect();
+        let restart: Vec<&str> = project
+            .compose
+            .service_names()
+            .filter(|name| moved.contains(name) || vms.iter().any(|vm| vm == name))
+            .collect();
+        bail!(
+            "{} running with vsock CIDs from an earlier order of services, which {} needs — \
+             run `pontoon restart {}`",
+            moved.join(", "),
+            vms.join(", "),
+            restart.join(" ")
+        );
     }
     if lines.is_empty() {
         return Ok(());
     }
-    let taken: Vec<i64> = in_use.iter().map(|(cid, _)| *cid).collect();
+    let taken: Vec<i64> = in_use
+        .iter()
+        .filter(|(_, pid)| !own.iter().any(|(_, own_pid)| own_pid == pid))
+        .map(|(cid, _)| *cid)
+        .collect();
     let count = i64::try_from(project.compose.services.len()).unwrap_or(i64::MAX);
     lines.insert(
         0,
@@ -790,12 +829,9 @@ fn launch(
         bail!(lines.join("\n"));
     }
     let all: Vec<String> = project.compose.service_names().map(str::to_owned).collect();
-    let own: Vec<i32> = project
-        .running_vms(&all)?
-        .into_iter()
-        .map(|(_, pid)| pid)
-        .collect();
-    let allocated = allocate_cids(project, &own);
+    let own: Vec<(String, i32)> = project.running_vms(&all)?;
+    let own_pids: Vec<i32> = own.iter().map(|(_, pid)| *pid).collect();
+    let allocated = allocate_cids(project, &own_pids);
     let project = allocated.as_ref().unwrap_or(project);
     check_cids(project, vms, &own)?;
 
