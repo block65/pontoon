@@ -1,0 +1,52 @@
+# bazel-remote: a build cache on Bazel's remote cache protocol, over gRPC
+# and HTTP, for every VM that reaches it: moon (MOON_REMOTE_HOST=
+# grpc://<address>:9092), Bazel, Buck2 and any other REAPI client. Every
+# client may read and write, with no credentials: VMs on the networks it
+# listens on share one cache.
+#
+# Configured from the service environment, as bazel-remote reads it:
+#   BAZEL_REMOTE_DIR           the cache (/var/lib/bazel-remote); mount a
+#                              disk volume ({disk: SIZE}) there, a local
+#                              filesystem for its many small files, or the
+#                              cache lives in RAM and ends with the VM
+#   BAZEL_REMOTE_MAX_SIZE      the cache's size in GiB (10); the least
+#                              recently used entries go past it
+#   BAZEL_REMOTE_STORAGE_MODE  uncompressed (moon's default), or zstd for a
+#                              client that sends zstd
+#   BAZEL_REMOTE_GRPC_ADDRESS  0.0.0.0:9092
+#   BAZEL_REMOTE_HTTP_ADDRESS  0.0.0.0:8080
+#   any other BAZEL_REMOTE_*   bazel-remote's own flags, as its README lists
+#
+# The release binary links glibc, which gcompat provides; its zstd is Go's.
+# To bump: take the version and each binary's SHA-256 from
+# https://github.com/buchgr/bazel-remote/releases and set V and the sums.
+packages:
+  - gcompat
+run:
+  - >-
+    V=2.6.4 &&
+    case "$(apk --print-arch)" in
+    x86_64) A=amd64 SHA256=6a6b64666c2238ec6b49b7b29f5e41e4149de09417a0028897c9bffe40376876 ;;
+    aarch64) A=arm64 SHA256=295e54fd58841211b00fb204cafc13affc6a13d8946a4520c0ecdce22626ef93 ;;
+    *) echo "bazel-remote: no release for $(apk --print-arch)" >&2; exit 1 ;;
+    esac &&
+    wget -qO /tmp/bazel-remote
+    https://github.com/buchgr/bazel-remote/releases/download/v$V/bazel-remote-$V-linux-$A &&
+    echo "$SHA256  /tmp/bazel-remote" | sha256sum -c - &&
+    install -m 755 /tmp/bazel-remote /usr/local/bin/bazel-remote &&
+    rm /tmp/bazel-remote
+# Its index and request buffers; the cache itself is on BAZEL_REMOTE_DIR.
+runtime_memory: 64m
+start: |
+  export BAZEL_REMOTE_DIR="${BAZEL_REMOTE_DIR:-/var/lib/bazel-remote}"
+  export BAZEL_REMOTE_MAX_SIZE="${BAZEL_REMOTE_MAX_SIZE:-10}"
+  export BAZEL_REMOTE_STORAGE_MODE="${BAZEL_REMOTE_STORAGE_MODE:-uncompressed}"
+  export BAZEL_REMOTE_GRPC_ADDRESS="${BAZEL_REMOTE_GRPC_ADDRESS:-0.0.0.0:9092}"
+  export BAZEL_REMOTE_HTTP_ADDRESS="${BAZEL_REMOTE_HTTP_ADDRESS:-0.0.0.0:8080}"
+  mkdir -p "$BAZEL_REMOTE_DIR"
+  echo "bazel-remote: $BAZEL_REMOTE_MAX_SIZE GiB at $BAZEL_REMOTE_DIR, gRPC $BAZEL_REMOTE_GRPC_ADDRESS" >&2
+  # Restarted if it exits; the cache on disk outlasts it.
+  while :; do
+    /usr/local/bin/bazel-remote || echo "bazel-remote exited with $?" >&2
+    sleep 1
+  done

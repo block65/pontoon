@@ -1,0 +1,83 @@
+# A GitHub Actions cache server for self-hosted runners: falcondev-oss's
+# github-actions-cache-server, which serves the cache API actions/cache,
+# setup-* `cache:` and BuildKit `type=gha` use, from a cache on this VM. A
+# github-runner VM whose service sets RUNNER_CACHE_URL to this server's URL
+# (http://<address>:3000/) saves and restores here instead of at GitHub.
+#
+# The server checks each request's job token against GitHub's
+# (token.actions.githubusercontent.com) and keeps caches per repository and
+# branch as GitHub does, so this VM needs egress. Requests that are not the
+# cache's (artifacts, among others) it forwards to GitHub's results service,
+# so a runner pointed here depends on this VM being up for those too.
+#
+# Configured from the service environment, as the server reads it
+# (https://gha-cache-server.falcondev.io/configuration):
+#   API_BASE_URL          the URL runners reach this server at; by default
+#                         http://<the VM's first address>:3000
+#   ACTIONS_CACHE_DIR     the cache: its files and SQLite index
+#                         (/var/lib/actions-cache); mount a disk volume
+#                         ({disk: SIZE}) there, or the cache lives in RAM
+#                         and ends with the VM
+#   CACHE_MAX_SIZE_BYTES  a cap on the cache; the least recently used
+#                         entries go past it. By default
+#                         (CACHE_FILESYSTEM_MAX_USAGE_PERCENT, 90) the
+#                         filesystem's use decides, which on a disk volume
+#                         is the volume's; on a directory volume it is the
+#                         host's, so set this there
+#   CACHE_NAMESERVER      the resolver, else the kernel cmdline's net.dns
+#                         (an egress network's .254), else 1.1.1.1
+#   any other             the server's own settings
+#
+# The project publishes no binaries, only an image, so the build takes the
+# image layer holding the binary (a static musl build) by its digest. To
+# bump: resolve ghcr.io/falcondev-oss/github-actions-cache-server:<version>
+# to its linux/amd64 manifest and set V and BLOB to the digest of the layer
+# holding /github-actions-cache-server.
+run:
+  - >-
+    V=10.0.3 &&
+    BLOB=4051ff176f88b53aa81f59b1b0666cd3594225e47716ab8fbcea76681ee73f1f &&
+    R=falcondev-oss/github-actions-cache-server &&
+    [ "$(apk --print-arch)" = x86_64 ] ||
+    { echo "actions-cache: the pinned blob is linux/amd64" >&2; exit 1; } &&
+    apk add --no-cache --virtual .fetch curl &&
+    T=$(curl -fsS "https://ghcr.io/token?scope=repository:$R:pull" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p') &&
+    curl -fsSL -H "Authorization: Bearer $T" -o /tmp/blob.tgz
+    https://ghcr.io/v2/$R/blobs/sha256:$BLOB &&
+    echo "$BLOB  /tmp/blob.tgz" | sha256sum -c - &&
+    tar -xzf /tmp/blob.tgz -C /tmp github-actions-cache-server &&
+    install -m 755 /tmp/github-actions-cache-server /usr/local/bin/github-actions-cache-server &&
+    rm /tmp/blob.tgz /tmp/github-actions-cache-server &&
+    apk del .fetch
+# The server and its uploads in flight; the cache itself is on
+# ACTIONS_CACHE_DIR.
+runtime_memory: 128m
+start: |
+  nameserver=1.1.1.1
+  address=
+  for arg in $(cat /proc/cmdline); do
+      case "$arg" in
+          net.dns=*) nameserver="${arg#*=}" ;;
+          net.ip=*) address="${arg#*=}"; address="${address%%,*}"; address="${address#*:}"; address="${address%/*}" ;;
+      esac
+  done
+  nameserver="${CACHE_NAMESERVER:-$nameserver}"
+  echo "nameserver $nameserver" > /etc/resolv.conf
+  if [ -z "${API_BASE_URL:-}" ]; then
+      if [ -z "$address" ]; then
+          echo "actions-cache: no API_BASE_URL and no address to make one from" >&2
+          return 1
+      fi
+      export API_BASE_URL="http://$address:${PORT:-3000}"
+  fi
+  dir="${ACTIONS_CACHE_DIR:-/var/lib/actions-cache}"
+  mkdir -p "$dir"
+  export STORAGE_FILESYSTEM_PATH="${STORAGE_FILESYSTEM_PATH:-$dir/storage}"
+  export DB_SQLITE_PATH="${DB_SQLITE_PATH:-$dir/sqlite.db}"
+  cd "$dir"
+  echo "actions-cache: $API_BASE_URL, cache at $dir, resolving through $nameserver" >&2
+  # Restarted if it exits; the cache on disk outlasts it.
+  while :; do
+    /usr/local/bin/github-actions-cache-server || echo "actions-cache exited with $?" >&2
+    sleep 1
+  done

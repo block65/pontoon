@@ -100,6 +100,25 @@ start: |
   # As pontoon, in the runner's directory; the config leaves the environment
   # before the runner starts, so a job's steps do not inherit it.
   cd /opt/actions-runner
+  # With RUNNER_CACHE_URL, jobs' caches go to that server (the stdlib
+  # actions-cache layer) instead of GitHub's. A stock runner sets
+  # ACTIONS_RESULTS_URL from each job's message, over any in its environment,
+  # so the worker is patched to set a name nothing reads (ACTIONS_RESULTS_ORL,
+  # UTF-16 in Runner.Worker.dll, as the server's docs patch it) and the
+  # runner's environment carries the URL to the steps. A self-update brings
+  # an unpatched worker, whose jobs use GitHub's cache again.
+  if [ -n "${RUNNER_CACHE_URL:-}" ]; then
+      case "$RUNNER_CACHE_URL" in */) ;; *) RUNNER_CACHE_URL="$RUNNER_CACHE_URL/" ;; esac
+      u16() { printf '%s' "$1" | sed 's/./&\\x00/g'; }
+      sed -i "s/$(u16 ACTIONS_RESULTS_URL)/$(u16 ACTIONS_RESULTS_ORL)/g" bin/Runner.Worker.dll
+      if LC_ALL=C grep -qaP "$(u16 ACTIONS_RESULTS_URL)" bin/Runner.Worker.dll ||
+          ! LC_ALL=C grep -qaP "$(u16 ACTIONS_RESULTS_ORL)" bin/Runner.Worker.dll; then
+          say "could not patch the worker for RUNNER_CACHE_URL; jobs use GitHub's cache"
+      else
+          export ACTIONS_RESULTS_URL="$RUNNER_CACHE_URL"
+          say "caches go to $RUNNER_CACHE_URL"
+      fi
+  fi
   /sbin/pontoon-agent as pontoon \
       'jit=$GH_RUNNER_JIT; unset GH_RUNNER_JIT; exec ./run.sh --jitconfig "$jit"'
   say "runner exited with $?; ending the VM"
