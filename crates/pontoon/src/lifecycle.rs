@@ -56,6 +56,54 @@ pub fn stop_running(running: &[(String, i32)], verb: &str, status: &mut impl Wri
     Ok(())
 }
 
+/// Have each of `running` that writes to a mount flush what its guest holds
+/// unwritten, through its agent, in parallel, before its QEMU is stopped:
+/// stopping QEMU gives the guest no warning, so whatever it has not written
+/// back is lost, and a disk volume replays its journal at the next boot. A
+/// guest whose agent does not answer in time is stopped as it is.
+pub fn sync_guests(
+    project: &Project,
+    running: &[(String, i32)],
+    verb: &str,
+    status: &mut impl Write,
+) {
+    let timeouts = crate::guest::Timeouts {
+        lock: Duration::from_secs(2),
+        connect: Duration::from_secs(2),
+        hello: Duration::from_secs(2),
+        report_grace: Duration::from_secs(2),
+    };
+    let command = crate::guest::Command {
+        line: b"sync",
+        user: b"root",
+        timeout: Duration::from_secs(20),
+    };
+    let failed: Vec<String> = std::thread::scope(|scope| {
+        let syncs: Vec<_> = running
+            .iter()
+            .filter(|(vm, _)| project.compose.writes_mounts(vm))
+            .map(|(vm, _)| {
+                let (timeouts, command) = (&timeouts, &command);
+                scope.spawn(move || {
+                    crate::guest::Guest::of(project, vm)
+                        .and_then(|guest| {
+                            guest.exec(command, &mut crate::agent_client::Discard, timeouts)
+                        })
+                        .err()
+                        .map(|error| format!("{error:#}"))
+                })
+            })
+            .collect();
+        syncs
+            .into_iter()
+            .filter_map(|sync| sync.join().ok().flatten())
+            .collect()
+    });
+    for error in failed {
+        let _ = writeln!(status, "{verb}: could not flush the guest first: {error}");
+    }
+}
+
 /// Remove a directory tree; one already gone is fine.
 ///
 /// # Errors
@@ -99,6 +147,7 @@ pub fn stop(project: &Project, vms: &[String], force: bool, status: &mut impl Wr
     }
     let names: Vec<String> = running.iter().map(|(vm, _)| vm.clone()).collect();
     crate::attach::guard_provider(project, &names, force, "stop", status)?;
+    sync_guests(project, &running, "stop", status);
     stop_running(&running, "stop", status)?;
     crate::attach::revoke(project, &names, status)?;
     project.stop_idle_switches("stop", status)?;
@@ -187,6 +236,7 @@ pub fn rm(
         if stop_first {
             let names: Vec<String> = running.iter().map(|(vm, _)| vm.clone()).collect();
             crate::attach::guard_provider(project, &names, false, "stop", status)?;
+            sync_guests(project, &running, "rm", status);
             stop_running(&running, "rm", status)?;
             crate::attach::revoke(project, &names, status)?;
             project.stop_idle_switches("rm", status)?;
@@ -245,7 +295,9 @@ pub fn down(
         .into_iter()
         .filter(|(vm, _)| targets.contains(vm))
         .collect();
-    to_kill.extend(project.running_vms(&targets)?);
+    let running = project.running_vms(&targets)?;
+    sync_guests(project, &running, "down", status);
+    to_kill.extend(running);
     stop_running(&to_kill, "down", status)?;
     crate::attach::revoke(project, &targets, status)?;
 

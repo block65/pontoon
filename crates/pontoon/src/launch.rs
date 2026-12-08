@@ -375,7 +375,9 @@ pub fn restart(
     check_launchable(project, &targets)?;
     // Read before stopping, so a source that cannot be read leaves the VMs running.
     let prepared = prepare_secrets(project, &targets, caller.owner)?;
-    stop_running(&project.running_vms(&targets)?, "restart", status)?;
+    let running = project.running_vms(&targets)?;
+    crate::lifecycle::sync_guests(project, &running, "restart", status);
+    stop_running(&running, "restart", status)?;
     launch(project, &targets, "restart", caller, prepared, status)?;
     writeln!(status, "restart: {} VMs ready", targets.len())?;
     Ok(())
