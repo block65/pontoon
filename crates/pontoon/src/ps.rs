@@ -163,7 +163,7 @@ fn write_networks(project: &Project, out: &mut impl Write) -> Result<()> {
                 (Wiring::Direct, _) => {
                     writeln!(out, "    {} direct (sockets)", Colour::Good.paint(&label))?;
                 }
-                (Wiring::Switched, Some(pid)) if compose.network_flag(net, "egress") => {
+                (Wiring::Switched, Some(pid)) if compose.routed(net) => {
                     writeln!(
                         out,
                         "    {} switch pid={pid} gateway: built in",

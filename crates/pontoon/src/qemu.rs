@@ -135,7 +135,7 @@ pub fn argv(
     }
     argv.extend([
         "-append".to_owned(),
-        kernel_cmdline(project, vm).unwrap_or_default(),
+        kernel_cmdline(project, vm)?.unwrap_or_default(),
     ]);
     Ok(argv)
 }
@@ -345,7 +345,7 @@ fn root_args(project: &Project, vm: &str, svc: &Map) -> Vec<String> {
 fn gateway_args(project: &Project, gateway: &Node, gateway_net: Option<&str>) -> Vec<String> {
     let mut args = vec![format!("net.gw={}", gateway.to_text())];
     let through_switch = gateway_net.is_some_and(|net| {
-        project.compose.network_flag(net, "egress") && !project.compose.network_flag(net, "host")
+        project.compose.routed(net) && !project.compose.network_flag(net, "host")
     });
     // The switch's gateway answers DNS at .254, carrying it to the host's
     // resolver; a host network's .254 is the host, which its egress rules
@@ -363,11 +363,60 @@ fn gateway_args(project: &Project, gateway: &Node, gateway_net: Option<&str>) ->
     args
 }
 
-pub fn kernel_cmdline(project: &Project, vm: &str) -> Option<String> {
-    let svc = project.compose.services.get(vm)?.as_map()?;
+/// The routes to what attached networks' `allow` opens, and its names'
+/// addresses for the guest's `/etc/hosts`, as `net.route` and `net.hosts`.
+/// What a network opens is reached through its gateway, which is no VM's
+/// default route unless the attachment says so; a name resolves in the
+/// guest to what the host resolved it to now.
+fn allow_args(
+    project: &Project,
+    attached: &[(&str, Option<Cidr>)],
+    gateway_net: Option<&str>,
+) -> Result<Vec<String>> {
+    let mut routes = Vec::new();
+    let mut hosts = Vec::new();
+    for (net, subnet) in attached {
+        let resolved = project.compose.allowed(net)?;
+        for (name, addresses) in &resolved.names {
+            hosts.extend(
+                addresses
+                    .iter()
+                    .map(|address| format!("{name}={}", address.address)),
+            );
+        }
+        if let Some(subnet) = subnet.filter(|_| Some(*net) != gateway_net) {
+            let via = crate::switch::gateway_address(subnet);
+            routes.extend(
+                resolved
+                    .opened
+                    .iter()
+                    .map(|allow| format!("{}={via}", allow.dest)),
+            );
+        }
+    }
+    let mut args = Vec::new();
+    if !routes.is_empty() {
+        // The agent adds every net.route's routes, kernel_args' too.
+        args.push(format!("net.route={}", routes.join(",")));
+    }
+    if !hosts.is_empty() {
+        args.push(format!("net.hosts={}", hosts.join(",")));
+    }
+    Ok(args)
+}
+
+/// `vm`'s kernel command line, if it is a service.
+///
+/// # Errors
+/// A name in an attached network's `allow` the host cannot resolve.
+pub fn kernel_cmdline(project: &Project, vm: &str) -> Result<Option<String>> {
+    let Some(svc) = project.compose.services.get(vm).and_then(Node::as_map) else {
+        return Ok(None);
+    };
     let mut addresses = Vec::new();
     let mut gateway = None;
     let mut gateway_net = None;
+    let mut routed = Vec::new();
     for (iface, (net, attachment)) in attachments(svc).enumerate() {
         let attachment = attachment.as_map();
         let field = |key: &str| attachment.and_then(|cfg| cfg.get(key));
@@ -386,7 +435,9 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Option<String> {
             gateway = Some(gw);
             gateway_net = Some(net);
         }
+        routed.push((net, Cidr::parse(&subnet)));
     }
+    let allow = allow_args(project, &routed, gateway_net)?;
     for (iface, record) in crate::attach::interfaces(project, vm).unwrap_or_default() {
         addresses.push(format!("eth{iface}:{}/{}", record.address, record.prefix));
     }
@@ -412,6 +463,7 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Option<String> {
     if let Some(gateway) = gateway.filter(|gw| gw.truthy()) {
         parts.extend(gateway_args(project, gateway, gateway_net));
     }
+    parts.extend(allow);
     parts.extend(mount_args(svc));
     if let Some((_, target)) = crate::scratch::of(svc) {
         // A disk root's boot initramfs mounts the disk under the overlay and
@@ -448,7 +500,7 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Option<String> {
                 .map(|(key, value)| format!("{}={}", key.to_text(), value.to_text())),
         );
     }
-    Some(parts.join(" "))
+    Ok(Some(parts.join(" ")))
 }
 
 /// The kernel arguments naming a service's mounts: its 9p shares as

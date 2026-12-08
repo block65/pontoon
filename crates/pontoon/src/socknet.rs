@@ -42,7 +42,7 @@ impl Project {
     /// How socket network `network` is wired.
     #[must_use]
     pub fn wiring(&self, network: &str) -> Wiring {
-        if self.compose.network_flag(network, "egress")
+        if self.compose.routed(network)
             || self.compose.members(network).len() > 2
             || self.segment_export(network).is_some()
         {
@@ -77,7 +77,7 @@ impl Project {
     /// Whether `network` is a socket network with egress: one whose VMs'
     /// sockets are in its [`Project::ports_dir`].
     fn has_ports_dir(&self, network: &str) -> bool {
-        self.compose.network_flag(network, "egress")
+        self.compose.routed(network)
             && !self.compose.network_flag(network, "host")
             && self.compose.link(network).is_none()
     }
@@ -161,7 +161,7 @@ impl Project {
     /// # Errors
     /// As [`Project::net_dir`], or an egress subnet that does not parse.
     pub fn switch_options(&self, network: &str) -> Result<Options> {
-        let egress = if self.compose.network_flag(network, "egress") {
+        let egress = if self.compose.routed(network) {
             let subnet = self
                 .compose
                 .networks
@@ -207,6 +207,8 @@ impl Project {
             network: network.to_owned(),
             dir: self.net_dir()?,
             egress,
+            allow: self.compose.allowed(network)?.opened,
+            internet: self.compose.network_flag(network, "egress"),
             segment,
             ports,
         })

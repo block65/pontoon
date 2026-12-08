@@ -1,0 +1,30 @@
+# A network whose `allow` opens private TCP destinations. runners has
+# egress and no allow, so its VMs reach only the internet. upstream has
+# egress and allows one LAN port; lan allows a LAN network's port and has no
+# egress, so it reaches nothing else. cache's default route is on runners,
+# so pontoon routes what upstream and lan allow through their .254. A name
+# is resolved by the host, here from its /etc/hosts, and given to the VM.
+networks:
+  runners:
+    subnet: 10.42.0.0/24
+    host: true
+    egress: true
+  upstream:
+    subnet: 10.42.1.0/24
+    host: true
+    egress: true
+    allow: ["10.7.50.243:9080", "localhost:9090"]
+  lan:
+    subnet: 10.42.2.0/24
+    allow: ["192.168.4.0/24:443"]
+services:
+  cache:
+    layers: [base]
+    networks:
+      runners: {ipv4_address: 10.42.0.5, gateway: 10.42.0.254}
+      upstream: {ipv4_address: 10.42.1.5}
+      lan: {ipv4_address: 10.42.2.5}
+  runner:
+    layers: [base]
+    networks:
+      runners: {ipv4_address: 10.42.0.10, gateway: 10.42.0.254}

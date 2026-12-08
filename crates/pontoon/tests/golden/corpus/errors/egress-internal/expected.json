@@ -1,5 +1,5 @@
 {
   "error": [
-    "error: networks.out: egress and internal contradict each other; internal keeps the host, and so the internet, off the network"
+    "error: networks.out: egress and internal contradict each other; internal keeps the host, and so everything beyond it, off the network"
   ]
 }

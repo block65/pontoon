@@ -522,7 +522,7 @@ fn inputs_become_mounts_and_relative_paths_resolve_from_the_config_directory() {
         pontoon::initrd::build_dir(compose),
         fixture.path("cache/pontoon/build/development")
     );
-    let cmdline = kernel_cmdline(&project, "shell").unwrap();
+    let cmdline = kernel_cmdline(&project, "shell").unwrap().unwrap();
     assert!(
         cmdline.contains(" mount.9p=m0:/work:rw,m1:/layers:ro"),
         "{cmdline}"

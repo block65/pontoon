@@ -740,10 +740,7 @@ impl<W: Write> Report<'_, W> {
                 backends.iter().any(|name| name == "dgram"),
                 "install a QEMU built with dgram (7.2 or later)",
             )?;
-            if compose
-                .socket_networks()
-                .any(|net| compose.network_flag(net, "egress"))
-            {
+            if compose.socket_networks().any(|net| compose.routed(net)) {
                 if std::env::var_os("PONTOON_GATEWAY").is_some() {
                     self.note(
                         "PONTOON_GATEWAY is set, but egress has only the built-in gateway now; \
@@ -783,7 +780,7 @@ impl<W: Write> Report<'_, W> {
                 Path::new("/sys/class/net").join(&bridge).exists(),
                 "sudo pontoon network up",
             )?;
-            if project.compose.network_flag(net, "egress") && manages_iptables() {
+            if project.compose.routed(net) && manages_iptables() {
                 self.host_uplink(net)?;
             }
         }

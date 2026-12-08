@@ -367,7 +367,9 @@ fn a_volume_mount_is_a_directory_in_the_state_directory_seeded_while_writable() 
     let mounts = &service(&project.compose, "vm")["mounts"];
     assert_eq!(mounts[0]["volume"], "home");
     assert_eq!(mounts[2]["target"], "/vols/cache");
-    let cmdline = pontoon::qemu::kernel_cmdline(&project, "vm").unwrap();
+    let cmdline = pontoon::qemu::kernel_cmdline(&project, "vm")
+        .unwrap()
+        .unwrap();
     assert!(
         cmdline.contains(" mount.9p=m0:/home/pontoon:rw,m1:/data:rw,m2:/vols/cache:ro "),
         "{cmdline}"
@@ -399,7 +401,9 @@ fn a_disk_volume_is_an_image_in_the_state_directory_attached_by_serial() -> anyh
         project.compose.volume_disks("vm").collect::<Vec<_>>(),
         [("ci", image.to_str().unwrap(), 2 << 30)]
     );
-    let cmdline = pontoon::qemu::kernel_cmdline(&project, "vm").unwrap();
+    let cmdline = pontoon::qemu::kernel_cmdline(&project, "vm")
+        .unwrap()
+        .unwrap();
     assert!(
         cmdline.contains(" mount.9p=m0:/home/pontoon:rw "),
         "{cmdline}"

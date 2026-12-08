@@ -925,6 +925,84 @@ echo "spoofed source: $(try -I 10.77.0.5 198.51.100.1)"
     }
 }
 
+/// A network for runners, with egress, beside one for a cache whose `allow`
+/// opens one LAN port.
+const ALLOW: &str = "\
+networks:
+  runners: {host: true, subnet: 10.9.11.0/24, egress: true}
+  upstream: {host: true, subnet: 10.9.12.0/24, egress: true, allow: [\"192.0.2.254:9080\"]}
+services:
+  cache:
+    layers: [base]
+    networks: {runners: {}, upstream: {}}
+";
+
+#[test]
+fn allow_opens_its_port_to_its_own_network_alone_for_real() {
+    if !(have("iptables") && have("python3")) {
+        println!("skipped: needs iptables and python3");
+        return;
+    }
+    let name = random_project();
+    let topology = Topology::new(&name, ALLOW);
+    // Stand-ins for a runner on one bridge and the cache on the other; the
+    // LAN host behind the uplink listens on the allowed port and the next,
+    // and a public address on the allowed port.
+    let script = format!(
+        r#"
+F={compose}; P={name}
+mount -t tmpfs tmpfs /run
+iptables -P FORWARD DROP
+ip netns add inet; ip netns add runner; ip netns add cache
+ip link add up0 type veth peer name wan0 netns inet
+ip addr add 192.0.2.1/24 dev up0; ip link set up0 up
+ip -n inet addr add 192.0.2.254/24 dev wan0; ip -n inet link set wan0 up; ip -n inet link set lo up
+ip -n inet addr add 198.51.100.1/32 dev lo
+ip -n inet route add 10.0.0.0/8 via 192.0.2.1
+ip route add default via 192.0.2.254
+"$PONTOON" -f "$F" -p "$P" network up 2>/dev/null
+for at in 192.0.2.254:9080 192.0.2.254:9081 198.51.100.1:9080; do
+  ip netns exec inet python3 -I -c "
+import socket, sys
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind((sys.argv[1], int(sys.argv[2]))); s.listen()
+while True: s.accept()[0].close()" "${{at%:*}}" "${{at#*:}}" >/dev/null 2>&1 &
+done
+attach() {{ ip link add "v$1" type veth peer name eth0 netns "$1"; ip link set "v$1" master "$2"; ip link set "v$1" up
+  ip -n "$1" addr add "$3/24" dev eth0; ip -n "$1" link set eth0 up; ip -n "$1" route add default via "$4"; }}
+attach runner {runners} 10.9.11.2 10.9.11.254
+attach cache {upstream} 10.9.12.5 10.9.12.254
+sleep 0.5
+tcp() {{ if ip netns exec "$1" python3 -I -c "
+import socket, sys
+s = socket.socket(); s.settimeout(2)
+if len(sys.argv) > 3: s.bind((sys.argv[3], 0))
+s.connect((sys.argv[1], int(sys.argv[2])))" "$2" "$3" ${{4:-}} 2>/dev/null; then echo reached; else echo blocked; fi; }}
+echo "cache allowed port: $(tcp cache 192.0.2.254 9080)"
+echo "cache next port: $(tcp cache 192.0.2.254 9081)"
+echo "cache public: $(tcp cache 198.51.100.1 9080)"
+echo "runner allowed port: $(tcp runner 192.0.2.254 9080)"
+ip -n runner addr add 10.9.12.5/32 dev eth0
+echo "runner as the cache: $(tcp runner 192.0.2.254 9080 10.9.12.5)"
+"$PONTOON" -f "$F" -p "$P" network down 2>/dev/null
+kill $(jobs -p)
+"#,
+        compose = topology.compose().display(),
+        runners = bridge(&name, "runners"),
+        upstream = bridge(&name, "upstream"),
+    );
+    let output = in_netns(&script);
+    for want in [
+        "cache allowed port: reached",
+        "cache next port: blocked",
+        "cache public: reached",
+        "runner allowed port: blocked",
+        "runner as the cache: blocked",
+    ] {
+        assert!(output.contains(want), "missing {want}\n{output}");
+    }
+}
+
 /// Whether `program` runs here, for tests that need a tool the host may lack.
 fn have(program: &str) -> bool {
     Command::new(program).arg("--version").output().is_ok()

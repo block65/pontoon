@@ -1,0 +1,9 @@
+networks:
+  out:
+    subnet: 10.42.0.0/24
+    allow: 10.7.50.243:9080
+services:
+  a:
+    layers: [base]
+    networks:
+      out:

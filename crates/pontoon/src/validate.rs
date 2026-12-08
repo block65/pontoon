@@ -29,7 +29,7 @@ const TOP_KEYS: [&str; 8] = [
 const DEFAULTS_KEYS: [&str; 3] = ["kernel", "alpine", "debian"];
 const BUILD_KEYS: [&str; 2] = ["env", "directory"];
 const VSOCK_KEYS: [&str; 1] = ["cid_base"];
-const NETWORK_KEYS: [&str; 5] = ["subnet", "internal", "link", "egress", "host"];
+const NETWORK_KEYS: [&str; 6] = ["subnet", "internal", "link", "egress", "host", "allow"];
 const SERVICE_KEYS: [&str; 20] = [
     "layers",
     "alpine",
@@ -62,7 +62,7 @@ const VIRTIO_TRANSPORTS: usize = 8;
 /// Transports every VM takes: the virtio-serial device, the 9p share and the balloon.
 const FIXED_TRANSPORTS: usize = 3;
 /// Kernel command-line keys pontoon writes; the rest are the user's.
-const RESERVED_KERNEL_ARGS: [&str; 25] = [
+const RESERVED_KERNEL_ARGS: [&str; 26] = [
     "console",
     "net.ifnames",
     "rdinit",
@@ -79,6 +79,7 @@ const RESERVED_KERNEL_ARGS: [&str; 25] = [
     "virtio_mmio.device",
     "net.dns",
     "net.hostname",
+    "net.hosts",
     "net.ip",
     "net.gw",
     "mount.9p",
@@ -1423,37 +1424,61 @@ pub fn network_flags(networks: &Map) -> Result<()> {
     Ok(())
 }
 
-/// An egress network has a subnet whose `.254` its VMs route through, and is
-/// neither internal nor a link.
+/// An egress network, or one with an `allow`, has a subnet whose `.254`
+/// its VMs route through, and is neither internal nor a link; each `allow`
+/// entry is a TCP destination, `ADDRESS:PORT` or `ADDRESS/PREFIX:PORT`.
 ///
 /// # Errors
-/// An egress network that is internal, a link, or has no subnet with a `.254` host address.
+/// A routed network that is internal, a link, or has no subnet with a
+/// `.254` host address, or an `allow` that is not a list of destinations.
 pub fn egress(networks: &Map) -> Result<()> {
     for (net, net_cfg) in networks.iter() {
         let Some(net_cfg) = net_cfg.as_map() else {
             continue;
         };
         let flag = |key: &str| net_cfg.get(key).and_then(Node::as_bool) == Some(true);
-        if !flag("egress") {
+        let allow = match net_cfg.get("allow") {
+            None => 0,
+            Some(Node::Seq(entries)) => {
+                for entry in entries {
+                    if crate::egress::AllowEntry::parse(&entry.to_text()).is_none() {
+                        bail!(
+                            "networks.{}.allow: {} is not a TCP destination; write ADDRESS:PORT, \
+                             ADDRESS/PREFIX:PORT or NAME:PORT, as 10.7.50.243:9080",
+                            net.to_text(),
+                            entry.repr()
+                        );
+                    }
+                }
+                entries.len()
+            }
+            Some(other) => bail!(
+                "networks.{}.allow must be a list of HOST:PORT, got {}",
+                net.to_text(),
+                other.repr()
+            ),
+        };
+        if !flag("egress") && allow == 0 {
             continue;
         }
         let net = net.to_text();
+        let what = if flag("egress") { "egress" } else { "allow" };
         if flag("internal") {
             bail!(
-                "networks.{net}: egress and internal contradict each other; internal keeps the host, \
-                 and so the internet, off the network"
+                "networks.{net}: {what} and internal contradict each other; internal keeps the host, \
+                 and so everything beyond it, off the network"
             );
         }
         if flag("link") {
             bail!(
-                "networks.{net}: a link network cannot have egress; it is a socket between two VMs, \
+                "networks.{net}: a link network cannot have {what}; it is a socket between two VMs, \
                  with no host bridge to route through"
             );
         }
         let Some(subnet) = net_cfg.get("subnet").filter(|subnet| subnet.truthy()) else {
             bail!(
-                "networks.{net}: egress needs a subnet; its VMs reach the internet through the \
-                 subnet's .254 address, as their gateway"
+                "networks.{net}: {what} needs a subnet; its VMs reach what it opens through the \
+                 subnet's .254 address"
             );
         };
         let subnet = subnet.to_text();
@@ -1462,7 +1487,7 @@ pub fn egress(networks: &Map) -> Result<()> {
         };
         if cidr.host_address().is_none() {
             bail!(
-                "networks.{net}: subnet {subnet} has no .254 address for the egress gateway — change the subnet"
+                "networks.{net}: subnet {subnet} has no .254 address for the {what} gateway — change the subnet"
             );
         }
     }

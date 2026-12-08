@@ -44,7 +44,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 
-use crate::egress;
+use crate::egress::{self, Allow};
 
 pub mod gateway;
 mod port;
@@ -113,8 +113,12 @@ pub struct Options {
     pub network: String,
     /// The directory its files are in.
     pub dir: PathBuf,
-    /// An egress network's subnet: the switch then runs its gateway.
+    /// A routed network's subnet: the switch then runs its gateway.
     pub egress: Option<Cidr>,
+    /// What its gateway opens besides public destinations.
+    pub allow: Vec<Allow>,
+    /// Whether its gateway reaches public destinations (`egress: true`).
+    pub internet: bool,
     /// An export's segment: the switch then isolates its consumers' ports.
     pub segment: Option<Segment>,
     /// The VM interface sockets it forwards between.
@@ -154,6 +158,12 @@ impl Options {
         ];
         if let Some(subnet) = self.egress {
             args.extend(["--egress".to_owned(), subnet.to_string()]);
+            for allow in &self.allow {
+                args.extend(["--allow".to_owned(), allow.to_string()]);
+            }
+            if !self.internet {
+                args.push("--no-internet".to_owned());
+            }
         }
         if let Some(segment) = &self.segment {
             args.extend([
@@ -184,14 +194,16 @@ impl Options {
         };
         let usage = || {
             anyhow!(
-                "{COMMAND}: usage: PROJECT NETWORK DIR [--egress SUBNET] \
-                 [--segment REGISTRY EXPORT PROXY:PORT MAC] -- PORT..."
+                "{COMMAND}: usage: PROJECT NETWORK DIR [--egress SUBNET [--allow DEST:PORT]... \
+                 [--no-internet]] [--segment REGISTRY EXPORT PROXY:PORT MAC] -- PORT..."
             )
         };
         let [project, network, dir, flags @ ..] = head else {
             return Err(usage());
         };
         let mut egress = None;
+        let mut allow = Vec::new();
+        let mut internet = true;
         let mut segment = None;
         let mut rest = flags;
         loop {
@@ -202,6 +214,16 @@ impl Options {
                         Some(Cidr::parse(subnet).ok_or_else(|| {
                             anyhow!("{COMMAND}: --egress {subnet} is not a subnet")
                         })?);
+                    rest = tail;
+                }
+                [flag, entry, tail @ ..] if flag == "--allow" && egress.is_some() => {
+                    allow.push(Allow::parse(entry).ok_or_else(|| {
+                        anyhow!("{COMMAND}: --allow {entry} is not ADDRESS[/PREFIX]:PORT")
+                    })?);
+                    rest = tail;
+                }
+                [flag, tail @ ..] if flag == "--no-internet" && egress.is_some() => {
+                    internet = false;
                     rest = tail;
                 }
                 [flag, registry, export, proxy, mac, tail @ ..] if flag == "--segment" => {
@@ -231,6 +253,8 @@ impl Options {
             network: network.clone(),
             dir: PathBuf::from(dir),
             egress,
+            allow,
+            internet,
             segment,
             ports: ports.iter().map(PathBuf::from).collect(),
         })
@@ -275,6 +299,13 @@ const UDP: u8 = 17;
 pub struct Policy {
     deny: Vec<Cidr>,
     gateway: Ipv4Addr,
+    /// Public destinations are reached: the network has `egress`.
+    internet: bool,
+    /// TCP destinations reached though they are denied.
+    allow: Vec<Allow>,
+    /// The host's own addresses, which `allow` never opens: on a host
+    /// network they are the host's INPUT, which egress keeps shut.
+    host: Vec<Ipv4Addr>,
 }
 
 impl Policy {
@@ -286,14 +317,40 @@ impl Policy {
         Self {
             deny,
             gateway: gateway_address(subnet),
+            internet: true,
+            allow: Vec::new(),
+            host: host_addresses
+                .iter()
+                .map(|(_, cidr)| cidr.address)
+                .collect(),
         }
     }
 
-    /// Whether `address` is a destination the gateway carries nothing to:
-    /// [`egress::denied`]'s and the network's own subnet.
+    /// This policy with `allow` opened, and public destinations reached only if `internet`.
+    #[must_use]
+    pub fn opening(self, allow: Vec<Allow>, internet: bool) -> Self {
+        Self {
+            internet,
+            allow,
+            ..self
+        }
+    }
+
+    /// Whether `allow` opens TCP to `address`:`port`, whatever else denies
+    /// it but the host itself.
+    #[must_use]
+    pub fn opens(&self, address: Ipv4Addr, port: u16) -> bool {
+        !address.is_loopback()
+            && !self.host.contains(&address)
+            && self.allow.iter().any(|allow| allow.admits(address, port))
+    }
+
+    /// Whether `address` is a destination the gateway carries nothing to
+    /// that `allow` does not open: [`egress::denied`]'s and the network's
+    /// own subnet, or with no `egress` every destination.
     #[must_use]
     pub fn denies(&self, address: Ipv4Addr) -> bool {
-        self.deny.iter().any(|net| net.contains(address))
+        !self.internet || self.deny.iter().any(|net| net.contains(address))
     }
 }
 
@@ -602,6 +659,11 @@ pub fn main(args: &[OsString]) -> ExitCode {
     }
 }
 
+/// The gateway's policy for `subnet` as the host's addresses stand now.
+fn policy(options: &Options, subnet: Cidr) -> Policy {
+    Policy::new(subnet, &host_addresses()).opening(options.allow.clone(), options.internet)
+}
+
 fn run(args: &[OsString]) -> Result<()> {
     let options = Options::parse(args)?;
     if options.egress.is_some() {
@@ -625,7 +687,7 @@ fn run(args: &[OsString]) -> Result<()> {
     let mut gateway = options
         .egress
         .map(|subnet| {
-            let policy = Policy::new(subnet, &host_addresses());
+            let policy = policy(&options, subnet);
             Gateway::start(subnet, ports.len(), policy).map(Box::new)
         })
         .transpose()?;
@@ -705,7 +767,7 @@ fn run(args: &[OsString]) -> Result<()> {
             && refreshed.elapsed() >= REFRESH
         {
             // Flows open to a destination that is now the host's are ended.
-            gateway.set_policy(Policy::new(subnet, &host_addresses()));
+            gateway.set_policy(policy(&options, subnet));
             refreshed = Instant::now();
         }
     }
@@ -1325,6 +1387,11 @@ mod tests {
             network: "lan".to_owned(),
             dir: PathBuf::from("/run/user/1000/pontoon/demo/.net"),
             egress: Some(cidr("10.30.0.0/24")),
+            allow: vec![
+                Allow::parse("10.7.50.243:9080").unwrap(),
+                Allow::parse("192.168.0.0/16:443").unwrap(),
+            ],
+            internet: false,
             segment: None,
             ports: vec![PathBuf::from("/a.sock"), PathBuf::from("/b.sock")],
         };
@@ -1340,6 +1407,40 @@ mod tests {
         };
         assert!(!other.is(&argv));
         assert!(other.same_network(&argv));
+        let opened = Options {
+            internet: true,
+            ..options.clone()
+        };
+        assert!(!opened.is(&argv), "a changed policy is another switch");
+    }
+
+    #[test]
+    fn allow_opens_tcp_to_its_destinations_through_the_denials() {
+        let policy = egress_policy().opening(vec![Allow::parse("10.7.50.243:9080").unwrap()], true);
+        assert!(policy.opens(Ipv4Addr::new(10, 7, 50, 243), 9080));
+        assert!(!policy.opens(Ipv4Addr::new(10, 7, 50, 243), 22));
+        assert!(!policy.opens(Ipv4Addr::new(10, 7, 50, 244), 9080));
+        assert!(policy.denies(Ipv4Addr::new(10, 7, 50, 243)));
+        assert!(!policy.denies(Ipv4Addr::new(1, 1, 1, 1)));
+        let only = egress_policy().opening(vec![Allow::parse("10.7.50.243:9080").unwrap()], false);
+        assert!(
+            only.denies(Ipv4Addr::new(1, 1, 1, 1)),
+            "no egress: no public destinations"
+        );
+        assert!(only.opens(Ipv4Addr::new(10, 7, 50, 243), 9080));
+        let host = egress_policy().opening(
+            vec![
+                Allow::parse("203.0.113.0/24:22").unwrap(),
+                Allow::parse("127.0.0.0/8:22").unwrap(),
+            ],
+            true,
+        );
+        assert!(host.opens(Ipv4Addr::new(203, 0, 113, 9), 22));
+        assert!(
+            !host.opens(Ipv4Addr::new(203, 0, 113, 7), 22),
+            "the host itself"
+        );
+        assert!(!host.opens(Ipv4Addr::LOCALHOST, 22), "the host itself");
     }
 
     const PROXY_MAC: [u8; 6] = [0x52, 0x54, 0, 0, 0, 1];
@@ -1503,6 +1604,8 @@ mod tests {
             network: "export-http".to_owned(),
             dir: PathBuf::from("/r/.net"),
             egress: None,
+            allow: Vec::new(),
+            internet: true,
             segment: Some(Segment {
                 registry: PathBuf::from("/r/.attachments"),
                 export: "http".to_owned(),

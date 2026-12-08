@@ -545,6 +545,39 @@ impl Compose {
         self.links.iter().find(|link| link.network == network)
     }
 
+    /// What `network`'s `allow` opens, names resolved by the host's
+    /// resolver now, and each name with its addresses.
+    ///
+    /// # Errors
+    /// A name the host cannot resolve.
+    pub fn allowed(&self, network: &str) -> Result<crate::egress::Resolved> {
+        crate::egress::resolve_all(&self.allow(network))
+            .map_err(|error| anyhow!("networks.{network}.allow: {error}"))
+    }
+
+    /// `network`'s `allow` entries as written.
+    #[must_use]
+    pub fn allow(&self, network: &str) -> Vec<crate::egress::AllowEntry> {
+        self.networks
+            .get(network)
+            .and_then(Node::as_map)
+            .and_then(|cfg| cfg.get("allow"))
+            .map_or_default(|entries| match entries {
+                Node::Seq(entries) => entries
+                    .iter()
+                    .filter_map(|entry| crate::egress::AllowEntry::parse(&entry.to_text()))
+                    .collect(),
+                _ => Vec::new(),
+            })
+    }
+
+    /// Whether `network` is routed out through a gateway: it has `egress`,
+    /// or destinations its `allow` opens.
+    #[must_use]
+    pub fn routed(&self, network: &str) -> bool {
+        self.network_flag(network, "egress") || !self.allow(network).is_empty()
+    }
+
     /// Whether `network` sets `flag` (`host`, `egress`, `internal`) to true.
     #[must_use]
     pub fn network_flag(&self, network: &str, flag: &str) -> bool {

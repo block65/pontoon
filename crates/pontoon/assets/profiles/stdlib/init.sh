@@ -3,6 +3,9 @@
 #
 # Reads the kernel cmdline pontoon writes (see build_kernel_cmdline):
 #   net.hostname=NAME                      hostname (the VM's service name)
+#   net.hosts=NAME=ADDR,NAME=ADDR          names added to /etc/hosts: those in
+#                                          an attached network's allow, as the
+#                                          host resolved them
 #   net.ip=eth0:ADDR/CIDR,eth1:ADDR/CIDR   interface addresses
 #   net.gw=GW                              default route
 #   net.route=DEST=GW,DEST=GW              static next-hop routes
@@ -52,6 +55,7 @@ mkdir -p /dev/shm
 mount -t tmpfs -o mode=1777,nosuid,nodev shm /dev/shm || true
 
 NET_HOSTNAME=""
+NET_HOSTS=""
 SVC_PRE=""
 SVC_START=""
 CONSOLE_USER=""
@@ -64,6 +68,7 @@ MOUNT_SCRATCH=""
 for arg in $(cat /proc/cmdline); do
     case "$arg" in
         net.hostname=*)   NET_HOSTNAME="${arg#*=}" ;;
+        net.hosts=*)      NET_HOSTS="${arg#*=}" ;;
         svc.pre=*)        SVC_PRE="${arg#*=}" ;;
         svc.start=*)      SVC_START="${arg#*=}" ;;
         mount.9p=*)       MOUNT_9P="${arg#*=}" ;;
@@ -91,6 +96,9 @@ if [ ! -e /etc/hosts ]; then
         [ -z "$NET_HOSTNAME" ] || echo "127.0.1.1	$NET_HOSTNAME"
     } > /etc/hosts
 fi
+for entry in $(echo "$NET_HOSTS" | tr ',' ' '); do
+    echo "${entry#*=}	${entry%%=*}" >> /etc/hosts
+done
 
 # Loopback, each interface's address and the routes (net.ip, net.gw,
 # net.route), over rtnetlink; a route whose gateway is not reachable yet is

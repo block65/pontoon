@@ -182,6 +182,7 @@ struct Bridge {
     network: String,
     name: String,
     internal: bool,
+    /// Routed out through the host: `egress`, or an `allow`.
     egress: bool,
     subnet: Option<String>,
 }
@@ -218,8 +219,8 @@ fn bridges(project: &Project) -> Vec<Bridge> {
                 network: network.to_owned(),
                 name: project.bridge(network),
                 internal: flag("internal"),
-                // The one place that decides which networks get egress.
-                egress: flag("egress"),
+                // The one place that decides which networks are routed out.
+                egress: project.compose.routed(network),
                 subnet: field("subnet").map(Node::to_text),
             }
         })
@@ -606,6 +607,8 @@ fn egress_networks(project: &Project) -> Result<Vec<egress::Network>> {
                 )
             })?;
             Ok(egress::Network {
+                internet: project.compose.network_flag(&bridge.network, "egress"),
+                allow: project.compose.allowed(&bridge.network)?.opened,
                 bridge: bridge.name,
                 subnet,
             })

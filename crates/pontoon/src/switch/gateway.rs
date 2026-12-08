@@ -14,8 +14,9 @@
 //! - DNS to `.254`, UDP or TCP, is carried to the host's first nameserver
 //!   ([`ResolverFile`]), which is followed when the host changes it; any
 //!   other port of `.254` is refused, and `.254` answers ping itself;
+//! - a TCP destination the network's `allow` lists is connected to;
 //! - a destination the [`Policy`] denies (private and reserved ranges, the
-//!   host's own networks, the subnet) is answered with ICMP "communication
+//!   host's own networks, the subnet; with no `egress`, any) is answered with ICMP "communication
 //!   administratively prohibited", so a connection to it fails at once;
 //! - everything else is connected to the destination it asked for.
 //!
@@ -138,6 +139,9 @@ impl Verdicts {
                 }
                 _ => Verdict::Refuse,
             };
+        }
+        if flow.protocol == FlowProtocol::Tcp && self.policy.opens(address, to.port) {
+            return Verdict::Connect(Target::Destination);
         }
         if self.policy.denies(address) {
             return Verdict::Unreachable(IcmpClass::Prohibited);
@@ -727,6 +731,31 @@ mod tests {
             verdicts.verdict(&flow(FlowProtocol::Icmp, "8.8.8.8", 0)),
             connected
         );
+    }
+
+    #[test]
+    fn an_allowed_destination_is_connected_over_tcp_alone() {
+        let subnet = Cidr::parse("10.30.0.0/24").unwrap();
+        let host = [("eth0".to_owned(), Cidr::parse("203.0.113.7/24").unwrap())];
+        let allow = vec![crate::egress::Allow::parse("192.168.1.10:9080").unwrap()];
+        let verdicts = Verdicts::new(Policy::new(subnet, &host).opening(allow, false), None, None);
+        let prohibited = Verdict::Unreachable(IcmpClass::Prohibited);
+        assert_eq!(
+            verdicts.verdict(&flow(FlowProtocol::Tcp, "192.168.1.10", 9080)),
+            Verdict::Connect(Target::Destination)
+        );
+        for (protocol, to, port) in [
+            (FlowProtocol::Udp, "192.168.1.10", 9080),
+            (FlowProtocol::Tcp, "192.168.1.10", 22),
+            (FlowProtocol::Tcp, "192.168.1.11", 9080),
+            (FlowProtocol::Tcp, "198.51.100.9", 80),
+        ] {
+            assert_eq!(
+                verdicts.verdict(&flow(protocol, to, port)),
+                prohibited,
+                "{to}:{port}"
+            );
+        }
     }
 
     #[test]

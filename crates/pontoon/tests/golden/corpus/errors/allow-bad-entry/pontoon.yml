@@ -1,0 +1,10 @@
+networks:
+  out:
+    subnet: 10.42.0.0/24
+    egress: true
+    allow: ["10.7.50.243"]
+services:
+  a:
+    layers: [base]
+    networks:
+      out:

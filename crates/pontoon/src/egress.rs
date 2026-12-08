@@ -9,8 +9,9 @@
 //! Docker's own FORWARD rules match only its interfaces, so DOCKER-USER is
 //! left to its owner.
 //!
-//! An egress network's VMs reach only public IPv4 destinations, through the
-//! interfaces the host's default routes leave by, masqueraded. Everything else
+//! An egress network's VMs reach only public IPv4 destinations, and the TCP
+//! destinations its `allow` lists, through the interfaces the host's default
+//! routes leave by, masqueraded; a network with `allow` alone reaches only those. Everything else
 //! they send through or to the host is dropped, and nothing reaches them that
 //! is not a reply. IPv6 is not forwarded: its bridge and TAPs have IPv6 off.
 
@@ -65,13 +66,201 @@ pub fn enabled(value: Option<&str>) -> Result<bool> {
     }
 }
 
-/// A network with egress: its bridge and subnet.
+/// A destination a network's `allow` opens: TCP to `port` on `dest`, which
+/// may be a private one [`PRIVATE`] otherwise denies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Allow {
+    /// The address or network, host bits cleared.
+    pub dest: Cidr,
+    /// The TCP port.
+    pub port: u16,
+}
+
+impl Allow {
+    /// `ADDRESS:PORT` or `ADDRESS/PREFIX:PORT`.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        let (dest, port) = text.rsplit_once(':')?;
+        let dest = if dest.contains('/') {
+            Cidr::parse(dest)?
+        } else {
+            Cidr {
+                address: dest.parse().ok()?,
+                prefix: 32,
+            }
+        };
+        let port: u16 = port.parse().ok().filter(|port| *port != 0)?;
+        Some(Self {
+            dest: dest.network(),
+            port,
+        })
+    }
+
+    /// Whether a flow to `address`:`port` is one this opens.
+    #[must_use]
+    pub fn admits(self, address: std::net::Ipv4Addr, port: u16) -> bool {
+        self.port == port && self.dest.contains(address)
+    }
+}
+
+impl std::fmt::Display for Allow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.dest.prefix == 32 {
+            write!(f, "{}:{}", self.dest.address, self.port)
+        } else {
+            write!(f, "{}:{}", self.dest, self.port)
+        }
+    }
+}
+
+/// An entry of a network's `allow` as written: a host by address,
+/// network or name, and a TCP port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AllowEntry {
+    /// The address or network, or the name the host's resolver turns into addresses.
+    pub host: AllowHost,
+    /// The TCP port.
+    pub port: u16,
+}
+
+/// What an [`AllowEntry`] names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AllowHost {
+    /// An address (`/32`) or a network.
+    Net(Cidr),
+    /// A DNS name, resolved on the host: it may be one only the host's resolver knows.
+    Name(String),
+}
+
+impl AllowEntry {
+    /// `ADDRESS:PORT`, `ADDRESS/PREFIX:PORT` or `NAME:PORT`.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        let (host, port) = text.rsplit_once(':')?;
+        let port: u16 = port.parse().ok().filter(|port| *port != 0)?;
+        let host = if let Some(allow) = Allow::parse(text) {
+            AllowHost::Net(allow.dest)
+        } else if is_dns_name(host) {
+            AllowHost::Name(host.to_ascii_lowercase())
+        } else {
+            return None;
+        };
+        Some(Self { host, port })
+    }
+
+    /// The destinations it opens, a name's from the host's resolver now:
+    /// its IPv4 addresses each and the name.
+    ///
+    /// # Errors
+    /// A name the host cannot resolve to an IPv4 address.
+    pub fn resolve(&self) -> Result<(Vec<Allow>, Option<&str>)> {
+        match &self.host {
+            AllowHost::Net(dest) => Ok((
+                vec![Allow {
+                    dest: *dest,
+                    port: self.port,
+                }],
+                None,
+            )),
+            AllowHost::Name(name) => {
+                use std::net::ToSocketAddrs as _;
+                let mut addresses: Vec<std::net::Ipv4Addr> = (name.as_str(), self.port)
+                    .to_socket_addrs()
+                    .map_err(|error| anyhow!("cannot resolve {name}: {error}"))?
+                    .filter_map(|addr| match addr.ip() {
+                        std::net::IpAddr::V4(address) => Some(address),
+                        std::net::IpAddr::V6(_) => None,
+                    })
+                    .collect();
+                addresses.sort_unstable();
+                addresses.dedup();
+                if addresses.is_empty() {
+                    bail!("{name} has no IPv4 address");
+                }
+                Ok((
+                    addresses
+                        .into_iter()
+                        .map(|address| Allow {
+                            dest: Cidr {
+                                address,
+                                prefix: 32,
+                            },
+                            port: self.port,
+                        })
+                        .collect(),
+                    Some(name),
+                ))
+            }
+        }
+    }
+}
+
+/// Whether `text` is a DNS name: dot-separated labels of letters, digits and
+/// hyphens, none starting or ending with a hyphen, with a letter somewhere
+/// so an address that does not parse is not taken for a name.
+fn is_dns_name(text: &str) -> bool {
+    let text = text.strip_suffix('.').unwrap_or(text);
+    !text.is_empty()
+        && text.len() <= 253
+        && text.bytes().any(|byte| byte.is_ascii_alphabetic())
+        && text.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+}
+
+/// What a network's `allow` opens, its names resolved by the host.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Resolved {
+    /// The destinations, each once.
+    pub opened: Vec<Allow>,
+    /// Each name, with the addresses it resolved to.
+    pub names: Vec<(String, Vec<Cidr>)>,
+}
+
+/// What `entries` open, names resolved by the host now.
+///
+/// # Errors
+/// A name the host cannot resolve.
+pub fn resolve_all(entries: &[AllowEntry]) -> Result<Resolved> {
+    let mut opened = Vec::new();
+    let mut names: Vec<(String, Vec<Cidr>)> = Vec::new();
+    for entry in entries {
+        let (allows, name) = entry.resolve()?;
+        if let Some(name) = name
+            && !names.iter().any(|(known, _)| known == name)
+        {
+            names.push((
+                name.to_owned(),
+                allows.iter().map(|allow| allow.dest).collect(),
+            ));
+        }
+        for allow in allows {
+            if !opened.contains(&allow) {
+                opened.push(allow);
+            }
+        }
+    }
+    Ok(Resolved { opened, names })
+}
+
+/// A network routed through the host: its bridge and subnet, and what its
+/// VMs reach there.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Network {
     /// The host bridge.
     pub bridge: String,
     /// The subnet its VMs' addresses come from.
     pub subnet: Cidr,
+    /// Public destinations, from `egress: true`.
+    pub internet: bool,
+    /// The destinations its `allow` opens, ahead of every denial.
+    pub allow: Vec<Allow>,
 }
 
 /// A built-in chain a project's chain hangs off.
@@ -143,11 +332,23 @@ pub fn rules(
                     "-o {br} -d {subnet} -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT"
                 )));
                 out.push(words(&format!("-o {br} -j DROP")));
-                for dest in deny {
-                    out.push(words(&format!("-i {br} -d {} -j DROP", dest.network())));
+                // Keyed on the bridge a frame came in by, which a VM on
+                // another network cannot choose, not on its source address.
+                for allow in &net.allow {
+                    for uplink in uplinks {
+                        out.push(words(&format!(
+                            "-i {br} -s {subnet} -d {} -o {uplink} -p tcp --dport {} -j ACCEPT",
+                            allow.dest, allow.port
+                        )));
+                    }
                 }
-                for uplink in uplinks {
-                    out.push(words(&format!("-i {br} -s {subnet} -o {uplink} -j ACCEPT")));
+                if net.internet {
+                    for dest in deny {
+                        out.push(words(&format!("-i {br} -d {} -j DROP", dest.network())));
+                    }
+                    for uplink in uplinks {
+                        out.push(words(&format!("-i {br} -s {subnet} -o {uplink} -j ACCEPT")));
+                    }
                 }
                 out.push(words(&format!("-i {br} -j DROP")));
             }
@@ -634,6 +835,8 @@ mod tests {
         vec![Network {
             bridge: "pbabcd-lan".to_owned(),
             subnet: cidr("10.9.8.0/24"),
+            internet: true,
+            allow: Vec::new(),
         }]
     }
 
@@ -659,6 +862,110 @@ mod tests {
                 "-i pbabcd-lan -s 10.9.8.0/24 -o eth0 -j ACCEPT",
                 "-i pbabcd-lan -j DROP",
             ]
+        );
+    }
+
+    #[test]
+    fn an_allowed_private_destination_is_accepted_from_its_bridge_ahead_of_the_denials() {
+        let mut nets = lan();
+        nets[0].allow = vec![Allow::parse("10.7.50.243:9080").unwrap()];
+        let rules: Vec<String> = rules(Hook::Forward, &nets, &eth0(), &[cidr("10.0.0.0/8")])
+            .iter()
+            .map(|rule| rule.join(" "))
+            .collect();
+        assert_eq!(
+            rules[3..],
+            [
+                "-i pbabcd-lan -s 10.9.8.0/24 -d 10.7.50.243/32 -o eth0 -p tcp --dport 9080 -j ACCEPT",
+                "-i pbabcd-lan -d 10.0.0.0/8 -j DROP",
+                "-i pbabcd-lan -s 10.9.8.0/24 -o eth0 -j ACCEPT",
+                "-i pbabcd-lan -j DROP",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_network_with_allow_and_no_egress_reaches_only_what_it_allows() {
+        let mut nets = lan();
+        nets[0].internet = false;
+        nets[0].allow = vec![Allow::parse("192.168.4.0/24:443").unwrap()];
+        let rules: Vec<String> = rules(Hook::Forward, &nets, &eth0(), &[cidr("10.0.0.0/8")])
+            .iter()
+            .map(|rule| rule.join(" "))
+            .collect();
+        assert_eq!(
+            rules[3..],
+            [
+                "-i pbabcd-lan -s 10.9.8.0/24 -d 192.168.4.0/24 -o eth0 -p tcp --dport 443 -j ACCEPT",
+                "-i pbabcd-lan -j DROP",
+            ]
+        );
+    }
+
+    #[test]
+    fn allow_takes_an_address_or_a_network_and_a_tcp_port() {
+        let allow = Allow::parse("10.7.50.9/24:9080").unwrap();
+        assert_eq!(allow.to_string(), "10.7.50.0/24:9080");
+        assert!(allow.admits("10.7.50.200".parse().unwrap(), 9080));
+        assert!(!allow.admits("10.7.50.200".parse().unwrap(), 9081));
+        assert!(!allow.admits("10.7.51.1".parse().unwrap(), 9080));
+        assert_eq!(
+            Allow::parse("10.7.50.243:9080").unwrap().to_string(),
+            "10.7.50.243:9080"
+        );
+        for bad in [
+            "10.7.50.243",
+            "10.7.50.243:0",
+            "10.7.50.243:70000",
+            "host:80",
+            "10.0.0.0/33:80",
+            ":80",
+        ] {
+            assert_eq!(Allow::parse(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_allow_entry_names_a_host_the_host_resolves() {
+        let entry = AllowEntry::parse("Hyper0.corp.dc1.example.:9080").unwrap();
+        assert_eq!(
+            entry.host,
+            AllowHost::Name("hyper0.corp.dc1.example.".to_owned())
+        );
+        assert_eq!(
+            AllowEntry::parse("10.7.50.9/24:9080").unwrap().host,
+            AllowHost::Net(cidr("10.7.50.0/24"))
+        );
+        for bad in [
+            "hyper0:0",
+            "hyper0",
+            "-hyper0:80",
+            "hyper_0:80",
+            "a..b:80",
+            "999.1.1.1:80",
+            "10.0.0.0/33:80",
+            ":80",
+        ] {
+            assert_eq!(AllowEntry::parse(bad), None, "{bad}");
+        }
+        // From /etc/hosts, which every host has for localhost.
+        let Resolved { opened, names } = resolve_all(&[
+            AllowEntry::parse("localhost:9080").unwrap(),
+            AllowEntry::parse("10.7.50.243:9080").unwrap(),
+        ])
+        .unwrap();
+        assert!(
+            opened.contains(&Allow::parse("127.0.0.1:9080").unwrap()),
+            "{opened:?}"
+        );
+        assert!(opened.contains(&Allow::parse("10.7.50.243:9080").unwrap()));
+        assert_eq!(names.len(), 1);
+        assert_eq!(names[0].0, "localhost");
+        assert!(
+            AllowEntry::parse("no-such-name.invalid:80")
+                .unwrap()
+                .resolve()
+                .is_err()
         );
     }
 

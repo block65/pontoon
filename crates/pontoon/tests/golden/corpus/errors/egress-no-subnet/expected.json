@@ -1,5 +1,5 @@
 {
   "error": [
-    "error: networks.out: egress needs a subnet; its VMs reach the internet through the subnet's .254 address, as their gateway"
+    "error: networks.out: egress needs a subnet; its VMs reach what it opens through the subnet's .254 address"
   ]
 }

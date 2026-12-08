@@ -1,0 +1,5 @@
+{
+  "error": [
+    "error: networks.out.allow: '10.7.50.243' is not a TCP destination; write ADDRESS:PORT, ADDRESS/PREFIX:PORT or NAME:PORT, as 10.7.50.243:9080"
+  ]
+}

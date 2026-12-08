@@ -179,7 +179,7 @@ fn plan(project: &Project) -> Value {
                 "index": index,
                 "cid": project.cid(vm),
                 "interfaces": interfaces,
-                "cmdline": kernel_cmdline(project, vm),
+                "cmdline": kernel_cmdline(project, vm).unwrap(),
                 "env_sha256": env_digest(&guest_env(svc)),
             }),
         );
