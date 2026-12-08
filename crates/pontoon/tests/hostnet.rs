@@ -10,8 +10,13 @@ use std::process::{Command, Output};
 use pontoon::compose::Compose;
 use pontoon::environ::Environ;
 use pontoon::hostnet::{Cidr, Iface, Step, check, plan_down, plan_up};
-use pontoon::network::{IFALIAS_MAX, alias, bridge, tap};
+use pontoon::network::{IFALIAS_MAX, alias, bridge, tap, vm_id};
 use pontoon::project::Project;
+
+/// The TAP pontoon names for `vm`'s `iface`th interface, as its id puts it.
+fn tap_of(project: &str, vm: &str, iface: usize) -> String {
+    tap(project, vm_id([vm], vm).unwrap(), vm, iface)
+}
 
 fn random_project() -> String {
     let name = format!("p{}", pontoon::random::hex::<6>().unwrap());
@@ -125,6 +130,24 @@ fn alias_is_cut_to_the_kernel_limit_on_a_character_boundary() {
 }
 
 #[test]
+fn a_service_added_ahead_of_running_vms_leaves_their_taps_and_macs_alone() {
+    let name = random_project();
+    let before = Topology::new(&name, TWO_ON_LAN);
+    let after = Topology::new(
+        &name,
+        &TWO_ON_LAN.replace(
+            "services:\n",
+            "services:\n  cache:\n    layers: [base]\n    networks: {lan: {}}\n",
+        ),
+    );
+    assert_eq!(after.project.compose.service_index("a"), Some(1));
+    for vm in ["a", "b"] {
+        assert_eq!(after.project.tap(vm, 0), before.project.tap(vm, 0), "{vm}");
+        assert_eq!(after.project.mac(vm, 0), before.project.mac(vm, 0), "{vm}");
+    }
+}
+
+#[test]
 fn internal_bridge_and_taps_lose_ipv6_before_coming_up() {
     let name = random_project();
     let topology = Topology::new(
@@ -132,7 +155,7 @@ fn internal_bridge_and_taps_lose_ipv6_before_coming_up() {
         &one_vm_on("lan", "{host: true, subnet: 10.9.3.0/24, internal: true}"),
     );
     let steps = plan_up(&topology.project, FakeSys::new().path(), &[], 1000).unwrap();
-    for dev in [bridge(&name, "lan"), tap(&name, 0, "vm", 0)] {
+    for dev in [bridge(&name, "lan"), tap_of(&name, "vm", 0)] {
         assert!(
             position(&steps, &Step::DisableIpv6(dev.clone())) < position(&steps, &Step::Up(dev)),
             "{steps:#?}"
@@ -180,7 +203,7 @@ fn egress_bridge_and_taps_lose_ipv6_and_keep_254() {
     let sys = FakeSys::new();
     let steps = plan_up(&topology.project, sys.path(), &[], 1000).unwrap();
     let br = bridge(&name, "out");
-    for dev in [br.clone(), tap(&name, 0, "vm", 0)] {
+    for dev in [br.clone(), tap_of(&name, "vm", 0)] {
         assert!(
             position(&steps, &Step::DisableIpv6(dev.clone())) < position(&steps, &Step::Up(dev)),
             "{steps:#?}"
@@ -192,13 +215,13 @@ fn egress_bridge_and_taps_lose_ipv6_and_keep_254() {
     // Made before the network asked for egress: IPv6 goes off all the same.
     let ours = topology.project.alias();
     sys.add(&br, &ours, None, true)
-        .add(&tap(&name, 0, "vm", 0), &ours, Some(&br), false);
+        .add(&tap_of(&name, "vm", 0), &ours, Some(&br), false);
     let again = plan_up(&topology.project, sys.path(), &[], 1000).unwrap();
     assert_eq!(
         again,
         [
             Step::DisableIpv6(br),
-            Step::DisableIpv6(tap(&name, 0, "vm", 0))
+            Step::DisableIpv6(tap_of(&name, "vm", 0))
         ]
     );
 }
@@ -208,7 +231,7 @@ fn a_new_tap_is_owned_marked_and_attached_before_it_comes_up() {
     let name = random_project();
     let topology = Topology::new(&name, TWO_ON_LAN);
     let steps = plan_up(&topology.project, FakeSys::new().path(), &[], 4242).unwrap();
-    let (br, tap_b) = (bridge(&name, "lan"), tap(&name, 1, "b", 0));
+    let (br, tap_b) = (bridge(&name, "lan"), tap_of(&name, "b", 0));
     let order = [
         Step::CreateBridge(br.clone()),
         Step::CreateTap(tap_b.clone(), 4242),
@@ -265,10 +288,10 @@ fn network_up_moves_an_existing_tap_to_its_bridge() {
     let sys = FakeSys::new();
     sys.add(&br, &ours, None, true)
         .add("pbxxxx-dmz", &ours, None, true)
-        .add(&tap(&name, 0, "a", 0), &ours, Some(&br), false)
-        .add(&tap(&name, 1, "b", 0), &ours, Some("pbxxxx-dmz"), false);
+        .add(&tap_of(&name, "a", 0), &ours, Some(&br), false)
+        .add(&tap_of(&name, "b", 0), &ours, Some("pbxxxx-dmz"), false);
     let steps = plan_up(&topology.project, sys.path(), &[], 0).unwrap();
-    assert_eq!(steps, [Step::SetMaster(tap(&name, 1, "b", 0), br)]);
+    assert_eq!(steps, [Step::SetMaster(tap_of(&name, "b", 0), br)]);
 }
 
 #[test]
@@ -277,7 +300,7 @@ fn network_up_refuses_interfaces_another_project_owns_before_changing_anything()
     let topology = Topology::new(&name, TWO_ON_LAN);
     let sys = FakeSys::new();
     sys.add(
-        &tap(&name, 1, "b", 0),
+        &tap_of(&name, "b", 0),
         "pontoon other /y/pontoon.yml",
         None,
         false,
@@ -367,7 +390,7 @@ fn launch_refuses_missing_taps_and_names_the_fix() {
         "{error}"
     );
     assert!(
-        error.contains(&format!("missing: {}", tap(&name, 1, "b", 0))),
+        error.contains(&format!("missing: {}", tap_of(&name, "b", 0))),
         "{error}"
     );
 }
@@ -380,7 +403,7 @@ fn launch_checks_only_the_taps_of_the_vms_it_launches() {
     let br = bridge(&name, "lan");
     let sys = FakeSys::new();
     sys.add(&br, &ours, None, true)
-        .add(&tap(&name, 0, "a", 0), &ours, Some(&br), false);
+        .add(&tap_of(&name, "a", 0), &ours, Some(&br), false);
     check(&topology.project, &["a".to_owned()], sys.path()).unwrap();
     let error = check(&topology.project, &["b".to_owned()], sys.path())
         .unwrap_err()
@@ -390,10 +413,10 @@ fn launch_checks_only_the_taps_of_the_vms_it_launches() {
         "{error}"
     );
     assert!(
-        error.contains(&format!("missing: {}", tap(&name, 1, "b", 0))),
+        error.contains(&format!("missing: {}", tap_of(&name, "b", 0))),
         "{error}"
     );
-    assert!(!error.contains(&tap(&name, 0, "a", 0)), "{error}");
+    assert!(!error.contains(&tap_of(&name, "a", 0)), "{error}");
 }
 
 #[test]
@@ -404,8 +427,8 @@ fn launch_refuses_a_tap_on_another_bridge() {
     let br = bridge(&name, "lan");
     let sys = FakeSys::new();
     sys.add(&br, &ours, None, true)
-        .add(&tap(&name, 0, "a", 0), &ours, Some(&br), false)
-        .add(&tap(&name, 1, "b", 0), &ours, Some("pbxxxx-dmz"), false);
+        .add(&tap_of(&name, "a", 0), &ours, Some(&br), false)
+        .add(&tap_of(&name, "b", 0), &ours, Some("pbxxxx-dmz"), false);
     let error = check(&topology.project, &both(), sys.path())
         .unwrap_err()
         .to_string();
@@ -413,11 +436,11 @@ fn launch_refuses_a_tap_on_another_bridge() {
     assert!(
         error.contains(&format!(
             "{}: on pbxxxx-dmz, want {br}",
-            tap(&name, 1, "b", 0)
+            tap_of(&name, "b", 0)
         )),
         "{error}"
     );
-    assert!(!error.contains(&tap(&name, 0, "a", 0)), "{error}");
+    assert!(!error.contains(&tap_of(&name, "a", 0)), "{error}");
 }
 
 #[test]
@@ -428,13 +451,13 @@ fn launch_refuses_a_tap_another_project_owns() {
     let sys = FakeSys::new();
     sys.add(&br, &topology.project.alias(), None, true)
         .add(
-            &tap(&name, 0, "a", 0),
+            &tap_of(&name, "a", 0),
             &topology.project.alias(),
             Some(&br),
             false,
         )
         .add(
-            &tap(&name, 1, "b", 0),
+            &tap_of(&name, "b", 0),
             "pontoon other /y/pontoon.yml",
             Some(&br),
             false,
@@ -453,8 +476,8 @@ fn launch_accepts_the_project_s_own_taps_on_their_bridges() {
     let br = bridge(&name, "lan");
     let sys = FakeSys::new();
     sys.add(&br, &ours, None, true)
-        .add(&tap(&name, 0, "a", 0), &ours, Some(&br), false)
-        .add(&tap(&name, 1, "b", 0), &ours, Some(&br), false);
+        .add(&tap_of(&name, "a", 0), &ours, Some(&br), false)
+        .add(&tap_of(&name, "b", 0), &ours, Some(&br), false);
     check(&topology.project, &both(), sys.path()).unwrap();
 }
 
@@ -635,9 +658,9 @@ dump down
     let dumps = parse_dump(&output);
     let (lan, wan) = (bridge(&name, "lan"), bridge(&name, "wan"));
     let (router_0, router_1, client) = (
-        tap(&name, 0, "router", 0),
-        tap(&name, 0, "router", 1),
-        tap(&name, 1, "client", 0),
+        tap_of(&name, "router", 0),
+        tap_of(&name, "router", 1),
+        tap_of(&name, "client", 0),
     );
 
     let up = &dumps["up"];
@@ -701,7 +724,7 @@ ip addr add 10.9.8.9/24 dev d0
 dump clash
 "#,
         compose = topology.compose().display(),
-        client = tap(&name, 1, "client", 0),
+        client = tap_of(&name, "client", 0),
     );
     let output = in_netns(&script);
     let dumps = parse_dump(&output);

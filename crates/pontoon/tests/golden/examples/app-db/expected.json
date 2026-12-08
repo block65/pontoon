@@ -106,7 +106,7 @@
         "interfaces": [
           {
             "network": "app-db",
-            "mac": "52:54:00:00:00:00",
+            "mac": "52:54:00:03:52:00",
             "tap": null
           }
         ],
@@ -119,7 +119,7 @@
         "interfaces": [
           {
             "network": "app-db",
-            "mac": "52:54:00:00:01:00",
+            "mac": "52:54:00:ca:84:00",
             "tap": null
           }
         ],
@@ -175,7 +175,7 @@
       "-netdev",
       "dgram,id=net0,local.type=unix,local.path={run_root}/app-db/db/net0.sock,remote.type=unix,remote.path={run_root}/app-db/web/net0.sock",
       "-device",
-      "virtio-net-device,netdev=net0,mac=52:54:00:00:00:00",
+      "virtio-net-device,netdev=net0,mac=52:54:00:03:52:00",
       "-object",
       "filter-dump,id=capture0,netdev=net0,file={run_root}/app-db/db/cap0.pipe,maxlen=65536",
       "-append",
@@ -227,7 +227,7 @@
       "-netdev",
       "dgram,id=net0,local.type=unix,local.path={run_root}/app-db/web/net0.sock,remote.type=unix,remote.path={run_root}/app-db/db/net0.sock",
       "-device",
-      "virtio-net-device,netdev=net0,mac=52:54:00:00:01:00",
+      "virtio-net-device,netdev=net0,mac=52:54:00:ca:84:00",
       "-append",
       "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=web net.ip=eth0:10.20.2.20/24 svc.start=web"
     ]

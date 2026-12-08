@@ -130,7 +130,7 @@
         "interfaces": [
           {
             "network": "lan",
-            "mac": "52:54:00:00:00:00",
+            "mac": "52:54:00:d2:a0:00",
             "tap": null
           }
         ],
@@ -143,12 +143,12 @@
         "interfaces": [
           {
             "network": "lan",
-            "mac": "52:54:00:00:01:00",
+            "mac": "52:54:00:77:eb:00",
             "tap": null
           },
           {
             "network": "wan",
-            "mac": "52:54:00:00:01:01",
+            "mac": "52:54:00:77:eb:01",
             "tap": null
           }
         ],
@@ -161,7 +161,7 @@
         "interfaces": [
           {
             "network": "wan",
-            "mac": "52:54:00:00:02:00",
+            "mac": "52:54:00:52:69:00",
             "tap": null
           }
         ],
@@ -217,7 +217,7 @@
       "-netdev",
       "dgram,id=net0,local.type=unix,local.path={run_root}/nat-office/client/net0.sock,remote.type=unix,remote.path={run_root}/nat-office/router/net0.sock",
       "-device",
-      "virtio-net-device,netdev=net0,mac=52:54:00:00:00:00",
+      "virtio-net-device,netdev=net0,mac=52:54:00:d2:a0:00",
       "-append",
       "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=client net.ip=eth0:10.20.3.10/24 net.gw=10.20.3.1"
     ],
@@ -267,13 +267,13 @@
       "-netdev",
       "dgram,id=net0,local.type=unix,local.path={run_root}/nat-office/router/net0.sock,remote.type=unix,remote.path={run_root}/nat-office/client/net0.sock",
       "-device",
-      "virtio-net-device,netdev=net0,mac=52:54:00:00:01:00",
+      "virtio-net-device,netdev=net0,mac=52:54:00:77:eb:00",
       "-object",
       "filter-dump,id=capture0,netdev=net0,file={run_root}/nat-office/router/cap0.pipe,maxlen=65536",
       "-netdev",
       "dgram,id=net1,local.type=unix,local.path={run_root}/nat-office/router/net1.sock,remote.type=unix,remote.path={run_root}/nat-office/inet/net0.sock",
       "-device",
-      "virtio-net-device,netdev=net1,mac=52:54:00:00:01:01",
+      "virtio-net-device,netdev=net1,mac=52:54:00:77:eb:01",
       "-object",
       "filter-dump,id=capture1,netdev=net1,file={run_root}/nat-office/router/cap1.pipe,maxlen=65536",
       "-append",
@@ -325,7 +325,7 @@
       "-netdev",
       "dgram,id=net0,local.type=unix,local.path={run_root}/nat-office/inet/net0.sock,remote.type=unix,remote.path={run_root}/nat-office/router/net1.sock",
       "-device",
-      "virtio-net-device,netdev=net0,mac=52:54:00:00:02:00",
+      "virtio-net-device,netdev=net0,mac=52:54:00:52:69:00",
       "-object",
       "filter-dump,id=capture0,netdev=net0,file={run_root}/nat-office/inet/cap0.pipe,maxlen=65536",
       "-append",

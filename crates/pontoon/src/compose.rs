@@ -472,6 +472,12 @@ impl Compose {
         self.services.position(vm)
     }
 
+    /// A service's id for its MACs and TAPs; see [`crate::network::vm_ids`].
+    #[must_use]
+    pub fn service_id(&self, vm: &str) -> Option<u16> {
+        crate::network::vm_id(self.service_names(), vm)
+    }
+
     /// The secrets `vm` asks for, in its order; the host's profile grants them or not.
     pub fn service_secrets(&self, vm: &str) -> impl Iterator<Item = &str> {
         self.services

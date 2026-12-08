@@ -99,12 +99,12 @@
         "interfaces": [
           {
             "network": "lan",
-            "mac": "52:54:00:00:00:00",
+            "mac": "52:54:00:77:eb:00",
             "tap": null
           },
           {
             "network": "wan",
-            "mac": "52:54:00:00:00:01",
+            "mac": "52:54:00:77:eb:01",
             "tap": null
           }
         ],
@@ -117,7 +117,7 @@
         "interfaces": [
           {
             "network": "lan",
-            "mac": "52:54:00:00:01:00",
+            "mac": "52:54:00:ca:84:00",
             "tap": null
           }
         ],
@@ -173,11 +173,11 @@
       "-netdev",
       "dgram,id=net0,local.type=unix,local.path={run_root}/quickstart/router/net0.sock,remote.type=unix,remote.path={run_root}/quickstart/web/net0.sock",
       "-device",
-      "virtio-net-device,netdev=net0,mac=52:54:00:00:00:00",
+      "virtio-net-device,netdev=net0,mac=52:54:00:77:eb:00",
       "-netdev",
       "dgram,id=net1,local.type=unix,local.path={run_root}/quickstart/router/net1.sock,remote.type=unix,remote.path={run_root}/quickstart/.net/wan.sock",
       "-device",
-      "virtio-net-device,netdev=net1,mac=52:54:00:00:00:01",
+      "virtio-net-device,netdev=net1,mac=52:54:00:77:eb:01",
       "-append",
       "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=router net.ip=eth0:10.10.0.1/24,eth1:10.10.1.1/24 svc.pre=router"
     ],
@@ -227,7 +227,7 @@
       "-netdev",
       "dgram,id=net0,local.type=unix,local.path={run_root}/quickstart/web/net0.sock,remote.type=unix,remote.path={run_root}/quickstart/router/net0.sock",
       "-device",
-      "virtio-net-device,netdev=net0,mac=52:54:00:00:01:00",
+      "virtio-net-device,netdev=net0,mac=52:54:00:ca:84:00",
       "-append",
       "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size={root_cap}m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=web net.ip=eth0:10.10.0.80/24 net.gw=10.10.0.1 svc.start=web"
     ]

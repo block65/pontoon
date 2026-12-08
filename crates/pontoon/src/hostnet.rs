@@ -229,14 +229,17 @@ fn bridges(project: &Project) -> Vec<Bridge> {
 fn taps(project: &Project) -> Vec<Tap> {
     let bridges = bridges(project);
     let mut out = Vec::new();
-    for (index, (vm, svc)) in project.compose.services().enumerate() {
+    for (vm, svc) in project.compose.services() {
         for (iface, (network, _)) in attachments(svc).enumerate() {
             let Some(bridge) = bridges.iter().find(|bridge| bridge.network == network) else {
                 continue;
             };
+            let Some(name) = project.tap(vm, iface) else {
+                continue;
+            };
             out.push(Tap {
                 vm: vm.to_owned(),
-                name: crate::network::tap(&project.name, index, vm, iface),
+                name,
                 bridge: bridge.name.clone(),
                 no_ipv6: bridge.no_ipv6(),
             });

@@ -298,7 +298,7 @@ impl Project {
     /// The MAC of a VM's `iface`th interface.
     #[must_use]
     pub fn mac(&self, vm: &str, iface: usize) -> Option<String> {
-        Some(network::mac(self.compose.service_index(vm)?, iface))
+        Some(network::mac(self.compose.service_id(vm)?, iface))
     }
 
     /// The TAP of a VM's `iface`th interface.
@@ -306,7 +306,7 @@ impl Project {
     pub fn tap(&self, vm: &str, iface: usize) -> Option<String> {
         Some(network::tap(
             &self.name,
-            self.compose.service_index(vm)?,
+            self.compose.service_id(vm)?,
             vm,
             iface,
         ))
@@ -335,18 +335,18 @@ impl Project {
             seen.push((name, label));
         };
         let run_dir = self.run_dir.as_ref().ok();
-        for (index, (vm, svc)) in self.compose.services().enumerate() {
+        let ids = network::vm_ids(self.compose.service_names());
+        for (vm, svc) in self.compose.services() {
+            let id = ids
+                .iter()
+                .find(|(name, _)| *name == vm)
+                .map_or(0, |(_, id)| *id);
             for (iface, (net, _)) in attachments(svc).enumerate() {
                 let label = format!("{vm} interface {iface}");
-                claim(
-                    network::mac(index, iface),
-                    label.clone(),
-                    "MAC",
-                    &mut problems,
-                );
+                claim(network::mac(id, iface), label.clone(), "MAC", &mut problems);
                 if self.compose.network_flag(net, "host") {
                     claim(
-                        network::tap(&self.name, index, vm, iface),
+                        network::tap(&self.name, id, vm, iface),
                         label,
                         "TAP name",
                         &mut problems,

@@ -136,7 +136,7 @@
         "interfaces": [
           {
             "network": "lan",
-            "mac": "52:54:00:00:00:00",
+            "mac": "52:54:00:c2:58:00",
             "tap": null
           }
         ],
@@ -149,7 +149,7 @@
         "interfaces": [
           {
             "network": "lan",
-            "mac": "52:54:00:00:01:00",
+            "mac": "52:54:00:59:2a:00",
             "tap": null
           }
         ],
@@ -162,7 +162,7 @@
         "interfaces": [
           {
             "network": "lan",
-            "mac": "52:54:00:00:02:00",
+            "mac": "52:54:00:2f:4d:00",
             "tap": null
           }
         ],
@@ -175,7 +175,7 @@
         "interfaces": [
           {
             "network": "lan",
-            "mac": "52:54:00:00:03:00",
+            "mac": "52:54:00:19:fc:00",
             "tap": null
           }
         ],
@@ -188,7 +188,7 @@
         "interfaces": [
           {
             "network": "lan",
-            "mac": "52:54:00:00:04:00",
+            "mac": "52:54:00:1a:67:00",
             "tap": null
           }
         ],
@@ -244,7 +244,7 @@
       "-netdev",
       "dgram,id=net0,local.type=unix,local.path={run_root}/environment/map-form/net0.sock,remote.type=unix,remote.path={run_root}/environment/.net/lan.sock",
       "-device",
-      "virtio-net-device,netdev=net0,mac=52:54:00:00:00:00",
+      "virtio-net-device,netdev=net0,mac=52:54:00:c2:58:00",
       "-append",
       "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=map-form net.ip=eth0:10.32.0.10/24"
     ],
@@ -294,7 +294,7 @@
       "-netdev",
       "dgram,id=net0,local.type=unix,local.path={run_root}/environment/list-form/net0.sock,remote.type=unix,remote.path={run_root}/environment/.net/lan.sock",
       "-device",
-      "virtio-net-device,netdev=net0,mac=52:54:00:00:01:00",
+      "virtio-net-device,netdev=net0,mac=52:54:00:59:2a:00",
       "-append",
       "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=list-form net.ip=eth0:10.32.0.11/24"
     ],
@@ -344,7 +344,7 @@
       "-netdev",
       "dgram,id=net0,local.type=unix,local.path={run_root}/environment/single-file/net0.sock,remote.type=unix,remote.path={run_root}/environment/.net/lan.sock",
       "-device",
-      "virtio-net-device,netdev=net0,mac=52:54:00:00:02:00",
+      "virtio-net-device,netdev=net0,mac=52:54:00:2f:4d:00",
       "-append",
       "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=single-file net.ip=eth0:10.32.0.12/24"
     ],
@@ -394,7 +394,7 @@
       "-netdev",
       "dgram,id=net0,local.type=unix,local.path={run_root}/environment/unset-overrides-file/net0.sock,remote.type=unix,remote.path={run_root}/environment/.net/lan.sock",
       "-device",
-      "virtio-net-device,netdev=net0,mac=52:54:00:00:03:00",
+      "virtio-net-device,netdev=net0,mac=52:54:00:19:fc:00",
       "-append",
       "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=unset-overrides-file net.ip=eth0:10.32.0.13/24"
     ],
@@ -444,7 +444,7 @@
       "-netdev",
       "dgram,id=net0,local.type=unix,local.path={run_root}/environment/no-env/net0.sock,remote.type=unix,remote.path={run_root}/environment/.net/lan.sock",
       "-device",
-      "virtio-net-device,netdev=net0,mac=52:54:00:00:04:00",
+      "virtio-net-device,netdev=net0,mac=52:54:00:1a:67:00",
       "-append",
       "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=no-env net.ip=eth0:10.32.0.14/24"
     ]

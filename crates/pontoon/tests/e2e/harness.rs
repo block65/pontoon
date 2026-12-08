@@ -457,16 +457,12 @@ impl Range {
             .unwrap_or_else(|| panic!("{vm} is not on {network}"))
     }
 
-    pub fn position(&self, vm: &str) -> usize {
-        self.vms()
-            .iter()
-            .position(|name| name == vm)
-            .unwrap_or_else(|| panic!("no service {vm}"))
-    }
-
     /// The MAC pontoon gives `vm`'s `index`th interface.
     pub fn mac(&self, vm: &str, index: usize) -> String {
-        pontoon::network::mac(self.position(vm), index)
+        let vms = self.vms();
+        let id = pontoon::network::vm_id(vms.iter().map(String::as_str), vm)
+            .unwrap_or_else(|| panic!("no service {vm}"));
+        pontoon::network::mac(id, index)
     }
 
     /// The IPv4 ADDR/PREFIXes `vm` holds on `iface`.

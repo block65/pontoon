@@ -93,8 +93,9 @@ Every topology runs as a project, as in docker compose. The project name namespa
 | Logs and captures | `$XDG_STATE_HOME/pontoon/<project>/<vm>/` (default `~/.local/state`) |
 | [Volumes](#volumes) | `$XDG_STATE_HOME/pontoon/<project>/volumes/<volume>/`; a disk volume's image `<volume>.img` |
 | Bridge (`host: true` networks) | `pb<hash>-<network>`; networks longer than 8 characters are shortened to their first 5 characters plus the first 3 hex digits of the SHA-1 of the network name |
-| TAP (`host: true` networks) | `t<hash><vm>-<position>e<index>`; `<vm>` is the service name without punctuation, cut to fit 15 characters, `<position>` its place in `services` (from 0) and `<index>` the network's place in its `networks` |
-| MAC | `52:54:00:<position high byte>:<position low byte>:<index>`, in hex; not project-scoped, since each project has its own networks |
+| TAP (`host: true` networks) | `t<hash><vm>-<id>e<index>`; `<vm>` is the service name without punctuation, cut to fit 15 characters, `<id>` the service's id in hex and `<index>` the network's place in its `networks` |
+| MAC | `52:54:00:<id high byte>:<id low byte>:<index>`, in hex; not project-scoped, since each project has its own networks |
+| Service id (in TAPs and MACs) | The first 16 bits of the SHA-1 of the service's name, so adding, removing or reordering services leaves the others' TAPs and MACs, and the VMs running on them, as they were; of two names on one id, the first in name order keeps it and the next takes the next free one |
 | iptables chains | `PONTOON-FWD-<hash8>`, `PONTOON-IN-<hash8>` and `PONTOON-NAT-<hash8>`, for [egress](#internet-egress) on a `host: true` network; `<hash8>` is the first 8 hex digits of the SHA-1 of the project name |
 
 `<hash>` is the first 4 hex digits of the SHA-1 of the project name. Every bridge and TAP carries the interface alias `pontoon <project> <absolute path of pontoon.yml>`; `network up`, `up` and `start` refuse to use an interface whose alias names another project, and `network down` removes every interface carrying this project's alias and leaves the rest alone. `network up` also refuses a subnet that another host interface already routes with an equal or narrower prefix. `pontoon ps` lists other projects with running VMs.

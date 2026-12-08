@@ -31,24 +31,55 @@ fn short_hash(value: &str, len: usize) -> String {
     hex
 }
 
-/// MAC for a VM interface: the VM's position in services, then the interface's in its networks.
+/// Each service's id: a number from 0 to 65535 for its MACs and TAPs,
+/// the first 16 bits of the SHA-1 of its name. It comes from the name, not
+/// the service's place in `services`, so adding, removing or reordering
+/// services leaves every other VM's MACs and TAPs, and so the VMs already
+/// running, as they were. Two names on one id are settled in name order:
+/// the first keeps it, the next takes the next free one.
 #[must_use]
-pub fn mac(vm_index: usize, iface_index: usize) -> String {
-    format!(
-        "52:54:00:{:02x}:{:02x}:{iface_index:02x}",
-        vm_index >> 8,
-        vm_index & 0xff
-    )
+pub fn vm_ids<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<(&'a str, u16)> {
+    let mut names: Vec<&str> = names.into_iter().collect();
+    names.sort_unstable();
+    names.dedup();
+    let mut taken = std::collections::BTreeSet::new();
+    names
+        .into_iter()
+        .map(|name| {
+            let digest = Sha1::digest(name.as_bytes());
+            let mut id = u16::from_be_bytes([digest[0], digest[1]]);
+            while !taken.insert(id) {
+                id = id.wrapping_add(1);
+            }
+            (name, id)
+        })
+        .collect()
+}
+
+/// `vm`'s id among `names`; see [`vm_ids`].
+#[must_use]
+pub fn vm_id<'a>(names: impl IntoIterator<Item = &'a str>, vm: &str) -> Option<u16> {
+    vm_ids(names)
+        .into_iter()
+        .find(|(name, _)| *name == vm)
+        .map(|(_, id)| id)
+}
+
+/// MAC for a VM interface: the VM's id, then the interface's place in its networks.
+#[must_use]
+pub fn mac(vm_id: u16, iface_index: usize) -> String {
+    let [high, low] = vm_id.to_be_bytes();
+    format!("52:54:00:{high:02x}:{low:02x}:{iface_index:02x}")
 }
 
 /// TAP device for a VM interface.
 ///
-/// "t" + project hash (4) + VM name slug + "-" + VM position + "e" + interface
-/// index, the slug cut to fit 15 characters. The part after the slug is unique
-/// in the project.
+/// "t" + project hash (4) + VM name slug + "-" + VM id (hex) + "e" +
+/// interface index, the slug cut to fit 15 characters. The part after the
+/// slug is unique in the project.
 #[must_use]
-pub fn tap(project: &str, vm_index: usize, vm: &str, iface_index: usize) -> String {
-    let suffix = format!("-{vm_index}e{iface_index}");
+pub fn tap(project: &str, vm_id: u16, vm: &str, iface_index: usize) -> String {
+    let suffix = format!("-{vm_id:x}e{iface_index}");
     let room = IFNAME_MAX.saturating_sub(5 + suffix.len());
     let slug: String = vm
         .chars()
@@ -93,4 +124,58 @@ pub fn alias(project: &str, compose: &Path) -> String {
     }
     alias.truncate(end);
     alias
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(names: &[&str], vm: &str) -> u16 {
+        vm_id(names.iter().copied(), vm).unwrap()
+    }
+
+    #[test]
+    fn a_vm_keeps_its_id_when_services_are_added_removed_or_reordered() {
+        let alone = id(&["runner-1"], "runner-1");
+        for names in [
+            &["cache", "runner-1", "runner-2"][..],
+            &["runner-2", "runner-1"],
+            &["runner-1", "zz"],
+        ] {
+            assert_eq!(id(names, "runner-1"), alone, "{names:?}");
+        }
+    }
+
+    #[test]
+    fn two_names_on_one_hash_get_two_ids_the_first_by_name_keeping_its_own() {
+        let hash = |name: &str| {
+            let digest = Sha1::digest(name.as_bytes());
+            u16::from_be_bytes([digest[0], digest[1]])
+        };
+        let mut seen = std::collections::BTreeMap::new();
+        let (first, second) = (0..)
+            .map(|n| format!("vm{n}"))
+            .find_map(|name| {
+                seen.insert(hash(&name), name.clone()).map(|other| {
+                    if other < name {
+                        (other, name)
+                    } else {
+                        (name, other)
+                    }
+                })
+            })
+            .unwrap();
+        for names in [[first.as_str(), &second], [&second, &first]] {
+            assert_eq!(id(&names, &first), hash(&first));
+            assert_ne!(id(&names, &second), id(&names, &first));
+        }
+    }
+
+    #[test]
+    fn a_tap_name_fits_ifnamsiz_with_the_widest_id() {
+        let name = tap("project", u16::MAX, "a-very-long-service-name", 9);
+        assert!(name.len() <= IFNAME_MAX, "{name}");
+        assert!(name.ends_with("-ffffe9"), "{name}");
+        assert_eq!(mac(0x1234, 2), "52:54:00:12:34:02");
+    }
 }
