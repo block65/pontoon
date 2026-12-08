@@ -1,0 +1,130 @@
+# A pull-through cache of the npm registry and of Node.js's releases, for
+# every VM that reaches it: npm, pnpm and yarn fetch from here instead of
+# the internet, so a package or a Node.js build crosses the internet once
+# and is served from this VM's disk after. It fills as clients ask; nothing
+# is mirrored ahead and nothing needs a rebuild when dependencies change.
+#
+#   :4873  registry.npmjs.org. Clients set npm_config_registry=
+#          http://<address>:4873/ (pnpm and npm read it; yarn 2+ reads
+#          YARN_NPM_REGISTRY_SERVER). Tarballs are kept for good, as the
+#          registry never changes one; metadata for 5 minutes, then served
+#          stale while it is fetched again, or when the registry is down.
+#          Tarball URLs in metadata are rewritten to this server.
+#   :4874  nodejs.org/dist, for a tool that fetches Node.js itself (proto's
+#          node `dist-url`, nvm's NVM_NODEJS_ORG_MIRROR): every file is kept
+#          for good but the index files, which list new releases.
+#
+# Each response carries X-Cache-Status (HIT, MISS, STALE, UPDATING) for
+# checking that clients are served from here.
+#
+# Configured from the service environment:
+#   NPM_CACHE_DIR       the cache (/var/cache/npm-cache); mount a disk
+#                       volume ({disk: SIZE}) there, or it lives in RAM and
+#                       ends with the VM
+#   NPM_CACHE_MAX_SIZE  the cache's size (20g), nginx's units; the least
+#                       recently used files go past it, and the Node.js
+#                       releases' share is a quarter of it
+#   NPM_CACHE_NAMESERVER  the resolver, else the kernel cmdline's net.dns
+#                       (an egress network's .254), else 1.1.1.1
+#
+# The VM needs egress to registry.npmjs.org and nodejs.org.
+packages:
+  - nginx
+  - ca-certificates
+# nginx's workers and the responses in flight; the cache itself is on
+# NPM_CACHE_DIR.
+runtime_memory: 64m
+start: |
+  nameserver=1.1.1.1
+  for arg in $(cat /proc/cmdline); do
+      case "$arg" in net.dns=*) nameserver="${arg#*=}" ;; esac
+  done
+  nameserver="${NPM_CACHE_NAMESERVER:-$nameserver}"
+  dir="${NPM_CACHE_DIR:-/var/cache/npm-cache}"
+  size="${NPM_CACHE_MAX_SIZE:-20g}"
+  case "$size" in
+      *[gG]) node_size="$(( ${size%?} * 256 ))m" ;;
+      *[mM]) node_size="$(( ${size%?} / 4 ))m" ;;
+      *) echo "npm-cache: NPM_CACHE_MAX_SIZE is a size in m or g, not $size" >&2; return 1 ;;
+  esac
+  mkdir -p "$dir/npm" "$dir/node" "$dir/tmp"
+  chown -R nginx:nginx "$dir"
+  # Upstreams are names in variables, so nginx resolves them through
+  # $nameserver as their addresses change rather than once at start.
+  cat > /etc/nginx/npm-cache.conf <<EOF
+  worker_processes auto;
+  error_log stderr warn;
+  pid /run/nginx.pid;
+  user nginx;
+  events { worker_connections 1024; }
+  http {
+      access_log off;
+      resolver $nameserver valid=300s ipv6=off;
+      client_body_temp_path $dir/tmp/body;
+      proxy_temp_path $dir/tmp/proxy;
+      proxy_cache_path $dir/npm levels=1:2 keys_zone=npm:32m max_size=$size inactive=3650d use_temp_path=off;
+      proxy_cache_path $dir/node levels=1:2 keys_zone=node:4m max_size=$node_size inactive=3650d use_temp_path=off;
+      proxy_http_version 1.1;
+      proxy_ssl_server_name on;
+      proxy_ssl_verify on;
+      proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+      proxy_cache_lock on;
+      proxy_cache_lock_timeout 120s;
+      proxy_cache_use_stale error timeout updating http_500 http_502 http_503 http_504;
+      proxy_cache_background_update on;
+      proxy_ignore_headers Cache-Control Expires Set-Cookie Vary;
+      proxy_hide_header Set-Cookie;
+      proxy_read_timeout 300s;
+      add_header X-Cache-Status \$upstream_cache_status always;
+
+      server {
+          listen 4873;
+          set \$registry registry.npmjs.org;
+          proxy_set_header Host \$registry;
+          proxy_cache npm;
+          # A tarball: never changed once published.
+          location ~ ^/(@[^/]+/)?[^/]+/-/[^/]+\.tgz\$ {
+              proxy_pass https://\$registry;
+              proxy_cache_key \$uri;
+              proxy_cache_valid 200 3650d;
+          }
+          # Metadata: the full and the abbreviated document are two
+          # representations of one URL, chosen by Accept; fetched
+          # uncompressed so tarball URLs can be pointed here.
+          location / {
+              proxy_pass https://\$registry;
+              proxy_set_header Accept-Encoding "";
+              proxy_cache_key "\$request_uri \$http_accept";
+              proxy_cache_valid 200 5m;
+              proxy_cache_valid 404 1m;
+              sub_filter "https://registry.npmjs.org/" "http://\$http_host/";
+              sub_filter_once off;
+              sub_filter_types application/json application/vnd.npm.install-v1+json;
+          }
+      }
+
+      server {
+          listen 4874;
+          set \$dist nodejs.org;
+          proxy_set_header Host \$dist;
+          proxy_cache node;
+          location ~ ^/index\.(json|tab)\$ {
+              proxy_pass https://\$dist/dist\$uri;
+              proxy_cache_key \$uri;
+              proxy_cache_valid 200 10m;
+          }
+          location / {
+              proxy_pass https://\$dist/dist\$uri;
+              proxy_cache_key \$uri;
+              proxy_cache_valid 200 3650d;
+              proxy_cache_valid 404 1m;
+          }
+      }
+  }
+  EOF
+  echo "npm-cache: $size at $dir, resolving through $nameserver" >&2
+  # Restarted if it exits; the cache on disk outlasts it.
+  while :; do
+    nginx -c /etc/nginx/npm-cache.conf -g 'daemon off;' || echo "npm-cache: nginx exited with $?" >&2
+    sleep 1
+  done
