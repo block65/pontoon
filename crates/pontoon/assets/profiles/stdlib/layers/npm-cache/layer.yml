@@ -4,9 +4,11 @@
 # and is served from this VM's disk after. It fills as clients ask; nothing
 # is mirrored ahead and nothing needs a rebuild when dependencies change.
 #
-#   :4873  registry.npmjs.org. Clients set npm_config_registry=
-#          http://<address>:4873/ (pnpm and npm read it; yarn 2+ reads
-#          YARN_NPM_REGISTRY_SERVER). Tarballs are kept for good, as the
+#   :4873  registry.npmjs.org. Clients set the registry to
+#          http://<address>:4873/: npm and pnpm before 11 read
+#          npm_config_registry, pnpm 11 and later pnpm_config_registry
+#          (it ignores npm_config_*), yarn 2+ YARN_NPM_REGISTRY_SERVER;
+#          set all three for whichever a job runs. Tarballs are kept for good, as the
 #          registry never changes one; metadata for 5 minutes, then served
 #          stale while it is fetched again, or when the registry is down.
 #          Tarball URLs in metadata are rewritten to this server.
