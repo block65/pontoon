@@ -11,7 +11,8 @@
 #          set all three for whichever a job runs. Tarballs are kept for good, as the
 #          registry never changes one; metadata for 5 minutes, then served
 #          stale while it is fetched again, or when the registry is down.
-#          Tarball URLs in metadata are rewritten to this server.
+#          Tarball URLs in metadata are rewritten to this server, at
+#          NPM_CACHE_URL.
 #   :4874  nodejs.org/dist, for a tool that fetches Node.js itself (proto's
 #          node `dist-url`, nvm's NVM_NODEJS_ORG_MIRROR): every file is kept
 #          for good but the index files, which list new releases.
@@ -28,6 +29,10 @@
 #                       releases' share is a quarter of it
 #   NPM_CACHE_NAMESERVER  the resolver, else the kernel cmdline's net.dns
 #                       (an egress network's .254), else 1.1.1.1
+#   NPM_CACHE_URL       the registry's URL as clients reach it, for the
+#                       tarball URLs in metadata: behind a gateway that
+#                       terminates TLS, https://<gateway>:<port>/. By
+#                       default http:// and the Host each request names
 #
 # The VM needs egress to registry.npmjs.org and nodejs.org.
 packages:
@@ -49,6 +54,20 @@ start: |
       *[mM]) node_size="$(( ${size%?} / 4 ))m" ;;
       *) echo "npm-cache: NPM_CACHE_MAX_SIZE is a size in m or g, not $size" >&2; return 1 ;;
   esac
+  # The URL goes into nginx's config as written, where a $ names a
+  # variable and a space or quote ends the string: it is held to the
+  # characters a URL's scheme, host, port and path need.
+  url='http://$http_host/'
+  if [ -n "${NPM_CACHE_URL:-}" ]; then
+      case "$NPM_CACHE_URL" in
+          http://?*|https://?*) ;;
+          *) echo "npm-cache: NPM_CACHE_URL is an http:// or https:// URL, not $NPM_CACHE_URL" >&2; return 1 ;;
+      esac
+      case "$NPM_CACHE_URL" in
+          *[!A-Za-z0-9.:/_~-]*) echo "npm-cache: NPM_CACHE_URL holds a character nginx would misread: $NPM_CACHE_URL" >&2; return 1 ;;
+      esac
+      url="${NPM_CACHE_URL%/}/"
+  fi
   mkdir -p "$dir/npm" "$dir/node" "$dir/tmp"
   chown -R nginx:nginx "$dir"
   # Upstreams are names in variables, so nginx resolves them through
@@ -99,7 +118,7 @@ start: |
               proxy_cache_key "\$request_uri \$http_accept";
               proxy_cache_valid 200 5m;
               proxy_cache_valid 404 1m;
-              sub_filter "https://registry.npmjs.org/" "http://\$http_host/";
+              sub_filter "https://registry.npmjs.org/" "$url";
               sub_filter_once off;
               sub_filter_types application/json application/vnd.npm.install-v1+json;
           }
@@ -124,7 +143,7 @@ start: |
       }
   }
   EOF
-  echo "npm-cache: $size at $dir, resolving through $nameserver" >&2
+  echo "npm-cache: $size at $dir, tarballs at $url, resolving through $nameserver" >&2
   # Restarted if it exits; the cache on disk outlasts it.
   while :; do
     nginx -c /etc/nginx/npm-cache.conf -g 'daemon off;' || echo "npm-cache: nginx exited with $?" >&2
