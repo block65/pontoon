@@ -84,8 +84,9 @@ pub struct Compose {
     pub outputs: Vec<Output>,
     /// The guest directory named for the project, once [`Compose::place`] knows its name.
     pub project_dir: Option<String>,
-    /// `volumes:`: the names of the project's volumes, each a directory in its state directory.
-    pub volumes: BTreeSet<String>,
+    /// `volumes:`: the project's volumes by name, each a directory or a disk
+    /// image in its state directory.
+    pub volumes: BTreeMap<String, validate::Volume>,
     /// The path and input mount sources, as written, which [`Compose::place`]
     /// checks the volumes' directories against.
     mount_sources: Vec<validate::Source>,
@@ -416,7 +417,12 @@ impl Compose {
             None => {}
         }
         validate::place_mounts(&mut self.services, name)?;
-        validate::place_volumes(&mut self.services, state_dir, &self.mount_sources)?;
+        validate::place_volumes(
+            &mut self.services,
+            &self.volumes,
+            state_dir,
+            &self.mount_sources,
+        )?;
         if let Some(output) = self
             .outputs
             .iter()
@@ -486,11 +492,30 @@ impl Compose {
             .filter_map(|mount| mount.get("source")?.as_str())
     }
 
-    /// The directories of the volumes `vm` mounts, in its order.
+    /// The directories of the volumes `vm` mounts over 9p, in its order.
     pub fn volume_dirs(&self, vm: &str) -> impl Iterator<Item = &str> {
         self.mounts(vm)
             .filter(|mount| mount.contains("volume"))
             .filter_map(|mount| mount.get("source")?.as_str())
+    }
+
+    /// Whether `vm` mounts anything writable: a share, a volume or a disk.
+    #[must_use]
+    pub fn writes_mounts(&self, vm: &str) -> bool {
+        self.mounts(vm)
+            .any(|mount| mount.get("read_only").and_then(Node::as_bool) == Some(false))
+    }
+
+    /// The disk volumes `vm` mounts, in its order: (name, image, bytes).
+    pub fn volume_disks(&self, vm: &str) -> impl Iterator<Item = (&str, &str, u64)> {
+        self.mounts(vm).filter_map(|mount| {
+            let name = mount.get("volume")?.as_str()?;
+            let image = mount.get("image")?.as_str()?;
+            match self.volumes.get(name)? {
+                validate::Volume::Disk { bytes } => Some((name, image, *bytes)),
+                validate::Volume::Directory => None,
+            }
+        })
     }
 
     /// `vm`'s normalised mounts, in its order.

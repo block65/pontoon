@@ -149,7 +149,19 @@
           "object",
           "null"
         ],
-        "properties": {},
+        "properties": {
+          "disk": {
+            "type": "string",
+            "pattern": "^[0-9]+[mMgG]?$",
+            "description": "Make the volume a disk of this size (512m, 50g), 64m to 16383g, rather than a directory: a file on this machine, formatted journaled ext4 at first use, which one VM mounts read-write as a local filesystem. Host space is taken only as the VM writes. Its size is fixed once made.",
+            "astru": {
+              "class": "filesystem",
+              "does": "keep a disk of up to this size named \"{name}\" on this machine for one VM",
+              "means": "pontoon creates a file of up to this size in its state directory, which grows as the VM writes and is kept until down --purge.",
+              "without": "the volume is a folder that VMs share over 9p."
+            }
+          }
+        },
         "additionalProperties": false,
         "astru": {
           "class": "filesystem",
@@ -158,7 +170,7 @@
           "without": "services that mount it cannot start."
         }
       },
-      "description": "Directories that pontoon keeps for the project across restarts. A mount refers to a volume with {volume: NAME}."
+      "description": "Storage that pontoon keeps for the project across restarts: a directory VMs share, or with disk a disk image one VM mounts. A mount refers to a volume with {volume: NAME}."
     },
     "inputs": {
       "type": "object",

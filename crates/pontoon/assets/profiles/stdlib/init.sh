@@ -11,7 +11,8 @@
 #   svc.pre=a,b                            /svc/<name>/start.sh, run to completion
 #   svc.start=a,b                          /svc/<name>/start.sh, backgrounded
 #   mount.9p=TAG:/DIR:ro,TAG:/DIR:rw       9p shares to mount (pontoon.yml mounts:)
-#   mount.seed=TAG,TAG                     of those, volumes to seed from the image while empty
+#   mount.seed=TAG,TAG                     of those and the disks, volumes to seed from the image while empty
+#   mount.disk=TAG:/DIR,TAG:/DIR           disk volumes to mount, each the virtio disk with serial pontoon-TAG
 #   mount.scratch=/DIR                     where the scratch disk (pontoon.yml scratch:) goes
 #   console.user=NAME                      who the console shell runs as (default root)
 #   console.dir=/DIR                       where the console shell starts
@@ -57,6 +58,7 @@ CONSOLE_USER=""
 CONSOLE_DIR=""
 MOUNT_9P=""
 MOUNT_SEED=""
+MOUNT_DISK=""
 MOUNT_SCRATCH=""
 
 for arg in $(cat /proc/cmdline); do
@@ -66,6 +68,7 @@ for arg in $(cat /proc/cmdline); do
         svc.start=*)      SVC_START="${arg#*=}" ;;
         mount.9p=*)       MOUNT_9P="${arg#*=}" ;;
         mount.seed=*)     MOUNT_SEED="${arg#*=}" ;;
+        mount.disk=*)     MOUNT_DISK="${arg#*=}" ;;
         mount.scratch=*)  MOUNT_SCRATCH="${arg#*=}" ;;
         console.user=*)   CONSOLE_USER="${arg#*=}" ;;
         console.dir=*)    CONSOLE_DIR="${arg#*=}" ;;
@@ -142,6 +145,71 @@ for entry in $(echo "$MOUNT_9P" | tr ',' ' '); do
     # This caches only mapped pages; reads and writes still go to the host.
     if ! { mkdir -p "$dir" && mount -t 9p -o "trans=virtio,version=9p2000.L,cache=mmap,$mode" "$tag" "$dir"; }; then
         boot_failed "cannot mount $tag at $dir"
+    fi
+done
+
+# The virtio disk whose serial is $1, by its serial rather than its name,
+# which probe order decides.
+disk_with_serial() {
+    for disk in /sys/block/vd*; do
+        if [ "$(cat "$disk/serial" 2>/dev/null)" = "$1" ]; then
+            echo "/dev/${disk##*/}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Whether directory $1 holds nothing but lost+found.
+holds_only_lost_found() {
+    for entry in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+        if { [ -e "$entry" ] || [ -L "$entry" ]; } && [ "$entry" != "$1/lost+found" ]; then
+            return 1
+        fi
+    done
+}
+
+# Seed disk volume $1, mounted at /run/pontoon-seed, from $2 while it holds
+# nothing but lost+found, owners and modes kept, the volume's root taking
+# the directory's. The copy lands in .pontoon-seeding and is moved into
+# place, so a boot cut short mid-copy leaves a volume seeded again next boot.
+seed_disk() {
+    root=/run/pontoon-seed
+    staging="$root/.pontoon-seeding"
+    mkdir -p "$root"
+    mount -t ext4 -o noatime "$1" "$root" || return 1
+    rm -rf "$staging"
+    seeded=1
+    if [ -d "$2" ] && holds_only_lost_found "$root"; then
+        seeded=0
+        if mkdir "$staging" && tar -C "$2" -cf - . | tar -C "$staging" -xpf -; then
+            for entry in "$staging"/* "$staging"/.[!.]* "$staging"/..?*; do
+                if [ -e "$entry" ] || [ -L "$entry" ]; then mv "$entry" "$root/" || break; fi
+            done
+            chown "$(stat -c %u:%g "$staging")" "$root" \
+                && chmod "$(stat -c %a "$staging")" "$root" \
+                && rmdir "$staging" && seeded=1
+        fi
+    fi
+    umount "$root"
+    [ "$seeded" = 1 ]
+}
+
+# Disk volumes: virtio disks pontoon formatted once, journaled, which outlive
+# the VM. Each is seeded as a 9p volume is; pontoon lists them parents first.
+for entry in $(echo "$MOUNT_DISK" | tr ',' ' '); do
+    tag="${entry%%:*}"
+    dir="${entry#*:}"
+    dev="$(disk_with_serial "pontoon-$tag")" || boot_failed "cannot find disk volume $tag"
+    case ",$MOUNT_SEED," in
+        *",$tag,"*)
+            if ! seed_disk "$dev" "$dir"; then
+                boot_failed "cannot seed disk volume $tag from $dir"
+            fi
+            ;;
+    esac
+    if ! { mkdir -p "$dir" && mount -t ext4 -o noatime,discard "$dev" "$dir"; }; then
+        boot_failed "cannot mount disk volume $tag at $dir"
     fi
 done
 

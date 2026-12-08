@@ -475,19 +475,37 @@ impl<W: Write> Report<'_, W> {
         Ok(())
     }
 
-    /// Scratch disks are sparse files in the state directory: a warning says
-    /// when it is a tmpfs, where they fill host RAM, and when their sizes together pass its free
-    /// space, which a guest writing them full would meet as I/O errors.
+    /// Scratch disks and disk volumes are sparse files in the state
+    /// directory: a warning says when it is a tmpfs, where they fill host RAM,
+    /// and when what they could still take passes its free space, at which
+    /// QEMU pauses a guest writing them.
     fn scratch(&mut self, project: &Project) -> Result<()> {
-        let disks: Vec<(&str, u64)> = project
+        let mut disks: Vec<(String, u64)> = project
             .compose
             .services()
-            .filter_map(|(vm, svc)| Some((vm, crate::scratch::of(svc)?.0)))
+            .filter_map(|(vm, svc)| Some((format!("{vm}'s scratch"), crate::scratch::of(svc)?.0)))
             .collect();
+        // A volume's image already holds what it has written; only the rest is to come.
+        let volumes = project
+            .state_dir()
+            .map(|dir| dir.join(crate::paths::VOLUMES_DIR));
+        for (name, volume) in &project.compose.volumes {
+            if let crate::validate::Volume::Disk { bytes } = volume {
+                let held = volumes
+                    .as_ref()
+                    .ok()
+                    .and_then(|dir| std::fs::metadata(dir.join(format!("{name}.img"))).ok())
+                    .map_or(0, |meta| {
+                        use std::os::unix::fs::MetadataExt as _;
+                        meta.blocks() * 512
+                    });
+                disks.push((format!("volume {name}"), bytes.saturating_sub(held)));
+            }
+        }
         if disks.is_empty() {
             return Ok(());
         }
-        self.heading("doctor: scratch")?;
+        self.heading("doctor: disks")?;
         let mut dir = project.state_dir()?.to_path_buf();
         while !dir.exists() && dir.pop() {}
         let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()) else {
@@ -521,10 +539,10 @@ impl<W: Write> Report<'_, W> {
         let free = vfs.f_bavail.saturating_mul(vfs.f_frsize);
         let gib = |bytes: u64| format!("{}.{}", bytes >> 30, ((bytes >> 20) % 1024) * 10 / 1024);
         let label = format!(
-            "{} scratch disks: {}g if written full, {}g free",
+            "disks ({}): {}g more if written full, {}g free",
             disks
                 .iter()
-                .map(|(vm, _)| *vm)
+                .map(|(vm, _)| vm.as_str())
                 .collect::<Vec<_>>()
                 .join(", "),
             gib(total),
@@ -534,7 +552,7 @@ impl<W: Write> Report<'_, W> {
             self.note(
                 &label,
                 &[
-                    "they are sparse, so they boot; a guest filling them meets I/O errors"
+                    "they are sparse, so they boot; QEMU pauses a guest that fills the host"
                         .to_owned(),
                 ],
             )?;

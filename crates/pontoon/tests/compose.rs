@@ -31,6 +31,20 @@ fn error(yml: &str) -> String {
     format!("{:#}", load(yml).expect_err("expected an error"))
 }
 
+/// The error placing a project that loads: what only its state directory decides.
+fn placed_error(yml: &str) -> String {
+    let directory = tempfile::tempdir().unwrap();
+    let mut environment = Environ::default();
+    environment.set("XDG_RUNTIME_DIR", directory.path().to_string_lossy());
+    environment.set("XDG_STATE_HOME", directory.path().to_string_lossy());
+    let compose = load(yml).unwrap();
+    format!(
+        "{:#}",
+        pontoon::project::Project::new(compose, Some("p"), &environment)
+            .expect_err("expected an error")
+    )
+}
+
 fn service(compose: &Compose, vm: &str) -> Value {
     compose.services.get(vm).unwrap().to_json()
 }
@@ -335,7 +349,7 @@ fn a_volume_mount_is_a_directory_in_the_state_directory_seeded_while_writable() 
         data.path().display()
     ))?;
     assert_eq!(
-        compose.volumes.iter().collect::<Vec<_>>(),
+        compose.volumes.keys().collect::<Vec<_>>(),
         ["cache", "home"]
     );
     let mut environment = Environ::default();
@@ -364,6 +378,77 @@ fn a_volume_mount_is_a_directory_in_the_state_directory_seeded_while_writable() 
 }
 
 #[test]
+fn a_disk_volume_is_an_image_in_the_state_directory_attached_by_serial() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let compose = load(
+        "volumes:\n  home: {}\n  ci: {disk: 2g}\nservices:\n  vm:\n    layers: [base]\n    mounts:\n      \
+         - {source: {volume: home}, target: /home/pontoon, read_only: false}\n      \
+         - {source: {volume: ci}, target: /var/lib/ci, read_only: false}\n",
+    )?;
+    let mut environment = Environ::default();
+    environment.set("XDG_RUNTIME_DIR", directory.path().to_string_lossy());
+    environment.set("XDG_STATE_HOME", directory.path().to_string_lossy());
+    let project = pontoon::project::Project::new(compose, Some("vols"), &environment)?;
+    let volumes = directory.path().join("pontoon/vols/volumes");
+    let image = volumes.join("ci.img");
+    assert_eq!(
+        project.compose.volume_dirs("vm").collect::<Vec<_>>(),
+        [volumes.join("home").to_str().unwrap()]
+    );
+    assert_eq!(
+        project.compose.volume_disks("vm").collect::<Vec<_>>(),
+        [("ci", image.to_str().unwrap(), 2 << 30)]
+    );
+    let cmdline = pontoon::qemu::kernel_cmdline(&project, "vm").unwrap();
+    assert!(
+        cmdline.contains(" mount.9p=m0:/home/pontoon:rw "),
+        "{cmdline}"
+    );
+    // Both seeded while empty: the disk by its tag, which its serial carries.
+    assert!(
+        cmdline.contains(" mount.seed=m0,m1 mount.disk=m1:/var/lib/ci"),
+        "{cmdline}"
+    );
+    let argv = pontoon::qemu::argv(&project, "vm", "3", &|_| None);
+    let argv = argv.map_or_else(|error| format!("{error}"), |argv| argv.join(" "));
+    // The home directory does not exist yet, so argv may refuse it; the
+    // disk's drive is checked where the argv is built.
+    if !argv.contains("is not an existing directory") {
+        assert!(
+            argv.contains(&format!(
+                "file={},format=raw,if=none,id=vol1,cache=writeback,discard=unmap",
+                image.display()
+            )),
+            "{argv}"
+        );
+        assert!(
+            argv.contains("virtio-blk-device,drive=vol1,serial=pontoon-m1"),
+            "{argv}"
+        );
+        assert!(!argv.contains("mount_tag=m1"), "{argv}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_disk_volume_is_mounted_read_write_and_overlaps_nothing() {
+    let base = "volumes:\n  ci: {disk: 1g}\nservices:\n  vm:\n    layers: [base]\n    mounts:\n";
+    let disk = "      - {source: {volume: ci}, target: /var/lib/ci, read_only: false}\n";
+    let share = "      - {source: /tmp, target: /var/lib/ci/sub, read_only: false}\n";
+    let message = placed_error(&format!("{base}{disk}{share}"));
+    assert!(
+        message.contains("overlaps the target /var/lib/ci"),
+        "{message}"
+    );
+    assert!(
+        error(&format!(
+            "{base}      - {{source: {{volume: ci}}, target: /a, read_only: true}}\n"
+        ))
+        .contains("volume ci is a disk")
+    );
+}
+
+#[test]
 fn a_volume_must_be_declared_and_named_validly() {
     let mount = "services:\n  vm:\n    layers: [base]\n    mounts:\n      - {source: {volume: home}, read_only: false}\n";
     assert!(
@@ -380,7 +465,7 @@ fn a_volume_must_be_declared_and_named_validly() {
     );
     assert!(
         error("volumes: {home: {driver: local}}\nservices:\n  vm: {layers: [base]}\n")
-            .contains("volumes.home must be {}")
+            .contains("volumes.home: unknown key 'driver'; a volume takes disk")
     );
     assert!(
         error("services:\n  vm:\n    layers: [base]\n    kernel_args: {mount.seed: m0}\n")

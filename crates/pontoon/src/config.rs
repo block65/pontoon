@@ -5,6 +5,7 @@ use serde_json::{Map, Value, json};
 use crate::global::Grants;
 use crate::paths::resolve;
 use crate::project::Project;
+use crate::validate::Volume;
 
 /// The resolved topology as JSON: the project name, the host profile whose
 /// grants apply, the directory mapping that selected a global project (null
@@ -63,7 +64,8 @@ pub fn config_json(project: &Project) -> anyhow::Result<Value> {
     Ok(Value::Object(out))
 }
 
-/// Each volume's host directory, or null when the project has no state directory.
+/// Each volume's host directory, or for a disk its image and size in bytes;
+/// the path is null when the project has no state directory.
 fn volumes_json(project: &Project) -> Value {
     let dir = project
         .state_dir()
@@ -73,9 +75,17 @@ fn volumes_json(project: &Project) -> Value {
         .compose
         .volumes
         .iter()
-        .map(|name| {
-            let path = dir.as_ref().map(|dir| resolve(&dir.join(name)));
-            (name.clone(), json!({ "path": path }))
+        .map(|(name, volume)| {
+            let entry = match volume {
+                Volume::Directory => {
+                    json!({ "path": dir.as_ref().map(|dir| resolve(&dir.join(name))) })
+                }
+                Volume::Disk { bytes } => json!({
+                    "path": dir.as_ref().map(|dir| resolve(&dir.join(format!("{name}.img")))),
+                    "disk": bytes,
+                }),
+            };
+            (name.clone(), entry)
         })
         .collect::<Map<String, Value>>()
         .into()

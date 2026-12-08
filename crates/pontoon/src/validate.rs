@@ -1,6 +1,6 @@
 //! Checks on a pontoon.yml's networks and services, each normalising what it accepts.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Result, anyhow, bail};
@@ -62,7 +62,7 @@ const VIRTIO_TRANSPORTS: usize = 8;
 /// Transports every VM takes: the virtio-serial device, the 9p share and the balloon.
 const FIXED_TRANSPORTS: usize = 3;
 /// Kernel command-line keys pontoon writes; the rest are the user's.
-const RESERVED_KERNEL_ARGS: [&str; 24] = [
+const RESERVED_KERNEL_ARGS: [&str; 25] = [
     "console",
     "net.ifnames",
     "rdinit",
@@ -83,6 +83,7 @@ const RESERVED_KERNEL_ARGS: [&str; 24] = [
     "net.gw",
     "mount.9p",
     "mount.seed",
+    "mount.disk",
     crate::agent_proto::PORTS_ARG,
     "console.user",
     "console.dir",
@@ -230,22 +231,36 @@ enum Named {
     Volume(String),
 }
 
+/// What a declared volume is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Volume {
+    /// A directory in the project's state directory, shared over 9p.
+    Directory,
+    /// A disk image of `bytes` in the project's state directory, which
+    /// pontoon formats journaled ext4 on first use and one VM mounts.
+    Disk { bytes: u64 },
+}
+
+/// The keys a volume takes.
+const VOLUME_KEYS: [&str; 1] = ["disk"];
+
 /// The top-level `volumes`: names, each `{}` or null, as Docker's named
-/// volumes without driver options.
+/// volumes without driver options, or `{disk: SIZE}`.
 ///
 /// # Errors
-/// A section that is not a mapping, an invalid name, or a volume with keys.
-pub fn volumes(section: Option<Node>) -> Result<BTreeSet<String>> {
+/// A section that is not a mapping, an invalid name, an unknown key, or a
+/// disk size out of range.
+pub fn volumes(section: Option<Node>) -> Result<BTreeMap<String, Volume>> {
     let entries = match section {
-        None => return Ok(BTreeSet::new()),
-        Some(node) if node.is_null() => return Ok(BTreeSet::new()),
+        None => return Ok(BTreeMap::new()),
+        Some(node) if node.is_null() => return Ok(BTreeMap::new()),
         Some(Node::Map(entries)) => entries,
         Some(other) => bail!(
-            "volumes must be a mapping of names, each {{}}, got {}",
+            "volumes must be a mapping of names, each {{}} or {{disk: SIZE}}, got {}",
             other.repr()
         ),
     };
-    let mut names = BTreeSet::new();
+    let mut volumes = BTreeMap::new();
     for (name, volume) in entries.iter() {
         let Some(text) = name.as_str().filter(|name| valid_name(name)) else {
             bail!(
@@ -254,16 +269,45 @@ pub fn volumes(section: Option<Node>) -> Result<BTreeSet<String>> {
                 name.repr()
             );
         };
-        let empty = volume.is_null() || volume.as_map().is_some_and(Map::is_empty);
-        if !empty {
-            bail!(
-                "volumes.{text} must be {{}}: a volume takes no settings, got {}",
-                volume.repr()
-            );
-        }
-        names.insert(text.to_owned());
+        let kind = match volume {
+            node if node.is_null() => Volume::Directory,
+            Node::Map(settings) => {
+                known_keys(
+                    settings,
+                    &VOLUME_KEYS,
+                    &format!("volumes.{text}"),
+                    "a volume",
+                )?;
+                match settings.get("disk") {
+                    None => Volume::Directory,
+                    Some(size) => {
+                        let bytes = size
+                            .scalar_text()
+                            .filter(|_| !size.is_null())
+                            .and_then(parse_memory)
+                            .and_then(|mb| mb.checked_mul(1 << 20));
+                        let Some(bytes) = bytes else {
+                            bail!(
+                                "volumes.{text}.disk must be a size such as 512m or 50g, got {}",
+                                size.repr()
+                            );
+                        };
+                        if !(crate::scratch::MIN_BYTES..=crate::scratch::MAX_BYTES).contains(&bytes)
+                        {
+                            bail!("volumes.{text}.disk must be from 64m to 16383g");
+                        }
+                        Volume::Disk { bytes }
+                    }
+                }
+            }
+            other => bail!(
+                "volumes.{text} must be {{}} or {{disk: SIZE}}, got {}",
+                other.repr()
+            ),
+        };
+        volumes.insert(text.to_owned(), kind);
     }
-    Ok(names)
+    Ok(volumes)
 }
 
 /// Each service's `mounts`: host directories the stdlib init mounts at
@@ -291,9 +335,11 @@ pub fn mounts(
     services: &mut Map,
     base: &Path,
     inputs: &BTreeMap<String, PathBuf>,
-    volumes: &BTreeSet<String>,
+    volumes: &BTreeMap<String, Volume>,
 ) -> Result<Vec<Source>> {
     let mut sources: Vec<Source> = Vec::new();
+    // Each disk volume's one mount: a disk is one VM's.
+    let mut disks: BTreeMap<String, String> = BTreeMap::new();
     for (vm, svc) in services.iter_mut() {
         let vm = vm.to_text();
         let Some(svc) = svc.as_map_mut() else {
@@ -350,7 +396,24 @@ pub fn mounts(
                         read_only,
                     });
                 }
-                Named::Volume(name) => entry.set("volume", Node::string(name)),
+                Named::Volume(name) => {
+                    if let Some(Volume::Disk { .. }) = volumes.get(&name) {
+                        if read_only {
+                            bail!(
+                                "{place}: volume {name} is a disk, which its VM mounts \
+                                 read-write; set read_only: false"
+                            );
+                        }
+                        if let Some(first) = disks.insert(name.clone(), place.clone()) {
+                            bail!(
+                                "{place}: volume {name} is a disk, already mounted by {first}; \
+                                 a disk is one VM's, so share what it holds over the network, \
+                                 or declare a volume without disk for a directory VMs share"
+                            );
+                        }
+                    }
+                    entry.set("volume", Node::string(name));
+                }
             }
             entry.set("target", Node::string(target));
             entry.set("read_only", Node::bool(read_only));
@@ -373,15 +436,17 @@ fn qemu_path(resolved: PathBuf, place: &str) -> Result<PathBuf> {
     Ok(resolved)
 }
 
-/// Give each volume mount its directory, `<state_dir>/volumes/<name>`, made
-/// at launch, and check that no source of the project, `sources` or a
-/// volume, lies inside or is reached through another, writable, one.
+/// Give each volume mount its directory, `<state_dir>/volumes/<name>`, or
+/// for a disk its image, `<state_dir>/volumes/<name>.img`, made at launch,
+/// and check that no source of the project, `sources` or a volume, lies
+/// inside or is reached through another, writable, one.
 ///
 /// # Errors
 /// A volume mount with no state directory to keep it in, a directory QEMU
 /// cannot take, or a source reached through a writable one.
 pub fn place_volumes(
     services: &mut Map,
+    volumes: &BTreeMap<String, Volume>,
     state_dir: Result<&Path, &str>,
     sources: &[Source],
 ) -> Result<()> {
@@ -402,12 +467,21 @@ pub fn place_volumes(
             let state_dir = state_dir.map_err(|error| {
                 anyhow::anyhow!("{place}: no directory to keep volume {name} in: {error}")
             })?;
-            let written = state_dir.join(VOLUMES_DIR).join(name);
-            let resolved = qemu_path(resolve(&written), &place)?;
-            let read_only = entry.get("read_only").and_then(Node::as_bool) == Some(true);
+            let disk = matches!(volumes.get(name), Some(Volume::Disk { .. }));
             let mut placed = Map::new();
             placed.set("volume", Node::string(name));
-            placed.set("source", Node::string(resolved.to_string_lossy()));
+            let (written, resolved) = if disk {
+                let written = state_dir.join(VOLUMES_DIR).join(format!("{name}.img"));
+                let resolved = resolve(&written);
+                placed.set("image", Node::string(resolved.to_string_lossy()));
+                (written, resolved)
+            } else {
+                let written = state_dir.join(VOLUMES_DIR).join(name);
+                let resolved = qemu_path(resolve(&written), &place)?;
+                placed.set("source", Node::string(resolved.to_string_lossy()));
+                (written, resolved)
+            };
+            let read_only = entry.get("read_only").and_then(Node::as_bool) == Some(true);
             for key in ["target", "read_only"] {
                 if let Some(value) = entry.get(key) {
                     placed.set(key, value.clone());
@@ -454,7 +528,7 @@ fn mount_source(
     source: Option<&Node>,
     base: &Path,
     inputs: &BTreeMap<String, PathBuf>,
-    volumes: &BTreeSet<String>,
+    volumes: &BTreeMap<String, Volume>,
     place: &str,
 ) -> Result<Named> {
     match source {
@@ -479,10 +553,10 @@ fn mount_source(
                 let Some(name) = volume.as_str() else {
                     bail!("{place}.source.volume must name a volume");
                 };
-                if volumes.contains(name) {
+                if volumes.contains_key(name) {
                     return Ok(Named::Volume(name.to_owned()));
                 }
-                let declared: Vec<&str> = volumes.iter().map(String::as_str).collect();
+                let declared: Vec<&str> = volumes.keys().map(String::as_str).collect();
                 bail!(
                     "{place}.source: volume {} is not declared; {}",
                     repr_str(name),
@@ -1557,22 +1631,27 @@ mod tests {
         }
     }
 
-    fn declared(names: &[&str]) -> BTreeSet<String> {
-        names.iter().map(|name| (*name).to_owned()).collect()
+    fn declared(names: &[&str]) -> BTreeMap<String, Volume> {
+        names
+            .iter()
+            .map(|name| ((*name).to_owned(), Volume::Directory))
+            .collect()
     }
 
     #[test]
-    fn volumes_are_names_without_settings() {
-        let root = parsed("volumes: {home: {}, cache: null}");
-        assert_eq!(
-            volumes(root.get("volumes").cloned()).unwrap(),
-            declared(&["cache", "home"])
-        );
+    fn volumes_are_directories_or_disks() {
+        let root = parsed("volumes: {home: {}, cache: null, ci: {disk: 2g}}");
+        let mut expected = declared(&["cache", "home"]);
+        expected.insert("ci".to_owned(), Volume::Disk { bytes: 2 << 30 });
+        assert_eq!(volumes(root.get("volumes").cloned()).unwrap(), expected);
         assert!(volumes(None).unwrap().is_empty());
         for bad in [
             "volumes: {Home: {}}",
             "volumes: {home: {driver: local}}",
             "volumes: [home]",
+            "volumes: {ci: {disk: 10m}}",
+            "volumes: {ci: {disk: lots}}",
+            "volumes: {ci: {disk: null}}",
         ] {
             let root = parsed(bad);
             assert!(volumes(root.get("volumes").cloned()).is_err(), "{bad}");
@@ -1592,7 +1671,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(sources, [] as [Source; 0]);
-        place_volumes(&mut services, Ok(Path::new("/state/shop")), &sources).unwrap();
+        place_volumes(
+            &mut services,
+            &declared(&["home"]),
+            Ok(Path::new("/state/shop")),
+            &sources,
+        )
+        .unwrap();
         let mounts = services.get("app").and_then(Node::as_map).unwrap();
         let Some(Node::Seq(mounts)) = mounts.get("mounts") else {
             panic!("no mounts");
@@ -1620,7 +1705,7 @@ mod tests {
             &mut parsed(text),
             Path::new("/p"),
             &BTreeMap::new(),
-            &BTreeSet::new(),
+            &BTreeMap::new(),
         )
         .unwrap_err();
         assert!(
@@ -1645,7 +1730,15 @@ mod tests {
             &declared(&["home"]),
         )
         .unwrap();
-        assert!(place_volumes(&mut services, Err("no home"), &sources).is_err());
+        assert!(
+            place_volumes(
+                &mut services,
+                &declared(&["home"]),
+                Err("no home"),
+                &sources
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1659,8 +1752,13 @@ mod tests {
             &declared(&["home"]),
         )
         .unwrap();
-        let error =
-            place_volumes(&mut services, Ok(Path::new("/state/shop")), &sources).unwrap_err();
+        let error = place_volumes(
+            &mut services,
+            &declared(&["home"]),
+            Ok(Path::new("/state/shop")),
+            &sources,
+        )
+        .unwrap_err();
         assert!(
             format!("{error}").contains("inside the writable source"),
             "{error}"
@@ -1674,6 +1772,62 @@ mod tests {
             &declared(&["home"]),
         )
         .unwrap();
-        assert!(place_volumes(&mut services, Ok(Path::new("/state/shop")), &sources).is_err());
+        assert!(
+            place_volumes(
+                &mut services,
+                &declared(&["home"]),
+                Ok(Path::new("/state/shop")),
+                &sources
+            )
+            .is_err()
+        );
+    }
+
+    fn disk(name: &str) -> BTreeMap<String, Volume> {
+        BTreeMap::from([(name.to_owned(), Volume::Disk { bytes: 1 << 30 })])
+    }
+
+    #[test]
+    fn a_disk_volume_takes_its_image_once_placed() {
+        let mut services = parsed(
+            "app:\n  mounts:\n    - {source: {volume: ci}, target: /var/lib/ci, read_only: false}\n",
+        );
+        let volumes = disk("ci");
+        let sources = mounts(&mut services, Path::new("/p"), &BTreeMap::new(), &volumes).unwrap();
+        place_volumes(
+            &mut services,
+            &volumes,
+            Ok(Path::new("/state/shop")),
+            &sources,
+        )
+        .unwrap();
+        let app = services.get("app").and_then(Node::as_map).unwrap();
+        let Some(Node::Seq(mounts)) = app.get("mounts") else {
+            panic!("no mounts");
+        };
+        let mount = mounts[0].as_map().unwrap();
+        assert_eq!(
+            mount.get("image").and_then(Node::as_str),
+            Some("/state/shop/volumes/ci.img")
+        );
+        assert!(mount.get("source").is_none(), "{mount:?}");
+    }
+
+    #[test]
+    fn a_disk_volume_is_one_vm_s_read_write() {
+        for text in [
+            "app:\n  mounts:\n    - {source: {volume: ci}, target: /a, read_only: true}\n",
+            "app:\n  mounts:\n    - {source: {volume: ci}, target: /a, read_only: false}\n    - {source: {volume: ci}, target: /b, read_only: false}\n",
+            "a:\n  mounts:\n    - {source: {volume: ci}, target: /a, read_only: false}\nb:\n  mounts:\n    - {source: {volume: ci}, target: /a, read_only: false}\n",
+        ] {
+            let error = mounts(
+                &mut parsed(text),
+                Path::new("/p"),
+                &BTreeMap::new(),
+                &disk("ci"),
+            )
+            .unwrap_err();
+            assert!(format!("{error}").contains("is a disk"), "{text}: {error}");
+        }
     }
 }

@@ -179,10 +179,87 @@ fn prepare_mount_sources(
                     dir.display()
                 );
             }
+            let image = dir.with_extension("img");
+            if std::fs::symlink_metadata(&image).is_ok() {
+                bail!(
+                    "{vm}: volume {} is declared a directory, but {} holds it as a disk; \
+                     declare it with disk: SIZE, or remove the image",
+                    dir.file_name().unwrap_or_default().to_string_lossy(),
+                    image.display()
+                );
+            }
             ensure_dir(dir, owner)?;
+        }
+        for (name, image, bytes) in project.compose.volume_disks(vm) {
+            prepare_volume_disk(vm, name, Path::new(image), bytes, owner)?;
         }
     }
     Ok(())
+}
+
+/// Make disk volume `name`'s image at `image`, formatted empty, on first use;
+/// one already there must be the size declared, and the volume must not
+/// already be a directory.
+fn prepare_volume_disk(
+    vm: &str,
+    name: &str,
+    image: &Path,
+    bytes: u64,
+    owner: Option<(u32, u32)>,
+) -> Result<()> {
+    use crate::scratch::{Kind, OWNER, format, image_len};
+    let Some(dir) = image.parent() else {
+        bail!(
+            "{vm}: volume {name}'s image {} has no directory",
+            image.display()
+        );
+    };
+    let directory = dir.join(name);
+    if std::fs::symlink_metadata(&directory).is_ok() {
+        bail!(
+            "{vm}: volume {name} is declared a disk, but {} holds it as a directory; move \
+             what it holds elsewhere and remove it, or declare the volume without disk",
+            directory.display()
+        );
+    }
+    ensure_dir(dir, owner)?;
+    let want = image_len(bytes, Kind::Volume);
+    match std::fs::symlink_metadata(image) {
+        Ok(meta) if !meta.is_file() => {
+            bail!(
+                "{vm}: volume {name}'s image {} is not a file",
+                image.display()
+            )
+        }
+        Ok(meta) if meta.len() != want => bail!(
+            "{vm}: volume {name}'s image {} is {} MiB, not the {} MiB declared; a disk \
+             volume keeps the size it was made with, so declare that, or remove the image \
+             to start the volume again empty at the new size",
+            image.display(),
+            meta.len() >> 20,
+            want >> 20
+        ),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // Formatted beside it and renamed into place, so a launch cut
+            // short never leaves a half-written image to be taken as made.
+            let partial = image.with_extension("img.partial");
+            crate::scratch::remove(&partial)?;
+            format(&partial, bytes, OWNER, OWNER, Kind::Volume)
+                .and_then(|()| std::fs::rename(&partial, image))
+                .with_context(|| {
+                    format!(
+                        "{vm}: cannot create volume {name}'s image {}",
+                        image.display()
+                    )
+                })?;
+            give_to_owner(image, owner)
+        }
+        Err(error) => bail!(
+            "{vm}: cannot read volume {name}'s image {}: {error}",
+            image.display()
+        ),
+    }
 }
 
 /// Before anything is stopped or launched: the host's profile selection
@@ -844,7 +921,7 @@ fn launch_vm(
         .and_then(Node::as_map)
         .and_then(crate::scratch::of)
     {
-        crate::scratch::format(&image, bytes, crate::scratch::OWNER, crate::scratch::OWNER)
+        crate::scratch::format_scratch(&image, bytes)
             .with_context(|| format!("{vm}: cannot create its scratch disk {}", image.display()))?;
         give_to_owner(&image, owner)?;
     } else {

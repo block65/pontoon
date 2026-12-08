@@ -239,9 +239,32 @@ pub fn netdev(project: &Project, vm: &str, iface: usize, net: &str) -> Result<Op
     })
 }
 
-/// The VM's disks: a disk root's shared read-only image, and its scratch disk.
+/// The VM's disks: a disk root's shared read-only image, its disk volumes,
+/// and its scratch disk.
 fn disks(project: &Project, vm: &str, svc: &Map, state: &Path) -> Vec<String> {
     let mut disks = Vec::new();
+    for (index, mount) in mounts(svc).enumerate() {
+        let Some(image) = mount.image else {
+            continue;
+        };
+        // Kept data: guest flushes reach the host's disk (cache=writeback,
+        // QEMU's default), so the journal's order holds through a host
+        // crash; QEMU's lock on the image keeps a second QEMU off it. Blocks
+        // the guest frees go back to the host file's holes.
+        let id = format!("vol{index}");
+        disks.extend([
+            "-drive".to_owned(),
+            format!(
+                "file={},format=raw,if=none,id={id},cache=writeback,discard=unmap,detect-zeroes=unmap",
+                image.replace(',', ",,")
+            ),
+            "-device".to_owned(),
+            format!(
+                "virtio-blk-device,drive={id},serial={}",
+                volume_serial(index)
+            ),
+        ]);
+    }
     if crate::diskroot::of(svc) {
         // The service's image, shared read-only by its VMs: the host's page
         // cache holds one copy of what they read.
@@ -389,24 +412,7 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Option<String> {
     if let Some(gateway) = gateway.filter(|gw| gw.truthy()) {
         parts.extend(gateway_args(project, gateway, gateway_net));
     }
-    let mounted: Vec<String> = mounts(svc)
-        .enumerate()
-        .map(|(index, mount)| {
-            let mode = if mount.read_only { "ro" } else { "rw" };
-            format!("{}:{}:{mode}", mount_tag(index), mount.target)
-        })
-        .collect();
-    if !mounted.is_empty() {
-        parts.push(format!("mount.9p={}", mounted.join(",")));
-    }
-    let seeded: Vec<String> = mounts(svc)
-        .enumerate()
-        .filter(|(_, mount)| mount.volume && !mount.read_only)
-        .map(|(index, _)| mount_tag(index))
-        .collect();
-    if !seeded.is_empty() {
-        parts.push(format!("mount.seed={}", seeded.join(",")));
-    }
+    parts.extend(mount_args(svc));
     if let Some((_, target)) = crate::scratch::of(svc) {
         // A disk root's boot initramfs mounts the disk under the overlay and
         // binds its data at the target; the init is not to mount it again.
@@ -445,6 +451,43 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Option<String> {
     Some(parts.join(" "))
 }
 
+/// The kernel arguments naming a service's mounts: its 9p shares as
+/// `mount.9p=TAG:TARGET:ro|rw,...`, the writable volumes the stdlib init
+/// seeds from the image while empty as `mount.seed=TAG,...`, and its disk
+/// volumes as `mount.disk=TAG:TARGET,...`.
+fn mount_args(svc: &Map) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mounted: Vec<String> = mounts(svc)
+        .enumerate()
+        .filter(|(_, mount)| mount.image.is_none())
+        .map(|(index, mount)| {
+            let mode = if mount.read_only { "ro" } else { "rw" };
+            format!("{}:{}:{mode}", mount_tag(index), mount.target)
+        })
+        .collect();
+    if !mounted.is_empty() {
+        parts.push(format!("mount.9p={}", mounted.join(",")));
+    }
+    let seeded: Vec<String> = mounts(svc)
+        .enumerate()
+        .filter(|(_, mount)| mount.volume && !mount.read_only)
+        .map(|(index, _)| mount_tag(index))
+        .collect();
+    if !seeded.is_empty() {
+        parts.push(format!("mount.seed={}", seeded.join(",")));
+    }
+    // Disk volumes by their tags, which their serials carry.
+    let on_disk: Vec<String> = mounts(svc)
+        .enumerate()
+        .filter(|(_, mount)| mount.image.is_some())
+        .map(|(index, mount)| format!("{}:{}", mount_tag(index), mount.target))
+        .collect();
+    if !on_disk.is_empty() {
+        parts.push(format!("mount.disk={}", on_disk.join(",")));
+    }
+    parts
+}
+
 /// The 9p devices of a service's `mounts`.
 ///
 /// # Errors
@@ -452,6 +495,9 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Option<String> {
 fn directories(vm: &str, svc: &Map) -> Result<Vec<String>> {
     let mut argv = Vec::new();
     for (index, mount) in mounts(svc).enumerate() {
+        if mount.image.is_some() {
+            continue;
+        }
         if !std::path::Path::new(mount.source).is_dir() {
             bail!(
                 "{vm}: mount source {} is not an existing directory",
@@ -476,6 +522,8 @@ fn directories(vm: &str, svc: &Map) -> Result<Vec<String>> {
 /// One of a service's normalised `mounts`.
 struct Mount<'a> {
     source: &'a str,
+    /// A disk volume's image, which is a block device rather than a 9p share.
+    image: Option<&'a str>,
     /// Whether the source is one of the project's volumes.
     volume: bool,
     target: &'a str,
@@ -493,6 +541,7 @@ fn mounts(svc: &Map) -> impl Iterator<Item = Mount<'_>> {
             .get("source")
             .and_then(Node::as_str)
             .unwrap_or_default(),
+        image: mount.get("image").and_then(Node::as_str),
         volume: mount.contains("volume"),
         target: mount
             .get("target")
@@ -503,4 +552,11 @@ fn mounts(svc: &Map) -> impl Iterator<Item = Mount<'_>> {
             .and_then(Node::as_bool)
             .unwrap_or(false),
     })
+}
+
+/// The virtio serial of the disk volume a service mounts `index`th, by
+/// which the guest finds it: `pontoon-` and its mount tag, well inside
+/// virtio-blk's 20 bytes.
+fn volume_serial(index: usize) -> String {
+    format!("pontoon-{}", mount_tag(index))
 }
