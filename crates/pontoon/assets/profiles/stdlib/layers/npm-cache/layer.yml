@@ -18,6 +18,8 @@
 #          node `dist-url`, nvm's NVM_NODEJS_ORG_MIRROR): every file is kept
 #          for good but the index files, which list new releases.
 #
+# Metadata and index files go to a client gzipped if it asks.
+#
 # Each response carries X-Cache-Status (HIT, MISS, EXPIRED, REVALIDATED,
 # STALE) for checking that clients are served from here.
 #
@@ -102,11 +104,22 @@ start: |
       proxy_hide_header Set-Cookie;
       proxy_read_timeout 300s;
       add_header X-Cache-Status \$upstream_cache_status always;
+      # Upstreams are asked for an uncompressed body: sub_filter reads only
+      # plain text, and the cache ignores Vary, so a compressed copy would
+      # go to clients that never asked for one. Clients that ask get gzip
+      # from here; level 1 takes a 65 MB package document to 7.5 MB in a
+      # quarter of a second. Tarballs and releases are compressed already.
+      gzip on;
+      gzip_proxied any;
+      gzip_comp_level 1;
+      gzip_vary on;
+      gzip_types application/json application/vnd.npm.install-v1+json text/plain;
 
       server {
           listen 4873;
           set \$registry registry.npmjs.org;
           proxy_set_header Host \$registry;
+          proxy_set_header Accept-Encoding "";
           proxy_cache npm;
           # A tarball: never changed once published.
           location ~ ^/(@[^/]+/)?[^/]+/-/[^/]+\.tgz\$ {
@@ -115,11 +128,9 @@ start: |
               proxy_cache_valid 200 3650d;
           }
           # Metadata: the full and the abbreviated document are two
-          # representations of one URL, chosen by Accept; fetched
-          # uncompressed so tarball URLs can be pointed here.
+          # representations of one URL, chosen by Accept.
           location / {
               proxy_pass https://\$registry;
-              proxy_set_header Accept-Encoding "";
               proxy_cache_key "\$request_uri \$http_accept";
               proxy_cache_valid 200 5m;
               proxy_cache_valid 404 1m;
@@ -133,6 +144,7 @@ start: |
           listen 4874;
           set \$dist nodejs.org;
           proxy_set_header Host \$dist;
+          proxy_set_header Accept-Encoding "";
           proxy_cache node;
           location ~ ^/index\.(json|tab)\$ {
               proxy_pass https://\$dist/dist\$uri;
