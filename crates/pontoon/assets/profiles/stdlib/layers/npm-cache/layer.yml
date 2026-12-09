@@ -8,17 +8,18 @@
 #          http://<address>:4873/: npm and pnpm before 11 read
 #          npm_config_registry, pnpm 11 and later pnpm_config_registry
 #          (it ignores npm_config_*), yarn 2+ YARN_NPM_REGISTRY_SERVER;
-#          set all three for whichever a job runs. Tarballs are kept for good, as the
-#          registry never changes one; metadata for 5 minutes, then served
-#          stale while it is fetched again, or when the registry is down.
-#          Tarball URLs in metadata are rewritten to this server, at
-#          NPM_CACHE_URL.
+#          set all three for whichever a job runs. Tarballs are kept for
+#          good, as the registry never changes one; metadata for 5 minutes,
+#          then checked with the registry (by ETag, so an unchanged document
+#          costs a 304) before it is served again, and served stale only
+#          when the registry is down. Tarball URLs in metadata are rewritten
+#          to this server, at NPM_CACHE_URL.
 #   :4874  nodejs.org/dist, for a tool that fetches Node.js itself (proto's
 #          node `dist-url`, nvm's NVM_NODEJS_ORG_MIRROR): every file is kept
 #          for good but the index files, which list new releases.
 #
-# Each response carries X-Cache-Status (HIT, MISS, STALE, UPDATING) for
-# checking that clients are served from here.
+# Each response carries X-Cache-Status (HIT, MISS, EXPIRED, REVALIDATED,
+# STALE) for checking that clients are served from here.
 #
 # Configured from the service environment:
 #   NPM_CACHE_DIR       the cache (/var/cache/npm-cache); mount a disk
@@ -91,8 +92,12 @@ start: |
       proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
       proxy_cache_lock on;
       proxy_cache_lock_timeout 120s;
-      proxy_cache_use_stale error timeout updating http_500 http_502 http_503 http_504;
-      proxy_cache_background_update on;
+      # An expired entry is checked with If-None-Match before it is served,
+      # not served stale while it is fetched again in full: a refresh in
+      # the background holds the client's connection until it finishes, and
+      # a stale document misses a deprecation or a release.
+      proxy_cache_revalidate on;
+      proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
       proxy_ignore_headers Cache-Control Expires Set-Cookie Vary;
       proxy_hide_header Set-Cookie;
       proxy_read_timeout 300s;
