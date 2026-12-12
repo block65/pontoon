@@ -1,0 +1,4 @@
+networks:
+  lan: {subnet: 10.44.0.0/24, host: true, mtu: 9000}
+services:
+  a: {layers: [base], networks: {lan: {}}}

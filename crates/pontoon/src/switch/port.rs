@@ -4,7 +4,9 @@
 //! A Unix datagram is charged to its sender's send buffer until the receiver
 //! reads it, so one socket fits about 93 full-size frames in flight
 //! (212992 bytes at about 2.3 KB each), and an unprivileged switch cannot
-//! raise that. A burst toward a guest that falls behind for a moment would
+//! raise that past `net.core.wmem_max`, which is commonly the same. On a
+//! network with a larger `mtu` a port asks for room for [`LARGE_FRAMES`]
+//! frames, which the kernel caps at `wmem_max`. A burst toward a guest that falls behind for a moment would
 //! lose what does not fit. A port therefore
 //! sends from a socket of its own, keeps what does not fit, and sends it as
 //! the socket makes room (`POLLOUT`).
@@ -26,6 +28,22 @@ use std::os::fd::{AsFd as _, AsRawFd, BorrowedFd, FromRawFd as _, OwnedFd};
 use std::time::{Duration, Instant};
 
 use super::{Address, Drops, transport};
+
+/// Frames a port's socket asks room for on a network with an `mtu` over
+/// 1500, where the default buffer holds about three of 64 KiB.
+pub const LARGE_FRAMES: usize = 16;
+/// The send buffer each port's socket asks for: 0 keeps the kernel's default.
+static SEND_BUFFER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Size the ports' sockets made from now on for IP packets of `mtu` bytes.
+pub fn size_for(mtu: u16) {
+    if mtu > super::gateway::MTU {
+        // Each frame is charged its Ethernet header and the kernel's own
+        // overhead besides; a page more than the packet is ample.
+        let buffer = LARGE_FRAMES * (usize::from(mtu) + 4096);
+        SEND_BUFFER.store(buffer, std::sync::atomic::Ordering::Relaxed);
+    }
+}
 
 /// Most bytes a port keeps queued.
 pub const QUEUE_MAX: usize = 8 << 20;
@@ -396,6 +414,21 @@ fn connect(address: &Address) -> io::Result<OwnedFd> {
     };
     if rc != 0 {
         return Err(io::Error::last_os_error());
+    }
+    let buffer = SEND_BUFFER.load(std::sync::atomic::Ordering::Relaxed);
+    if buffer > 0 {
+        let buffer = libc::c_int::try_from(buffer).unwrap_or(libc::c_int::MAX);
+        // SAFETY: the option is an int of the size given. A refusal leaves
+        // the default, which still takes the largest frame.
+        unsafe {
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_SNDBUF,
+                (&raw const buffer).cast(),
+                libc::socklen_t::try_from(std::mem::size_of::<libc::c_int>()).unwrap_or(4),
+            );
+        }
     }
     Ok(socket)
 }

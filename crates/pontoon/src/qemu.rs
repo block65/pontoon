@@ -184,11 +184,17 @@ fn netdev_args(
             format!("stream,id={id},server=off,addr.type=fd,addr.str={fd}")
         };
         let mac = project.mac(vm, iface).unwrap_or_default();
+        // A network's mtu reaches the guest as the device's own
+        // (VIRTIO_NET_F_MTU), which its driver gives the interface.
+        let mtu = project
+            .compose
+            .network_mtu(net)
+            .map_or_else(String::new, |mtu| format!(",host_mtu={mtu}"));
         netdevs.extend([
             "-netdev".to_owned(),
             netdev,
             "-device".to_owned(),
-            format!("virtio-net-device,netdev={id},mac={mac}"),
+            format!("virtio-net-device,netdev={id},mac={mac}{mtu}"),
         ]);
         // Every frame this NIC sends or receives is dumped down a pipe to the
         // VM's capture process ([`crate::capture`]), which restamps it with

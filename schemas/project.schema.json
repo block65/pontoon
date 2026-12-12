@@ -530,6 +530,12 @@
         "host": {
           "type": "boolean",
           "description": "Whether the network uses a bridge on the host. A host bridge requires CAP_NET_ADMIN."
+        },
+        "mtu": {
+          "type": "integer",
+          "minimum": 1280,
+          "maximum": 65535,
+          "description": "The largest IP packet the network carries, 1500 if unset. Its VMs' interfaces take it from their devices. Not on a link or host network."
         }
       },
       "required": [],

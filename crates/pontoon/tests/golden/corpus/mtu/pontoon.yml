@@ -1,0 +1,20 @@
+# A network with a larger mtu: its switch's gateway sends and takes IP
+# packets that large, and each VM's interface on it gets the MTU from its
+# device (host_mtu). The other network keeps 1500.
+networks:
+  uplink:
+    subnet: 10.43.0.0/24
+    egress: true
+    mtu: 65520
+  lan:
+    subnet: 10.43.1.0/24
+services:
+  a:
+    layers: [base]
+    networks:
+      uplink: {ipv4_address: 10.43.0.5, gateway: 10.43.0.254}
+      lan: {ipv4_address: 10.43.1.5}
+  b:
+    layers: [base]
+    networks:
+      lan: {ipv4_address: 10.43.1.6}

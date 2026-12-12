@@ -1,0 +1,4 @@
+networks:
+  lan: {mtu: 1000}
+services:
+  a: {layers: [base], networks: {lan: {}}}

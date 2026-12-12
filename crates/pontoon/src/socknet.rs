@@ -209,6 +209,7 @@ impl Project {
             egress,
             allow: self.compose.allowed(network)?.opened,
             internet: self.compose.network_flag(network, "egress"),
+            mtu: self.compose.network_mtu(network),
             segment,
             ports,
         })

@@ -1,0 +1,228 @@
+{
+  "config": {
+    "name": "mtu",
+    "profile": null,
+    "mapping": null,
+    "defaults": {
+      "kernel": "{kernel}/vmlinuz"
+    },
+    "networks": {
+      "uplink": {
+        "subnet": "10.43.0.0/24",
+        "egress": true,
+        "mtu": 65520
+      },
+      "lan": {
+        "subnet": "10.43.1.0/24"
+      }
+    },
+    "services": {
+      "a": {
+        "layers": [
+          "base"
+        ],
+        "networks": {
+          "uplink": {
+            "ipv4_address": "10.43.0.5",
+            "gateway": "10.43.0.254"
+          },
+          "lan": {
+            "ipv4_address": "10.43.1.5"
+          }
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/mtu"
+        }
+      },
+      "b": {
+        "layers": [
+          "base"
+        ],
+        "networks": {
+          "lan": {
+            "ipv4_address": "10.43.1.6"
+          }
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/mtu"
+        }
+      }
+    },
+    "secrets": {},
+    "build": {},
+    "vsock": {}
+  },
+  "plan": {
+    "project": "mtu",
+    "cid_base": 3,
+    "launch_order": [
+      [
+        "a",
+        "b"
+      ]
+    ],
+    "links": {},
+    "bridges": {},
+    "switches": {
+      "uplink": [
+        "__switch",
+        "mtu",
+        "uplink",
+        "{run_root}/mtu/.net",
+        "--egress",
+        "10.43.0.0/24",
+        "--mtu",
+        "65520",
+        "--",
+        "{run_root}/mtu/.net/uplink.ports/a.sock"
+      ]
+    },
+    "vms": {
+      "a": {
+        "index": 0,
+        "cid": 3,
+        "interfaces": [
+          {
+            "network": "uplink",
+            "mac": "52:54:00:86:f7:00",
+            "tap": null
+          },
+          {
+            "network": "lan",
+            "mac": "52:54:00:86:f7:01",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=a net.ip=eth0:10.43.0.5/24,eth1:10.43.1.5/24 net.gw=10.43.0.254 net.dns=10.43.0.254",
+        "env_sha256": "b754b16c2866c49a67c0f2aa6fb8cbcfc51b5736ed92cba34ce07585ba16be86"
+      },
+      "b": {
+        "index": 1,
+        "cid": 4,
+        "interfaces": [
+          {
+            "network": "lan",
+            "mac": "52:54:00:e9:d7:00",
+            "tap": null
+          }
+        ],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=b net.ip=eth0:10.43.1.6/24",
+        "env_sha256": "b754b16c2866c49a67c0f2aa6fb8cbcfc51b5736ed92cba34ce07585ba16be86"
+      }
+    }
+  },
+  "qemu": {
+    "a": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.mtu.a",
+      "-pidfile",
+      "{run_root}/mtu/a/pid",
+      "-M",
+      "microvm,acpi=on,ioapic2=on,pit=off,pic=off,rtc=off,mem-merge=off,dump-guest-core=off",
+      "-enable-kvm",
+      "-cpu",
+      "host,-vmx,-svm",
+      "-sandbox",
+      "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
+      "-m",
+      "256",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/vm/build/initrd-a.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/mtu/a/monitor.sock,server=on,wait=off",
+      "-add-fd",
+      "fd={console_fd},set=1",
+      "-chardev",
+      "socket,id=char0,path={run_root}/mtu/a/console.sock,server=on,wait=off,logfile=/dev/fdset/1,logappend=on",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/mtu/a/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/mtu/a/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/mtu/.net/uplink.ports/a.sock,remote.type=unix,remote.path={run_root}/mtu/.net/uplink.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:86:f7:00,host_mtu=65520",
+      "-netdev",
+      "dgram,id=net1,local.type=unix,local.path={run_root}/mtu/a/net1.sock,remote.type=unix,remote.path={run_root}/mtu/b/net0.sock",
+      "-device",
+      "virtio-net-device,netdev=net1,mac=52:54:00:86:f7:01",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=a net.ip=eth0:10.43.0.5/24,eth1:10.43.1.5/24 net.gw=10.43.0.254 net.dns=10.43.0.254"
+    ],
+    "b": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.mtu.b",
+      "-pidfile",
+      "{run_root}/mtu/b/pid",
+      "-M",
+      "microvm,acpi=on,ioapic2=on,pit=off,pic=off,rtc=off,mem-merge=off,dump-guest-core=off",
+      "-enable-kvm",
+      "-cpu",
+      "host,-vmx,-svm",
+      "-sandbox",
+      "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
+      "-m",
+      "256",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/vm/build/initrd-b.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/mtu/b/monitor.sock,server=on,wait=off",
+      "-add-fd",
+      "fd={console_fd},set=1",
+      "-chardev",
+      "socket,id=char0,path={run_root}/mtu/b/console.sock,server=on,wait=off,logfile=/dev/fdset/1,logappend=on",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-device",
+      "-chardev",
+      "socket,id=char2,path={run_root}/mtu/b/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/mtu/b/share,security_model=none",
+      "-device",
+      "virtio-9p-device,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on",
+      "-netdev",
+      "dgram,id=net0,local.type=unix,local.path={run_root}/mtu/b/net0.sock,remote.type=unix,remote.path={run_root}/mtu/a/net1.sock",
+      "-device",
+      "virtio-net-device,netdev=net0,mac=52:54:00:e9:d7:00",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=b net.ip=eth0:10.43.1.6/24"
+    ]
+  },
+  "env": {
+    "a": [
+      "export PONTOON_PROJECT_DIR='/mtu'"
+    ],
+    "b": [
+      "export PONTOON_PROJECT_DIR='/mtu'"
+    ]
+  }
+}

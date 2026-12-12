@@ -1,0 +1,5 @@
+{
+  "error": [
+    "error: networks.lan.mtu must be a number from 1280 to 65535, got 1000"
+  ]
+}

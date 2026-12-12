@@ -589,6 +589,16 @@ impl Compose {
             == Some(true)
     }
 
+    /// `network`'s `mtu`, when it sets one (validated to [`crate::validate::MTU_RANGE`]).
+    #[must_use]
+    pub fn network_mtu(&self, network: &str) -> Option<u16> {
+        self.networks
+            .get(network)
+            .and_then(Node::as_map)
+            .and_then(|cfg| cfg.get("mtu"))
+            .and_then(|mtu| mtu.to_text().parse().ok())
+    }
+
     /// Networks given a host bridge and TAPs: those with `host: true`.
     pub fn host_networks(&self) -> impl Iterator<Item = &str> {
         self.networks

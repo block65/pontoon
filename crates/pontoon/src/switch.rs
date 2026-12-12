@@ -56,7 +56,7 @@ use gateway::Gateway;
 use port::Port;
 
 /// The hidden command a switch runs as:
-/// `pontoon __switch PROJECT NETWORK DIR [--egress SUBNET] [--segment REGISTRY EXPORT PROXY:PORT MAC] -- PORT...`.
+/// `pontoon __switch PROJECT NETWORK DIR [--egress SUBNET] [--mtu MTU] [--segment REGISTRY EXPORT PROXY:PORT MAC] -- PORT...`.
 pub const COMMAND: &str = "__switch";
 
 /// The gateway's MAC, which it answers ARP and sends from.
@@ -119,6 +119,9 @@ pub struct Options {
     pub allow: Vec<Allow>,
     /// Whether its gateway reaches public destinations (`egress: true`).
     pub internet: bool,
+    /// The network's `mtu`, when it sets one: the largest IP packet its
+    /// gateway sends and takes, and what its ports' sockets are sized for.
+    pub mtu: Option<u16>,
     /// An export's segment: the switch then isolates its consumers' ports.
     pub segment: Option<Segment>,
     /// The VM interface sockets it forwards between.
@@ -165,6 +168,9 @@ impl Options {
                 args.push("--no-internet".to_owned());
             }
         }
+        if let Some(mtu) = self.mtu {
+            args.extend(["--mtu".to_owned(), mtu.to_string()]);
+        }
         if let Some(segment) = &self.segment {
             args.extend([
                 "--segment".to_owned(),
@@ -204,7 +210,7 @@ impl Options {
         let usage = || {
             anyhow!(
                 "{COMMAND}: usage: PROJECT NETWORK DIR [--egress SUBNET [--allow DEST:PORT]... \
-                 [--no-internet]] [--segment REGISTRY EXPORT PROXY:PORT[,PORT]... MAC] -- PORT..."
+                 [--no-internet]] [--mtu MTU] [--segment REGISTRY EXPORT PROXY:PORT[,PORT]... MAC] -- PORT..."
             )
         };
         let [project, network, dir, flags @ ..] = head else {
@@ -213,6 +219,7 @@ impl Options {
         let mut egress = None;
         let mut allow = Vec::new();
         let mut internet = true;
+        let mut mtu = None;
         let mut segment = None;
         let mut rest = flags;
         loop {
@@ -233,6 +240,16 @@ impl Options {
                 }
                 [flag, tail @ ..] if flag == "--no-internet" && egress.is_some() => {
                     internet = false;
+                    rest = tail;
+                }
+                [flag, value, tail @ ..] if flag == "--mtu" => {
+                    mtu = Some(
+                        value
+                            .parse()
+                            .ok()
+                            .filter(|mtu| crate::validate::MTU_RANGE.contains(mtu))
+                            .ok_or_else(|| anyhow!("{COMMAND}: --mtu {value} is not an MTU"))?,
+                    );
                     rest = tail;
                 }
                 [flag, registry, export, proxy, mac, tail @ ..] if flag == "--segment" => {
@@ -269,6 +286,7 @@ impl Options {
             egress,
             allow,
             internet,
+            mtu,
             segment,
             ports: ports.iter().map(PathBuf::from).collect(),
         })
@@ -707,6 +725,7 @@ fn run(args: &[OsString]) -> Result<()> {
     let inode = std::fs::symlink_metadata(&files.socket)
         .with_context(|| format!("cannot stat {}", files.socket.display()))?
         .ino();
+    options.mtu.inspect(|&mtu| port::size_for(mtu));
     let mut ports: Vec<Port> = options
         .ports
         .iter()
@@ -716,7 +735,7 @@ fn run(args: &[OsString]) -> Result<()> {
         .egress
         .map(|subnet| {
             let policy = policy(&options, subnet);
-            Gateway::start(subnet, ports.len(), policy).map(Box::new)
+            Gateway::start(subnet, ports.len(), policy, options.mtu).map(Box::new)
         })
         .transpose()?;
     // Locked only now, so a launch waiting on the lock fails when the gateway does.
@@ -1420,6 +1439,7 @@ mod tests {
                 Allow::parse("192.168.0.0/16:443").unwrap(),
             ],
             internet: false,
+            mtu: Some(65520),
             segment: None,
             ports: vec![PathBuf::from("/a.sock"), PathBuf::from("/b.sock")],
         };
@@ -1663,6 +1683,7 @@ mod tests {
             egress: None,
             allow: Vec::new(),
             internet: true,
+            mtu: None,
             segment: Some(Segment {
                 registry: PathBuf::from("/r/.attachments"),
                 export: "http".to_owned(),

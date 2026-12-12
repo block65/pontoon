@@ -64,8 +64,8 @@ pub const RESERVED: usize = 64;
 /// How often a relay held at a closed gate is looked at all the same, for
 /// the timers that need no room.
 const BLOCKED_LOOK: Duration = Duration::from_secs(1);
-/// The largest IP packet a VM's interface carries.
-const MTU: usize = 1500;
+/// The largest IP packet a VM's interface carries, unless its network sets `mtu`.
+pub const MTU: u16 = 1500;
 const DNS: u16 = 53;
 
 /// A test hook: `ADDRESS:PORT=ADDRESS:PORT` in this variable, read when the
@@ -288,12 +288,19 @@ pub(super) struct Gateway {
 }
 
 impl Gateway {
-    /// The gateway of `subnet` for `ports` VM ports, deciding by `policy`.
+    /// The gateway of `subnet` for `ports` VM ports, deciding by `policy`,
+    /// sending and taking IP packets of up to `mtu` bytes ([`MTU`] if none).
     ///
     /// # Errors
     /// The poll set cannot be made, or the subnet's gateway address is not
     /// one a relay takes.
-    pub(super) fn start(subnet: Cidr, ports: usize, policy: Policy) -> Result<Self> {
+    pub(super) fn start(
+        subnet: Cidr,
+        ports: usize,
+        policy: Policy,
+        mtu: Option<u16>,
+    ) -> Result<Self> {
+        let mtu = usize::from(mtu.unwrap_or(MTU));
         let clock = Arc::new(SystemClock);
         raise_descriptor_limit(SOCKETS + RESERVED + ports);
         let mut config = SocketEgressConfig::default();
@@ -315,13 +322,14 @@ impl Gateway {
             config.terminator.reassembly_source_divisor = 1;
             config.terminator.receive_buffer = buffer;
             config.terminator.transmit_buffer = buffer;
+            config.terminator.mtu = mtu;
             // A turn may send a port as many segments as a batch takes
             // from the VMs: with fewer, a VM that sends without pause
             // takes the larger part of every pass, and another VM's
             // download under half the rate it has alone.
             config.terminator.service.segments = BATCH;
             let relay = Relay::with_account(
-                Box::new(Ethernet::new(gateway_address(subnet), GATEWAY_MAC, MTU)),
+                Box::new(Ethernet::new(gateway_address(subnet), GATEWAY_MAC, mtu)),
                 config,
                 clock.clone(),
                 Arc::clone(&account),

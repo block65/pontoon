@@ -29,7 +29,13 @@ const TOP_KEYS: [&str; 8] = [
 const DEFAULTS_KEYS: [&str; 3] = ["kernel", "alpine", "debian"];
 const BUILD_KEYS: [&str; 2] = ["env", "directory"];
 const VSOCK_KEYS: [&str; 1] = ["cid_base"];
-const NETWORK_KEYS: [&str; 6] = ["subnet", "internal", "link", "egress", "host", "allow"];
+const NETWORK_KEYS: [&str; 7] = [
+    "subnet", "internal", "link", "egress", "host", "allow", "mtu",
+];
+/// The `mtu` a network may set: from IPv6's minimum, which the built-in
+/// gateway takes as its least since it carries IPv6 too, up to the largest
+/// IP packet.
+pub const MTU_RANGE: std::ops::RangeInclusive<u16> = 1280..=65535;
 const SERVICE_KEYS: [&str; 20] = [
     "layers",
     "alpine",
@@ -1394,11 +1400,13 @@ pub fn vsock(services: &Map) -> Result<()> {
 }
 
 /// A network's `internal`, `link`, `egress` and `host`, when given, are
-/// booleans, and a link network is not a host network.
+/// booleans, a link network is not a host network, and an `mtu` is a
+/// number in [`MTU_RANGE`] on a network of neither kind.
 ///
 /// # Errors
 /// A network whose `internal`, `link`, `egress` or `host` is anything else,
-/// or one that is both a link and a host network.
+/// one that is both a link and a host network, or an `mtu` out of range or
+/// on a link or host network.
 pub fn network_flags(networks: &Map) -> Result<()> {
     for (net, net_cfg) in networks.iter() {
         let Some(net_cfg) = net_cfg.as_map() else {
@@ -1420,6 +1428,34 @@ pub fn network_flags(networks: &Map) -> Result<()> {
                  with no host bridge",
                 net.to_text()
             );
+        }
+        if let Some(mtu) = net_cfg.get("mtu") {
+            let net = net.to_text();
+            if mtu
+                .to_text()
+                .parse::<u16>()
+                .ok()
+                .is_none_or(|mtu| !MTU_RANGE.contains(&mtu))
+            {
+                bail!(
+                    "networks.{net}.mtu must be a number from {} to {}, got {}",
+                    MTU_RANGE.start(),
+                    MTU_RANGE.end(),
+                    mtu.repr()
+                );
+            }
+            if flag("link") || flag("host") {
+                bail!(
+                    "networks.{net}: mtu is for a network pontoon's switch carries; a {} network's \
+                     frames go through {}",
+                    if flag("link") { "link" } else { "host" },
+                    if flag("link") {
+                        "a stream socket"
+                    } else {
+                        "the host's bridge"
+                    }
+                );
+            }
         }
     }
     Ok(())
