@@ -259,7 +259,7 @@
       "-netdev",
       "dgram,id=net0,local.type=unix,local.path={run_root}/depends-on/web/net0.sock,remote.type=unix,remote.path={run_root}/depends-on/.net/lan.sock",
       "-device",
-      "virtio-net-device,netdev=net0,mac=52:54:00:ca:84:00",
+      "virtio-net-device,event_idx=off,netdev=net0,mac=52:54:00:ca:84:00",
       "-append",
       "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=web net.ip=eth0:10.34.0.30/24"
     ],
@@ -309,7 +309,7 @@
       "-netdev",
       "dgram,id=net0,local.type=unix,local.path={run_root}/depends-on/db/net0.sock,remote.type=unix,remote.path={run_root}/depends-on/.net/lan.sock",
       "-device",
-      "virtio-net-device,netdev=net0,mac=52:54:00:03:52:00",
+      "virtio-net-device,event_idx=off,netdev=net0,mac=52:54:00:03:52:00",
       "-append",
       "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=db net.ip=eth0:10.34.0.10/24"
     ],
@@ -359,7 +359,7 @@
       "-netdev",
       "dgram,id=net0,local.type=unix,local.path={run_root}/depends-on/cache/net0.sock,remote.type=unix,remote.path={run_root}/depends-on/.net/lan.sock",
       "-device",
-      "virtio-net-device,netdev=net0,mac=52:54:00:b0:35:00",
+      "virtio-net-device,event_idx=off,netdev=net0,mac=52:54:00:b0:35:00",
       "-append",
       "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=cache net.ip=eth0:10.34.0.20/24"
     ],
@@ -409,7 +409,7 @@
       "-netdev",
       "dgram,id=net0,local.type=unix,local.path={run_root}/depends-on/worker/net0.sock,remote.type=unix,remote.path={run_root}/depends-on/.net/lan.sock",
       "-device",
-      "virtio-net-device,netdev=net0,mac=52:54:00:10:f5:00",
+      "virtio-net-device,event_idx=off,netdev=net0,mac=52:54:00:10:f5:00",
       "-append",
       "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=worker net.ip=eth0:10.34.0.40/24"
     ],
@@ -459,7 +459,7 @@
       "-netdev",
       "dgram,id=net0,local.type=unix,local.path={run_root}/depends-on/standalone/net0.sock,remote.type=unix,remote.path={run_root}/depends-on/.net/lan.sock",
       "-device",
-      "virtio-net-device,netdev=net0,mac=52:54:00:0b:5c:00",
+      "virtio-net-device,event_idx=off,netdev=net0,mac=52:54:00:0b:5c:00",
       "-append",
       "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=standalone net.ip=eth0:10.34.0.50/24"
     ]

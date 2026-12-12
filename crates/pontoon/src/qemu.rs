@@ -164,6 +164,14 @@ fn capture_snaplen(attachment: &Node) -> Option<u32> {
     )
 }
 
+/// Every VM interface's device. Without `event_idx=off` a guest receiving
+/// at MTU 1500 stalled in every run on QEMU 11.1's microvm with ACPI on:
+/// the device's interrupts, the guest's `NET_RX` and its `rx_packets` froze
+/// together for seconds, with nothing dropped, until the guest sent the
+/// host anything. With it off no run stalled, and throughput at MTU 65520
+/// was unchanged sending and steadier receiving.
+const NET_DEVICE: &str = "virtio-net-device,event_idx=off";
+
 /// The `-netdev`, `-device` and capture `-chardev` and `-object` arguments for
 /// each of a VM's interfaces, in attachment order; `dir` is the VM's runtime directory.
 fn netdev_args(
@@ -186,6 +194,9 @@ fn netdev_args(
         let mac = project.mac(vm, iface).unwrap_or_default();
         // A network's mtu reaches the guest as the device's own
         // (VIRTIO_NET_F_MTU), which its driver gives the interface.
+        // event_idx=off: with it on, under ACPI's level-triggered IOAPIC
+        // lines, a device receiving fast stopped taking frames until the
+        // guest next notified it, for seconds at a time ([`NET_DEVICE`]).
         let mtu = project
             .compose
             .network_mtu(net)
@@ -194,7 +205,7 @@ fn netdev_args(
             "-netdev".to_owned(),
             netdev,
             "-device".to_owned(),
-            format!("virtio-net-device,netdev={id},mac={mac}{mtu}"),
+            format!("{NET_DEVICE},netdev={id},mac={mac}{mtu}"),
         ]);
         // Every frame this NIC sends or receives is dumped down a pipe to the
         // VM's capture process ([`crate::capture`]), which restamps it with
@@ -221,7 +232,7 @@ fn netdev_args(
                 record.segment.display()
             ),
             "-device".to_owned(),
-            format!("virtio-net-device,netdev={id},mac={}", record.mac),
+            format!("{NET_DEVICE},netdev={id},mac={}", record.mac),
         ]);
     }
     Ok(netdevs)

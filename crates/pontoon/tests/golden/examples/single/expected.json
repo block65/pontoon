@@ -157,7 +157,7 @@
       "-netdev",
       "dgram,id=net0,local.type=unix,local.path={run_root}/single/single-web/net0.sock,remote.type=unix,remote.path={run_root}/single/.net/single.sock",
       "-device",
-      "virtio-net-device,netdev=net0,mac=52:54:00:1a:4d:00",
+      "virtio-net-device,event_idx=off,netdev=net0,mac=52:54:00:1a:4d:00",
       "-device",
       "vhost-vsock-device,guest-cid=3",
       "-append",

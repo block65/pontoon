@@ -183,15 +183,15 @@
       "-netdev",
       "tap,id=net0,ifname=t6452cac-b035e0,script=no,downscript=no",
       "-device",
-      "virtio-net-device,netdev=net0,mac=52:54:00:b0:35:00",
+      "virtio-net-device,event_idx=off,netdev=net0,mac=52:54:00:b0:35:00",
       "-netdev",
       "tap,id=net1,ifname=t6452cac-b035e1,script=no,downscript=no",
       "-device",
-      "virtio-net-device,netdev=net1,mac=52:54:00:b0:35:01",
+      "virtio-net-device,event_idx=off,netdev=net1,mac=52:54:00:b0:35:01",
       "-netdev",
       "dgram,id=net2,local.type=unix,local.path={run_root}/allow/.net/lan.ports/cache.sock,remote.type=unix,remote.path={run_root}/allow/.net/lan.sock",
       "-device",
-      "virtio-net-device,netdev=net2,mac=52:54:00:b0:35:02",
+      "virtio-net-device,event_idx=off,netdev=net2,mac=52:54:00:b0:35:02",
       "-append",
       "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=cache net.ip=eth0:10.42.0.5/24,eth1:10.42.1.5/24,eth2:10.42.2.5/24 net.gw=10.42.0.254 net.route=10.7.50.243/32=10.42.1.254,127.0.0.1/32=10.42.1.254,192.168.4.0/24=10.42.2.254 net.hosts=localhost=127.0.0.1"
     ],
@@ -241,7 +241,7 @@
       "-netdev",
       "tap,id=net0,ifname=t6452run-63a5e0,script=no,downscript=no",
       "-device",
-      "virtio-net-device,netdev=net0,mac=52:54:00:63:a5:00",
+      "virtio-net-device,event_idx=off,netdev=net0,mac=52:54:00:63:a5:00",
       "-append",
       "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=runner net.ip=eth0:10.42.0.10/24 net.gw=10.42.0.254"
     ]

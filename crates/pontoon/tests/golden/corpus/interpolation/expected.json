@@ -138,7 +138,7 @@
       "-netdev",
       "dgram,id=net0,local.type=unix,local.path={run_root}/interpolation/vm/net0.sock,remote.type=unix,remote.path={run_root}/interpolation/.net/lan.sock",
       "-device",
-      "virtio-net-device,netdev=net0,mac=52:54:00:0a:7c:00",
+      "virtio-net-device,event_idx=off,netdev=net0,mac=52:54:00:0a:7c:00",
       "-append",
       "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=vm net.ip=eth0:10.30.0.10/24"
     ]
