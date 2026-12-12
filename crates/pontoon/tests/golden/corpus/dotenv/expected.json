@@ -78,7 +78,7 @@
       "-pidfile",
       "{run_root}/dotenv/vm/pid",
       "-M",
-      "microvm,acpi=off,pit=off,pic=off,rtc=off,mem-merge=off,dump-guest-core=off",
+      "microvm,acpi=on,ioapic2=on,pit=off,pic=off,rtc=off,mem-merge=off,dump-guest-core=off",
       "-enable-kvm",
       "-cpu",
       "host,-vmx,-svm",

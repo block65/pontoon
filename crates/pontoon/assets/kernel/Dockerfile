@@ -28,6 +28,14 @@ RUN ./scripts/config \
     `#     first of a VM's cpus and ignores the rest; MAX_CPUS in validate.rs) ---` \
     -e SMP \
     --set-val NR_CPUS 64 \
+    `# --- ACPI: QEMU's microvm machine, run with acpi=on, describes its ---` \
+    `#     virtio-mmio devices and IOAPICs in ACPI tables, not on the kernel ---` \
+    `#     command line or in an MP table. The machine has no PCI bus, but ---` \
+    `#     ACPICA loads no tables without CONFIG_PCI's config-space handler ---` \
+    -e PCI \
+    -e ACPI \
+    -e ACPI_REDUCED_HARDWARE_ONLY \
+    -d X86_MPPARSE \
     `# --- KVM Paravirtualization Core ---` \
     -e HYPERVISOR_GUEST \
     -e PARAVIRT \
@@ -85,7 +93,6 @@ RUN ./scripts/config \
     -e VIRTIO \
     -e VIRTIO_CONSOLE \
     -e VIRTIO_MMIO \
-    -e VIRTIO_MMIO_CMDLINE_DEVICES \
     -e VIRTIO_NET \
     `# --- vsock (guest<->host IPC) ---` \
     -e VSOCKETS \
@@ -172,7 +179,7 @@ RUN ./scripts/config \
 RUN make olddefconfig
 
 RUN ok=true; \
-    for opt in TUN VIRTIO_NET VIRTIO_MMIO NET_SCH_NETEM VSOCKETS VIRTIO_VSOCKETS VIRTIO_BLK EXT4_FS EROFS_FS OVERLAY_FS BLOCK SHMEM MEMFD_CREATE ADVISE_SYSCALLS TMPFS HIGH_RES_TIMERS \
+    for opt in ACPI ACPI_REDUCED_HARDWARE_ONLY PCI TUN VIRTIO_NET VIRTIO_MMIO NET_SCH_NETEM VSOCKETS VIRTIO_VSOCKETS VIRTIO_BLK EXT4_FS EROFS_FS OVERLAY_FS BLOCK SHMEM MEMFD_CREATE ADVISE_SYSCALLS TMPFS HIGH_RES_TIMERS \
                NETFILTER NF_CONNTRACK NF_NAT NETFILTER_XTABLES NETFILTER_XTABLES_LEGACY NETFILTER_XT_TARGET_MASQUERADE \
                IP_NF_IPTABLES IP_NF_IPTABLES_LEGACY IP_NF_FILTER IP_NF_NAT NF_TABLES NF_TABLES_IPV4 NFT_COMPAT NFT_NAT NFT_MASQ \
                NETFILTER_XT_MATCH_CONNTRACK NETFILTER_XT_MATCH_STATE NETFILTER_XT_MATCH_LIMIT NETFILTER_XT_MATCH_RECENT \
@@ -182,7 +189,7 @@ RUN ok=true; \
                VIRTIO_BALLOON PAGE_REPORTING; do \
         grep -q "CONFIG_${opt}=y" .config || { echo "FAIL: CONFIG_${opt} not built-in"; ok=false; }; \
     done; \
-    for opt in MODULES PCI; do \
+    for opt in MODULES X86_MPPARSE VIRTIO_MMIO_CMDLINE_DEVICES; do \
         grep -q "CONFIG_${opt}=y" .config && { echo "FAIL: CONFIG_${opt} should be disabled"; ok=false; } || true; \
     done; \
     $ok

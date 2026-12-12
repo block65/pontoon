@@ -64,8 +64,12 @@ pub fn argv(
         // Guest memory is never merged with other processes' pages, which
         // would let one VM time its way to another's memory, and stays out
         // of QEMU's core dumps, as the secrets delivered into it should.
+        // ACPI tables describe the virtio-mmio devices and the IOAPICs, as
+        // Firecracker's do, so a kernel needs no command-line devices or MP
+        // table; the second IOAPIC gives the virtio devices 24 transports.
         "-M".to_owned(),
-        "microvm,acpi=off,pit=off,pic=off,rtc=off,mem-merge=off,dump-guest-core=off".to_owned(),
+        "microvm,acpi=on,ioapic2=on,pit=off,pic=off,rtc=off,mem-merge=off,dump-guest-core=off"
+            .to_owned(),
         "-enable-kvm".to_owned(),
         // The host's CPU without nested virtualisation: no guest needs to run
         // KVM of its own, and its absence keeps the host's nested-KVM code out of the guest's reach.

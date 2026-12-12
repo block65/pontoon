@@ -57,8 +57,9 @@ const CONSOLE_KEYS: [&str; 2] = ["user", "workdir"];
 const MOUNT_KEYS: [&str; 3] = ["source", "target", "read_only"];
 /// Guest directories pontoon itself mounts, which a mount may not cover or replace.
 const GUEST_RESERVED: [&str; 3] = ["/mnt/share", "/run/secrets", "/svc"];
-/// virtio-mmio transports QEMU gives a microvm machine with ACPI off.
-const VIRTIO_TRANSPORTS: usize = 8;
+/// virtio-mmio transports QEMU gives a microvm machine with ACPI and its
+/// second IOAPIC on, one per pin of that IOAPIC.
+const VIRTIO_TRANSPORTS: usize = 24;
 /// Transports every VM takes: the virtio-serial device, the 9p share and the balloon.
 const FIXED_TRANSPORTS: usize = 3;
 /// Kernel command-line keys pontoon writes; the rest are the user's.

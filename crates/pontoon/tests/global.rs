@@ -947,28 +947,28 @@ fn a_service_fits_the_microvm_virtio_transports() {
             &mut Vec::new(),
         )
     };
-    // Serial, the 9p share and the balloon are pontoon's own: 3 + 1 + 4 = 8.
-    load(4, "").unwrap();
-    let out = error(load(5, ""));
+    // Serial, the 9p share and the balloon are pontoon's own: 3 + 1 + 20 = 24.
+    load(20, "").unwrap();
+    let out = error(load(21, ""));
     assert!(
-        out.contains("needs 9 virtio devices (1 networks and attachments, 5 mounts, 0 vsock, 0 scratch, 0 disk root and 3 of pontoon's own)")
-            && out.contains("has 8"),
+        out.contains("needs 25 virtio devices (1 networks and attachments, 21 mounts, 0 vsock, 0 scratch, 0 disk root and 3 of pontoon's own)")
+            && out.contains("has 24"),
         "{out}"
     );
     // A scratch disk takes one too.
     let scratch = "    scratch: {size: 1g, target: /work}\n";
-    load(3, scratch).unwrap();
-    let out = error(load(4, scratch));
+    load(19, scratch).unwrap();
+    let out = error(load(20, scratch));
     assert!(
         out.contains(
-            "needs 9 virtio devices (1 networks and attachments, 4 mounts, 0 vsock, 1 scratch"
+            "needs 25 virtio devices (1 networks and attachments, 20 mounts, 0 vsock, 1 scratch"
         ),
         "{out}"
     );
     // A disk root's image takes one more.
     let disk = format!("{scratch}    root: disk\n");
-    load(2, &disk).unwrap();
-    let out = error(load(3, &disk));
+    load(18, &disk).unwrap();
+    let out = error(load(19, &disk));
     assert!(out.contains("1 scratch, 1 disk root and 3"), "{out}");
 }
 
