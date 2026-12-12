@@ -57,6 +57,10 @@ const MEMORY: usize = 128 << 20;
 /// the VM: with `slirm`'s default of 64 KiB one download carried about a
 /// fifth less than with this size.
 const BUFFER: usize = 256 << 10;
+/// [`BUFFER`] on a network whose `mtu` is over [`MTU`]: 256 KiB holds four
+/// 64 KiB segments, and a 1-vCPU guest sending at a 65520 MTU went from
+/// 7.7-9.6 Gbit/s to 10.4-11.1 with this size (three runs each).
+const LARGE_BUFFER: usize = 1 << 20;
 /// Sockets the switch wants for flows, when the descriptor limit allows.
 pub const SOCKETS: usize = 4096;
 /// Descriptors kept for the switch itself, besides one for each port.
@@ -312,7 +316,11 @@ impl Gateway {
         let address = slirm::Cidr::new(IpAddr::V4(gateway_address(subnet)), subnet.prefix)
             .map_err(|error| anyhow!("the gateway's address: {error}"))?;
         let now = clock.now();
-        let buffer = buffer_from_environment().unwrap_or(BUFFER);
+        let buffer = buffer_from_environment().unwrap_or(if mtu > usize::from(MTU) {
+            LARGE_BUFFER
+        } else {
+            BUFFER
+        });
         let mut lanes = Vec::with_capacity(ports);
         for port in 0..ports {
             let mut config = RelayConfig::new(address);
