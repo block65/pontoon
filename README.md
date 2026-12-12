@@ -540,7 +540,7 @@ What a VM may reach is decided once for each new connection, UDP flow or ping:
 
 So a VM reaches neither the host's loopback, nor its LAN, nor a service bound to one of its addresses, nor another project, and nothing outside reaches the network: no host port is forwarded into it. The carried connections are the host's own sockets, so an allowed destination is reached by whatever route the host takes to it: a public address the host routes into a VPN or split tunnel is reachable. Ping to the internet needs `net.ipv4.ping_group_range` to cover a group of the user (`pontoon doctor` warns when it does not).
 
-A VM that reads more slowly than a server sends holds back its own downloads and nothing else. The switch sends a VM at most 64 KiB of TCP data and 16 KiB of datagrams ahead of what the VM has taken; the rest stays in the host's sockets, where the server sees a full window and slows down. Nothing is dropped to make room, and other VMs' connections are not delayed.
+A VM that reads more slowly than a server sends holds back its own downloads and nothing else. The switch sends a VM at most 1 MiB of TCP data and 16 KiB of datagrams ahead of what the VM has taken; the rest stays in the host's sockets, where the server sees a full window and slows down. Nothing is dropped to make room, and other VMs' connections are not delayed.
 
 Each egress network has these budgets:
 

@@ -38,8 +38,10 @@ const QUANTUM: usize = 1514;
 const RECONNECT: Duration = Duration::from_millis(200);
 /// The gateway's stream data queued here at which the gateway is asked for
 /// no more: a VM that reads slowly then leaves its downloads in the host's
-/// sockets, where the far end's TCP sees a full window.
-pub const STREAM_GATE: usize = 64 << 10;
+/// sockets, where the far end's TCP sees a full window. It bounds what a
+/// VM's downloads carry each round trip through the switch and QEMU, and
+/// at a 65520 MTU 64 KiB would be a single frame.
+pub const STREAM_GATE: usize = 1 << 20;
 /// The same for the gateway's datagrams and echo replies.
 pub const DATAGRAM_GATE: usize = 16 << 10;
 /// How long the oldest of the gateway's TCP frames may wait here before the
