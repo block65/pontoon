@@ -228,18 +228,23 @@ fn refreshed_suffix(pin: Option<&Pin>) -> String {
 fn alpine_head(base: &Base, pin: Option<&Pin>, packages: &BTreeSet<String>) -> Vec<String> {
     // A BuildKit cache mount rather than --no-cache: apk otherwise fetches
     // both APKINDEX files for every VM. The cache stays out of the image.
+    // apk finds the cache through the /etc/apk/cache link, which every apk
+    // honours; --cache-dir came later, and Alpine 3.1's apk rejects it. The
+    // link goes again so the VM's own apk keeps no cache.
     // -U fetches current indexes, which apk before 2.10 needs for add too.
     let mut step = "RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\\n        \
-                    apk -U upgrade --cache-dir=/var/cache/apk"
+                    ln -s /var/cache/apk /etc/apk/cache && \\\n        \
+                    apk -U upgrade"
         .to_owned();
     if !packages.is_empty() {
         let names: Vec<&str> = packages.iter().map(String::as_str).collect();
         let _ = write!(
             step,
-            " && \\\n        apk add --cache-dir=/var/cache/apk \\\n        {}",
+            " && \\\n        apk add \\\n        {}",
             names.join(" \\\n        ")
         );
     }
+    step.push_str(" && \\\n        rm /etc/apk/cache");
     step.push_str(&refreshed_suffix(pin));
     vec![
         from_line(base, pin),

@@ -205,11 +205,13 @@ fn build_packs_every_layer_into_an_initrd() {
             "FROM alpine:3.21@{DIGEST}
 RUN mkdir -p /mnt/share /svc && adduser -D pontoon
 RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\
-        apk -U upgrade --cache-dir=/var/cache/apk && \\
-        apk add --cache-dir=/var/cache/apk \\
+        ln -s /var/cache/apk /etc/apk/cache && \\
+        apk -U upgrade && \\
+        apk add \\
         curl \\
         openssh \\
         zsh && \\
+        rm /etc/apk/cache && \\
         echo N > /etc/pontoon-refreshed
 RUN echo built
 COPY configs/app/etc/app.conf /etc/app.conf
@@ -642,17 +644,26 @@ fn a_vm_builds_on_the_alpine_its_layer_service_or_defaults_name() {
 
 /// Every Alpine fetches current indexes and upgrades the base's packages
 /// before adding its own, the old apk that installs only from fetched
-/// indexes among them; with nothing named, it still upgrades.
+/// indexes among them; with nothing named, it still upgrades. apk finds
+/// its cache through the /etc/apk/cache link, as Alpine 3.1's apk, which
+/// has no --cache-dir, does too.
 #[test]
 fn an_alpine_upgrades_from_fresh_indexes_before_it_adds() {
-    let (output, dockerfile) = built_from(APP_VM, "alpine: 3.6\npackages: [curl]\n");
+    let (output, dockerfile) = built_from(APP_VM, "alpine: 3.1\npackages: [curl]\n");
     assert!(output.status.success(), "{}", stderr(&output));
-    assert!(timeless(&dockerfile.unwrap()).contains(
-        "RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\\n        \
-             apk -U upgrade --cache-dir=/var/cache/apk && \\\n        \
-             apk add --cache-dir=/var/cache/apk \\\n        curl && \\\n        \
+    let dockerfile = timeless(&dockerfile.unwrap());
+    assert!(
+        dockerfile.contains(
+            "RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \\\n        \
+             ln -s /var/cache/apk /etc/apk/cache && \\\n        \
+             apk -U upgrade && \\\n        \
+             apk add \\\n        curl && \\\n        \
+             rm /etc/apk/cache && \\\n        \
              echo N > /etc/pontoon-refreshed\n"
-    ));
+        ),
+        "{dockerfile}"
+    );
+    assert!(!dockerfile.contains("--cache-dir"), "{dockerfile}");
     let (_, dockerfile) = built_from(APP_VM, "{}\n");
     let dockerfile = dockerfile.unwrap();
     assert!(dockerfile.contains("apk -U upgrade"), "{dockerfile}");
