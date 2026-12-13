@@ -573,7 +573,8 @@ fn up_leaves_a_vm_whose_initrd_was_rebuilt_running_and_reports_it() {
     range.ok(&["up"], &[]);
     let pid = range.pid("c");
     std::thread::sleep(Duration::from_millis(20));
-    fs::write(range.dir.path().join("vm/build/initrd-c.gz"), b"rebuilt").unwrap();
+    // A whole page, as builds pad it: shorter would be rebuilt as an old pontoon's.
+    fs::write(range.dir.path().join("vm/build/initrd-c.gz"), [b'r'; 4096]).unwrap();
     let out = range.ok(&["up"], &[]);
     assert!(
         out.contains("up: initrd rebuilt since launch for c; `pontoon restart c` applies it\n"),
@@ -834,6 +835,13 @@ fn missing_kernel_or_initrd_is_built_before_anything_runs() {
     let path = [("PATH", path.as_str())];
 
     fs::remove_file(range.dir.path().join("vm/build/initrd-b.gz")).unwrap();
+    let out = range.fails(&["up"], &path);
+    assert!(
+        out.contains("up: initrd missing or out of date for b; building"),
+        "{out}"
+    );
+    // An initrd an older pontoon left unpadded is rebuilt too.
+    fs::write(range.dir.path().join("vm/build/initrd-b.gz"), b"unpadded").unwrap();
     let out = range.fails(&["up"], &path);
     assert!(
         out.contains("up: initrd missing or out of date for b; building"),

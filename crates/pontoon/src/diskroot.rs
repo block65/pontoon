@@ -189,6 +189,7 @@ pub fn write_boot_initrd(agent: &Path, initrd: &Path) -> Result<()> {
             initrd.display()
         );
         fed?;
+        crate::initrd::pad_initrd(&partial)?;
         std::fs::rename(&partial, initrd)
             .with_context(|| format!("cannot move {} into place", partial.display()))
     })();

@@ -134,6 +134,41 @@ pub fn initrd_path(compose: &Compose, vm: &str) -> PathBuf {
     build_dir(compose).join(format!("initrd-{vm}.gz"))
 }
 
+/// What an initrd's size is padded to a multiple of: a page.
+///
+/// QEMU's microvm machine loads an ELF kernel's initrd (the PVH boot path) to
+/// end in the last page of low memory, where it also keeps its ACPI tables,
+/// and reserves nothing for them; where the initrd ends in that page depends
+/// on its size. With PCI Express the tables reach down to that page's first
+/// KiB, the initrd overwrites the DSDT, and the kernel hangs parsing it. An
+/// initrd a whole number of pages long ends at the page's start instead.
+/// A bzImage kernel's initrd is loaded below a gap and needs none of this.
+const INITRD_PAGE: u64 = 4096;
+
+/// Pad `initrd` with NUL bytes to a whole number of pages; the kernel's
+/// initramfs unpacker skips NULs between and after archives.
+///
+/// # Errors
+/// The file cannot be opened or extended.
+pub fn pad_initrd(initrd: &Path) -> Result<()> {
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(initrd)
+        .with_context(|| format!("cannot open {}", initrd.display()))?;
+    let len = file
+        .metadata()
+        .with_context(|| format!("cannot read {}", initrd.display()))?
+        .len();
+    file.set_len(len.next_multiple_of(INITRD_PAGE))
+        .with_context(|| format!("cannot pad {}", initrd.display()))
+}
+
+/// Whether `initrd` is a whole number of pages long, as `pad_initrd` leaves it;
+/// one an older pontoon wrote may not be.
+fn is_padded(initrd: &Path) -> bool {
+    std::fs::metadata(initrd).is_ok_and(|meta| meta.len() % INITRD_PAGE == 0)
+}
+
 /// A file a VM's build context holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
@@ -687,7 +722,9 @@ pub fn unbuilt(compose: &Compose, vms: &[String], env: &Environ) -> Result<Vec<S
             .get(vm)
             .and_then(Node::as_map)
             .is_some_and(crate::diskroot::of);
-        let stale = !initrd_path(compose, vm).is_file()
+        let initrd = initrd_path(compose, vm);
+        let stale = !initrd.is_file()
+            || !is_padded(&initrd)
             || crate::diskroot::image_path(compose, vm).is_file() != disk
             || (context.is_dir() && plan(compose, vm, env, &agent)?.differs_from(&context));
         if stale {
@@ -840,7 +877,8 @@ pub fn pack_initrd(rootfs: &Path, initrd: &Path) -> Result<()> {
     if !status.success() {
         bail!("packing {}: gzip failed ({status})", initrd.display());
     }
-    written.with_context(|| format!("packing {} into {}", rootfs.display(), initrd.display()))
+    written.with_context(|| format!("packing {} into {}", rootfs.display(), initrd.display()))?;
+    pad_initrd(initrd)
 }
 
 /// Pack a VM's rootfs tar: for a disk root, its EROFS image and the boot

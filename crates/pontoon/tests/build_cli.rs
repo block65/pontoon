@@ -224,7 +224,10 @@ COPY --chmod=755 binaries/app/tool /usr/local/bin/tool
 "
         )
     );
-    let listing = initrd_listing(&fixture.build_dir().join("initrd-vm.gz"));
+    let initrd = fixture.build_dir().join("initrd-vm.gz");
+    // Whole pages, so QEMU's PVH boot cannot load it over the ACPI tables.
+    assert_eq!(fs::metadata(&initrd).unwrap().len() % 4096, 0);
+    let listing = initrd_listing(&initrd);
     for entry in [
         "init",
         "pontoon-agent",
