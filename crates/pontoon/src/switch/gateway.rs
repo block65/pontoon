@@ -61,6 +61,10 @@ const BUFFER: usize = 256 << 10;
 /// 64 KiB segments, and a 1-vCPU guest sending at a 65520 MTU went from
 /// 7.7-9.6 Gbit/s to 10.4-11.1 with this size (three runs each).
 const LARGE_BUFFER: usize = 1 << 20;
+/// New connections, datagram flows and pings a VM may start a second.
+const NEW_FLOW_RATE: u32 = 1000;
+/// How many of them may come back to back: the VM's cap on connections.
+const NEW_FLOW_BURST: u32 = 1024;
 /// Sockets the switch wants for flows, when the descriptor limit allows.
 pub const SOCKETS: usize = 4096;
 /// Descriptors kept for the switch itself, besides one for each port.
@@ -331,6 +335,12 @@ impl Gateway {
             config.terminator.receive_buffer = buffer;
             config.terminator.transmit_buffer = buffer;
             config.terminator.mtu = mtu;
+            // slirm's 200 a second, 400 at once, drops the SYN past them,
+            // and a VM opening 500 connections back to back, as a package
+            // install or a build may, waited a second on one. The VM's caps
+            // on connections and flows already bound what it holds open.
+            config.new_flow_rate = NEW_FLOW_RATE;
+            config.new_flow_burst = NEW_FLOW_BURST;
             // A turn may send a port as many segments as a batch takes
             // from the VMs: with fewer, a VM that sends without pause
             // takes the larger part of every pass, and another VM's
