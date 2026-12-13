@@ -426,7 +426,7 @@ fn a_disk_volume_is_an_image_in_the_state_directory_attached_by_serial() -> anyh
             "{argv}"
         );
         assert!(
-            argv.contains("virtio-blk-device,drive=vol1,serial=pontoon-m1"),
+            argv.contains("virtio-blk-pci,drive=vol1,serial=pontoon-m1"),
             "{argv}"
         );
         assert!(!argv.contains("mount_tag=m1"), "{argv}");

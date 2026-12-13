@@ -103,8 +103,7 @@ Credentials, sentinels, and authorization headers must be redacted.
 ## Implementation decisions
 
 **Per-attachment network identity.** The proxy VM cannot gain an interface per
-consumer: microvm devices are virtio-mmio, with no hotplug and a fixed
-set of transports. Each export instead has one segment, a socket network whose
+consumer: microvm devices have no hotplug and a fixed set of slots. Each export instead has one segment, a socket network whose
 switch is pontoon's own `__switch` process: the proxy VM's interface is its
 first port, and each consumer VM's attachment interface is a port of its own,
 a Unix datagram socket only that consumer's QEMU binds. The switch isolates

@@ -64,11 +64,21 @@ pub fn argv(
         // Guest memory is never merged with other processes' pages, which
         // would let one VM time its way to another's memory, and stays out
         // of QEMU's core dumps, as the secrets delivered into it should.
-        // ACPI tables describe the virtio-mmio devices and the IOAPICs, as
-        // Firecracker's do, so a kernel needs no command-line devices or MP
-        // table; the second IOAPIC gives the virtio devices 24 transports.
+        // ACPI tables describe the IOAPICs and a PCIe host bridge, so a
+        // kernel needs no command-line devices or MP table. Every virtio
+        // device is virtio-pci, with MSI-X: under ACPI a virtio-mmio device's
+        // interrupt is a level-triggered IOAPIC line, and a line raised again
+        // microseconds after the guest's ack lowered it sometimes never
+        // reached the guest, so the frame behind it waited until another
+        // arrived. About one TCP connection in 4,000 took a second (21 of
+        // 100 runs of 1,000 stalled, with KVM's IOAPIC or QEMU's, PV EOI on
+        // or off) and bulk receives stalled for seconds. MSI-X is
+        // edge-triggered, a vector per queue: no run stalled, a guest
+        // received at MTU 1500 at 4.6 Gbit/s, not 3.4 (with the agent's
+        // NAPI deferral), and opened connections in 70 µs, not 150-250.
+        // Boot takes about 60 ms more.
         "-M".to_owned(),
-        "microvm,acpi=on,ioapic2=on,pit=off,pic=off,rtc=off,mem-merge=off,dump-guest-core=off"
+        "microvm,acpi=on,pcie=on,pit=off,pic=off,rtc=off,mem-merge=off,dump-guest-core=off"
             .to_owned(),
         "-enable-kvm".to_owned(),
         // The host's CPU without nested virtualisation: no guest needs to run
@@ -106,7 +116,7 @@ pub fn argv(
         "-serial".to_owned(),
         "chardev:char0".to_owned(),
         "-device".to_owned(),
-        "virtio-serial-device".to_owned(),
+        "virtio-serial-pci".to_owned(),
         // The guest exec agent's port.
         "-chardev".to_owned(),
         format!(
@@ -119,12 +129,12 @@ pub fn argv(
         "-fsdev".to_owned(),
         format!("local,id=fs0,path={},security_model=none", path("share")),
         "-device".to_owned(),
-        "virtio-9p-device,fsdev=fs0,mount_tag=hostshare".to_owned(),
+        "virtio-9p-pci,fsdev=fs0,mount_tag=hostshare".to_owned(),
         // Pages the guest frees go back to the host, so a VM holds what it
         // uses rather than its high-water mark; deflate-on-oom lets the guest
         // reclaim them before its OOM killer runs.
         "-device".to_owned(),
-        "virtio-balloon-device,free-page-reporting=on,deflate-on-oom=on".to_owned(),
+        "virtio-balloon-pci,free-page-reporting=on,deflate-on-oom=on".to_owned(),
     ]
     .into();
     argv.extend(directories(vm, svc)?);
@@ -134,7 +144,7 @@ pub fn argv(
         let cid = project.cid(vm).unwrap_or_default();
         argv.extend([
             "-device".to_owned(),
-            format!("vhost-vsock-device,guest-cid={cid}"),
+            format!("vhost-vsock-pci,guest-cid={cid}"),
         ]);
     }
     argv.extend([
@@ -164,14 +174,6 @@ fn capture_snaplen(attachment: &Node) -> Option<u32> {
     )
 }
 
-/// Every VM interface's device. Without `event_idx=off` a guest receiving
-/// at MTU 1500 stalled in every run on QEMU 11.1's microvm with ACPI on:
-/// the device's interrupts, the guest's `NET_RX` and its `rx_packets` froze
-/// together for seconds, with nothing dropped, until the guest sent the
-/// host anything. With it off no run stalled, and throughput at MTU 65520
-/// was unchanged sending and steadier receiving.
-const NET_DEVICE: &str = "virtio-net-device,event_idx=off";
-
 /// The `-netdev`, `-device` and capture `-chardev` and `-object` arguments for
 /// each of a VM's interfaces, in attachment order; `dir` is the VM's runtime directory.
 fn netdev_args(
@@ -194,9 +196,6 @@ fn netdev_args(
         let mac = project.mac(vm, iface).unwrap_or_default();
         // A network's mtu reaches the guest as the device's own
         // (VIRTIO_NET_F_MTU), which its driver gives the interface.
-        // event_idx=off: with it on, under ACPI's level-triggered IOAPIC
-        // lines, a device receiving fast stopped taking frames until the
-        // guest next notified it, for seconds at a time ([`NET_DEVICE`]).
         let mtu = project
             .compose
             .network_mtu(net)
@@ -205,7 +204,7 @@ fn netdev_args(
             "-netdev".to_owned(),
             netdev,
             "-device".to_owned(),
-            format!("{NET_DEVICE},netdev={id},mac={mac}{mtu}"),
+            format!("virtio-net-pci,netdev={id},mac={mac}{mtu}"),
         ]);
         // Every frame this NIC sends or receives is dumped down a pipe to the
         // VM's capture process ([`crate::capture`]), which restamps it with
@@ -232,7 +231,7 @@ fn netdev_args(
                 record.segment.display()
             ),
             "-device".to_owned(),
-            format!("{NET_DEVICE},netdev={id},mac={}", record.mac),
+            format!("virtio-net-pci,netdev={id},mac={}", record.mac),
         ]);
     }
     Ok(netdevs)
@@ -281,7 +280,7 @@ fn disks(project: &Project, vm: &str, svc: &Map, state: &Path) -> Vec<String> {
             ),
             "-device".to_owned(),
             format!(
-                "virtio-blk-device,drive={id},serial={}",
+                "virtio-blk-pci,drive={id},serial={}",
                 volume_serial(index)
             ),
         ]);
@@ -300,7 +299,7 @@ fn disks(project: &Project, vm: &str, svc: &Map, state: &Path) -> Vec<String> {
             ),
             "-device".to_owned(),
             format!(
-                "virtio-blk-device,drive=root,serial={}",
+                "virtio-blk-pci,drive=root,serial={}",
                 crate::diskroot::SERIAL
             ),
         ]);
@@ -316,7 +315,7 @@ fn disks(project: &Project, vm: &str, svc: &Map, state: &Path) -> Vec<String> {
                 image.replace(',', ",,")
             ),
             "-device".to_owned(),
-            format!("virtio-blk-device,drive=scratch,serial={}", crate::scratch::SERIAL),
+            format!("virtio-blk-pci,drive=scratch,serial={}", crate::scratch::SERIAL),
         ]);
     }
     disks
@@ -586,7 +585,7 @@ fn directories(vm: &str, svc: &Map) -> Result<Vec<String>> {
                 if mount.read_only { "on" } else { "off" }
             ),
             "-device".to_owned(),
-            format!("virtio-9p-device,fsdev={id},mount_tag={}", mount_tag(index)),
+            format!("virtio-9p-pci,fsdev={id},mount_tag={}", mount_tag(index)),
         ]);
     }
     Ok(argv)

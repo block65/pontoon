@@ -63,9 +63,9 @@ const CONSOLE_KEYS: [&str; 2] = ["user", "workdir"];
 const MOUNT_KEYS: [&str; 3] = ["source", "target", "read_only"];
 /// Guest directories pontoon itself mounts, which a mount may not cover or replace.
 const GUEST_RESERVED: [&str; 3] = ["/mnt/share", "/run/secrets", "/svc"];
-/// virtio-mmio transports QEMU gives a microvm machine with ACPI and its
-/// second IOAPIC on, one per pin of that IOAPIC.
-const VIRTIO_TRANSPORTS: usize = 24;
+/// Devices on a microvm machine's PCI Express root bus: 32 slots, one the host
+/// bridge's.
+const VIRTIO_TRANSPORTS: usize = 31;
 /// Transports every VM takes: the virtio-serial device, the 9p share and the balloon.
 const FIXED_TRANSPORTS: usize = 3;
 /// Kernel command-line keys pontoon writes; the rest are the user's.
@@ -787,8 +787,8 @@ pub fn unexposed(services: &Map, config_dir: &Path, protected: &[PathBuf]) -> Re
 }
 
 /// Every network attachment, mount, the console and exec agent's port, the
-/// 9p share, the balloon, a scratch disk and a vsock device each take one of the microvm machine's
-/// virtio-mmio transports, of which QEMU gives it 8.
+/// 9p share, the balloon, a scratch disk, a disk root and a vsock device each
+/// take one of the [`VIRTIO_TRANSPORTS`] slots of the microvm machine's PCI Express bus.
 ///
 /// # Errors
 /// A service that needs more.
@@ -812,7 +812,7 @@ pub fn transports(services: &Map) -> Result<()> {
             bail!(
                 "{vm}: needs {needed} virtio devices ({networks} networks and attachments, {mounts} mounts, \
                  {vsock} vsock, {scratch} scratch, {root} disk root and {FIXED_TRANSPORTS} of pontoon's own), but QEMU's \
-                 microvm machine has {VIRTIO_TRANSPORTS}; drop some networks or mounts"
+                 microvm machine's PCIe bus takes {VIRTIO_TRANSPORTS}; drop some networks or mounts"
             );
         }
     }

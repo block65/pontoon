@@ -535,7 +535,7 @@ fn inputs_become_mounts_and_relative_paths_resolve_from_the_config_directory() {
         argv.contains(&format!(
             "local,id=mount0,path={},security_model=none,readonly=off",
             widget.display()
-        )) && argv.contains("virtio-9p-device,fsdev=mount1,mount_tag=m1"),
+        )) && argv.contains("virtio-9p-pci,fsdev=mount1,mount_tag=m1"),
         "{argv}"
     );
 }
@@ -947,28 +947,28 @@ fn a_service_fits_the_microvm_virtio_transports() {
             &mut Vec::new(),
         )
     };
-    // Serial, the 9p share and the balloon are pontoon's own: 3 + 1 + 20 = 24.
-    load(20, "").unwrap();
-    let out = error(load(21, ""));
+    // Serial, the 9p share and the balloon are pontoon's own: 3 + 1 + 27 = 31.
+    load(27, "").unwrap();
+    let out = error(load(28, ""));
     assert!(
-        out.contains("needs 25 virtio devices (1 networks and attachments, 21 mounts, 0 vsock, 0 scratch, 0 disk root and 3 of pontoon's own)")
-            && out.contains("has 24"),
+        out.contains("needs 32 virtio devices (1 networks and attachments, 28 mounts, 0 vsock, 0 scratch, 0 disk root and 3 of pontoon's own)")
+            && out.contains("takes 31"),
         "{out}"
     );
     // A scratch disk takes one too.
     let scratch = "    scratch: {size: 1g, target: /work}\n";
-    load(19, scratch).unwrap();
-    let out = error(load(20, scratch));
+    load(26, scratch).unwrap();
+    let out = error(load(27, scratch));
     assert!(
         out.contains(
-            "needs 25 virtio devices (1 networks and attachments, 20 mounts, 0 vsock, 1 scratch"
+            "needs 32 virtio devices (1 networks and attachments, 27 mounts, 0 vsock, 1 scratch"
         ),
         "{out}"
     );
     // A disk root's image takes one more.
     let disk = format!("{scratch}    root: disk\n");
-    load(18, &disk).unwrap();
-    let out = error(load(19, &disk));
+    load(25, &disk).unwrap();
+    let out = error(load(26, &disk));
     assert!(out.contains("1 scratch, 1 disk root and 3"), "{out}");
 }
 

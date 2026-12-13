@@ -743,7 +743,7 @@ fn a_failing_healthcheck_stops_the_launch_before_the_next_tier() {
 fn a_cid_another_qemu_holds_is_refused_before_launch() {
     let topology = "vsock: {cid_base: 7000}\nservices:\n  a: {layers: [base], vsock: true}\n";
     let range = Range::new(topology);
-    let other = Impostor::start(&["-device", "vhost-vsock-device,guest-cid=7000"]);
+    let other = Impostor::start(&["-device", "vhost-vsock-pci,guest-cid=7000"]);
     std::thread::sleep(Duration::from_millis(100));
     let out = range.fails(&["up"], &[]);
     assert!(

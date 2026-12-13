@@ -244,6 +244,28 @@ impl Netlink {
     }
 }
 
+/// How many empty NAPI polls an interface makes before it takes interrupts
+/// again, and how long, in ns, it waits between them. A guest receiving at
+/// MTU 1500 over virtio-net-pci went from 3.3 to 4.6 Gbit/s with these, at no
+/// cost to request-response latency (25 µs either way); 50 µs between polls
+/// added 25 µs to it.
+const NAPI_DEFER_HARD_IRQS: &str = "2";
+const GRO_FLUSH_TIMEOUT_NS: &str = "10000";
+
+/// Have `iface` batch what it receives: after its last frame, poll for more
+/// before taking the next interrupt. Best effort: a kernel without these
+/// knobs receives as before.
+fn batch_receive(iface: &str) {
+    for (knob, value) in [
+        ("napi_defer_hard_irqs", NAPI_DEFER_HARD_IRQS),
+        ("gro_flush_timeout", GRO_FLUSH_TIMEOUT_NS),
+    ] {
+        if let Err(error) = std::fs::write(format!("/sys/class/net/{iface}/{knob}"), value) {
+            eprintln!("warning: {iface} {knob}: {error}");
+        }
+    }
+}
+
 fn link_index(name: &str) -> io::Result<u32> {
     let c_name = CString::new(name).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
     // SAFETY: c_name is a NUL-terminated string that outlives the call.
@@ -271,6 +293,7 @@ fn apply(plan: &Plan) -> Result<(), String> {
             .map_err(|e| format!("{iface} up: {e}"))?;
         nl.execute(&add_address(index, *address, *prefix))
             .map_err(|e| format!("{iface} {address}/{prefix}: {e}"))?;
+        batch_receive(iface);
     }
     for (dest, prefix, gateway) in &plan.routes {
         let request = replace_route(*dest, *prefix, *gateway);

@@ -28,11 +28,15 @@ RUN ./scripts/config \
     `#     first of a VM's cpus and ignores the rest; MAX_CPUS in validate.rs) ---` \
     -e SMP \
     --set-val NR_CPUS 64 \
-    `# --- ACPI: QEMU's microvm machine, run with acpi=on, describes its ---` \
-    `#     virtio-mmio devices and IOAPICs in ACPI tables, not on the kernel ---` \
-    `#     command line or in an MP table. The machine has no PCI bus, but ---` \
-    `#     ACPICA loads no tables without CONFIG_PCI's config-space handler ---` \
+    `# --- ACPI and PCIe: QEMU's microvm machine, run with acpi=on,pcie=on, ---` \
+    `#     describes its IOAPICs and PCIe host bridge (ECAM, MMCONFIG) in ACPI ---` \
+    `#     tables, not in an MP table. Every virtio device is virtio-pci with ---` \
+    `#     MSI-X: edge-triggered, one vector per queue. The level-triggered ---` \
+    `#     IOAPIC lines virtio-mmio has under ACPI lost interrupts, holding a ---` \
+    `#     frame in a VM for a second until another arrived ---` \
     -e PCI \
+    -e PCI_MSI \
+    -e PCI_MMCONFIG \
     -e ACPI \
     -e ACPI_REDUCED_HARDWARE_ONLY \
     -d X86_MPPARSE \
@@ -88,11 +92,12 @@ RUN ./scripts/config \
     `# --- Traffic Control ---` \
     -e NET_SCHED \
     -e NET_SCH_NETEM \
-    `# --- Virtio MMIO Subsystem ---` \
+    `# --- Virtio over PCI, modern devices only ---` \
     -e VIRTIO_MENU \
     -e VIRTIO \
     -e VIRTIO_CONSOLE \
-    -e VIRTIO_MMIO \
+    -e VIRTIO_PCI \
+    -d VIRTIO_PCI_LEGACY \
     -e VIRTIO_NET \
     `# --- vsock (guest<->host IPC) ---` \
     -e VSOCKETS \
@@ -179,7 +184,7 @@ RUN ./scripts/config \
 RUN make olddefconfig
 
 RUN ok=true; \
-    for opt in ACPI ACPI_REDUCED_HARDWARE_ONLY PCI TUN VIRTIO_NET VIRTIO_MMIO NET_SCH_NETEM VSOCKETS VIRTIO_VSOCKETS VIRTIO_BLK EXT4_FS EROFS_FS OVERLAY_FS BLOCK SHMEM MEMFD_CREATE ADVISE_SYSCALLS TMPFS HIGH_RES_TIMERS \
+    for opt in ACPI ACPI_REDUCED_HARDWARE_ONLY PCI PCI_MSI PCI_MMCONFIG TUN VIRTIO_NET VIRTIO_PCI NET_SCH_NETEM VSOCKETS VIRTIO_VSOCKETS VIRTIO_BLK EXT4_FS EROFS_FS OVERLAY_FS BLOCK SHMEM MEMFD_CREATE ADVISE_SYSCALLS TMPFS HIGH_RES_TIMERS \
                NETFILTER NF_CONNTRACK NF_NAT NETFILTER_XTABLES NETFILTER_XTABLES_LEGACY NETFILTER_XT_TARGET_MASQUERADE \
                IP_NF_IPTABLES IP_NF_IPTABLES_LEGACY IP_NF_FILTER IP_NF_NAT NF_TABLES NF_TABLES_IPV4 NFT_COMPAT NFT_NAT NFT_MASQ \
                NETFILTER_XT_MATCH_CONNTRACK NETFILTER_XT_MATCH_STATE NETFILTER_XT_MATCH_LIMIT NETFILTER_XT_MATCH_RECENT \
@@ -189,7 +194,7 @@ RUN ok=true; \
                VIRTIO_BALLOON PAGE_REPORTING; do \
         grep -q "CONFIG_${opt}=y" .config || { echo "FAIL: CONFIG_${opt} not built-in"; ok=false; }; \
     done; \
-    for opt in MODULES X86_MPPARSE VIRTIO_MMIO_CMDLINE_DEVICES; do \
+    for opt in MODULES X86_MPPARSE VIRTIO_MMIO VIRTIO_PCI_LEGACY; do \
         grep -q "CONFIG_${opt}=y" .config && { echo "FAIL: CONFIG_${opt} should be disabled"; ok=false; } || true; \
     done; \
     $ok

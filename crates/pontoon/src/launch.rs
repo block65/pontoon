@@ -600,11 +600,12 @@ pub fn check_links(project: &Project, launching: &[String], verb: &str) -> Resul
     Ok(())
 }
 
-/// The vsock CID in a QEMU argv.
+/// The vsock CID in a QEMU argv: of a `vhost-vsock-pci`, or of the
+/// `vhost-vsock-device` a VM started by an earlier pontoon still has.
 #[must_use]
 pub fn guest_cid(argv: &[String]) -> Option<i64> {
     argv.iter()
-        .filter(|arg| arg.starts_with("vhost-vsock-device"))
+        .filter(|arg| arg.starts_with("vhost-vsock-pci") || arg.starts_with("vhost-vsock-device"))
         .flat_map(|arg| arg.split(','))
         .find_map(|opt| opt.strip_prefix("guest-cid="))
         .and_then(|cid| cid.parse().ok())
@@ -1055,17 +1056,21 @@ mod tests {
         let argv = words(&[
             "qemu",
             "-device",
-            "virtio-net-device,netdev=net0",
+            "virtio-net-pci,netdev=net0",
             "-device",
-            "vhost-vsock-device,guest-cid=12",
+            "vhost-vsock-pci,guest-cid=12",
         ]);
         assert_eq!(guest_cid(&argv), Some(12));
         assert_eq!(
             guest_cid(&words(&[
                 "qemu",
                 "-device",
-                "vhost-vsock-device,guest-cid=x"
+                "vhost-vsock-device,guest-cid=9"
             ])),
+            Some(9)
+        );
+        assert_eq!(
+            guest_cid(&words(&["qemu", "-device", "vhost-vsock-pci,guest-cid=x"])),
             None
         );
         assert_eq!(guest_cid(&words(&["qemu"])), None);

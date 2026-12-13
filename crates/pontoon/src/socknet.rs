@@ -424,7 +424,7 @@ mod tests {
             "-netdev",
             "dgram,id=net1,local.type=unix",
             "-device",
-            "virtio-net-device,netdev=net1",
+            "virtio-net-pci,netdev=net1",
         ]
         .iter()
         .map(|word| (*word).to_owned())
