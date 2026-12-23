@@ -526,6 +526,23 @@ fn layer_names(svc: &Map) -> Vec<String> {
     }
 }
 
+/// The context file that records what the binaries pontoon builds were built
+/// from. No image gets it.
+const EMBEDDED_SOURCES: &str = "embedded-sources";
+
+/// A digest of the embedded sources of the guest agent and of each of
+/// `programs`, a line each. The context holds the binaries a build left in
+/// the build directory, which say nothing of the pontoon that will build
+/// next; with this, a context of a pontoon whose sources differ is another
+/// context, and its initrd out of date.
+fn embedded_sources(programs: &[&'static Program]) -> Source {
+    let mut text = format!("pontoon-agent {}\n", assets::digest(AGENT_CONTEXT));
+    for program in programs {
+        let _ = writeln!(text, "{} {}", program.name, assets::digest(program.context));
+    }
+    Source::Text(text)
+}
+
 /// Plan `vm`'s build context: every layer resolved, every file it copies found.
 ///
 /// `agent` is the guest agent binary the context will copy in.
@@ -627,6 +644,7 @@ pub fn plan(compose: &Compose, vm: &str, env: &Environ, agent: &Path) -> Result<
         dest,
         executable,
     }));
+    files.push((EMBEDDED_SOURCES.to_owned(), embedded_sources(&programs)));
     let base = base_of(compose, vm, svc, &pins)?;
     let locked = crate::imagelock::read(build_dir);
     Ok(BuildContext {

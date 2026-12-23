@@ -6,13 +6,11 @@
 //! so a pontoon whose kernel definition changed boots a kernel built from it,
 //! never one left by an earlier pontoon.
 
-use std::fmt::Write as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result};
-use sha2::{Digest as _, Sha256};
 
 use crate::assets::{self, KERNEL_CONTEXT};
 use crate::compose::Compose;
@@ -59,24 +57,10 @@ pub fn version(path: &std::path::Path) -> Option<(u32, u32)> {
     Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
 
-/// The digest of the embedded kernel build definition: every file's path,
-/// mode and contents. 16 hex digits, enough to tell definitions apart.
+/// The digest of the embedded kernel build definition.
 #[must_use]
 pub fn definition_key() -> String {
-    let mut digest = Sha256::new();
-    for (path, asset) in assets::under(KERNEL_CONTEXT) {
-        digest.update(path.as_bytes());
-        digest.update([0]);
-        digest.update(asset.mode.to_le_bytes());
-        digest.update((asset.data.len() as u64).to_le_bytes());
-        digest.update(asset.data);
-    }
-    digest.finalize()[..8]
-        .iter()
-        .fold(String::with_capacity(16), |mut out, byte| {
-            let _ = write!(out, "{byte:02x}");
-            out
-        })
+    assets::digest(KERNEL_CONTEXT)
 }
 
 /// The directory the kernels of every definition are cached in.

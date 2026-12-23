@@ -40,7 +40,9 @@ if [ -n "$tar" ]; then
   exit
 fi
 mkdir -p "$dest"
-if [ -f "$ctx/Cargo.toml" ]; then
+if grep -qs '^name = "pontoon-proxy"' "$ctx/Cargo.toml"; then
+  printf proxy > "$dest/pontoon-proxy"
+elif [ -f "$ctx/Cargo.toml" ]; then
   (cd "$ctx" && find . -type f -exec stat -c '%a %n' {} + | sort) > "$FAKE_DOCKER_DIR/agent-context"
   printf agent > "$dest/pontoon-agent"
 elif grep -q tinyconfig "$ctx/Dockerfile"; then
@@ -1083,4 +1085,45 @@ fn a_build_waits_for_another_of_the_same_project() {
     std::io::Read::read_to_string(&mut said, &mut rest).unwrap();
     assert!(child.wait().unwrap().success(), "{rest}");
     assert!(fixture.build_dir().join("initrd-vm.gz").is_file());
+}
+
+/// An initrd holds the guest agent, and the proxy when a layer names it,
+/// built from the sources this pontoon embeds: one whose context records
+/// other sources, as an earlier pontoon's does, is out of date.
+#[test]
+fn an_initrd_is_out_of_date_once_pontoons_own_sources_change() {
+    let fixture = Fixture::new(
+        "\
+services:
+  plain: {layers: [base]}
+  proxied: {layers: [base, http-proxy]}
+",
+    );
+    let output = fixture.build(&["build"], &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let agent = pontoon::assets::digest(pontoon::assets::AGENT_CONTEXT);
+    let proxy = pontoon::assets::digest(pontoon::assets::PROXY_CONTEXT);
+    let recorded = |vm: &str| {
+        fs::read_to_string(
+            fixture
+                .build_dir()
+                .join(format!("ctx-{vm}/embedded-sources")),
+        )
+    };
+    assert_eq!(
+        recorded("plain").unwrap(),
+        format!("pontoon-agent {agent}\n")
+    );
+    assert_eq!(
+        recorded("proxied").unwrap(),
+        format!("pontoon-agent {agent}\npontoon-proxy {proxy}\n")
+    );
+    assert_eq!(fixture.unbuilt(&["plain", "proxied"]), Vec::<String>::new());
+
+    fs::write(
+        fixture.build_dir().join("ctx-plain/embedded-sources"),
+        "pontoon-agent 0123456789abcdef\n",
+    )
+    .unwrap();
+    assert_eq!(fixture.unbuilt(&["plain", "proxied"]), ["plain"]);
 }

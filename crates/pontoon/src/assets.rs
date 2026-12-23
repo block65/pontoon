@@ -1,11 +1,13 @@
 //! Files pontoon carries in its binary: the stdlib profile, the kernel's
 //! Dockerfile, and the sources of the guest agent and the export proxy.
 
+use std::fmt::Write as _;
 use std::io::Write as _;
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use sha2::{Digest as _, Sha256};
 
 /// One embedded file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +49,26 @@ pub fn under(dir: &str) -> impl Iterator<Item = (&'static str, &'static Asset)> 
     ASSETS
         .iter()
         .filter_map(move |asset| Some((asset.path.strip_prefix(&prefix)?, asset)))
+}
+
+/// A digest of the embedded files under `dir`: every file's path, mode and
+/// contents. 16 hex digits, enough to tell one pontoon's from another's.
+#[must_use]
+pub fn digest(dir: &str) -> String {
+    let mut digest = Sha256::new();
+    for (path, asset) in under(dir) {
+        digest.update(path.as_bytes());
+        digest.update([0]);
+        digest.update(asset.mode.to_le_bytes());
+        digest.update((asset.data.len() as u64).to_le_bytes());
+        digest.update(asset.data);
+    }
+    digest.finalize()[..8]
+        .iter()
+        .fold(String::with_capacity(16), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
 }
 
 impl Asset {
