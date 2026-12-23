@@ -6,7 +6,8 @@ mod fake_agent;
 use std::fs;
 use std::io::Write as _;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::sync::mpsc;
 
 use fake_agent::{FakeAgent, exit, frame};
 use pontoon::agent_proto::{EXIT_CODE, EXIT_FAILED, STDERR, STDOUT};
@@ -35,17 +36,21 @@ impl Fixture {
         self.dir.path().join("run/pontoon/demo/vm")
     }
 
-    fn pontoon(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_pontoon"))
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pontoon"));
+        command
             .args(["-p", "demo"])
             .args(args)
             .current_dir(self.dir.path())
             .env_remove("PONTOON_PROJECT_NAME")
             .env("XDG_RUNTIME_DIR", self.dir.path().join("run"))
             .env("XDG_STATE_HOME", self.dir.path().join("state"))
-            .env("XDG_CONFIG_HOME", self.dir.path().join("config"))
-            .output()
-            .unwrap()
+            .env("XDG_CONFIG_HOME", self.dir.path().join("config"));
+        command
+    }
+
+    fn pontoon(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
     }
 }
 
@@ -117,6 +122,35 @@ fn exec_fails_with_255_when_the_command_cannot_run() {
         stderr(&output).contains("unknown VM 'nope'"),
         "{}",
         stderr(&output)
+    );
+}
+
+#[test]
+fn exec_ends_quietly_when_its_output_is_no_longer_read() {
+    let fixture = Fixture::new();
+    let (closed, reader_closed) = mpsc::channel::<()>();
+    let _agent = FakeAgent::start(
+        &fixture.vm_dir().join("agent.sock"),
+        Box::new(move |conn, _, _| {
+            reader_closed.recv().unwrap();
+            // pontoon stops reading at its first failed write.
+            let _ = conn.write_all(&frame(STDOUT, b"line\n").repeat(1000));
+            let _ = conn.write_all(&exit(EXIT_CODE, 0, b""));
+        }),
+    );
+    let mut child = fixture
+        .command(&["exec", "vm", "yes"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // As `pontoon exec vm yes | head` once head has what it wants.
+    drop(child.stdout.take());
+    closed.send(()).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(
+        (output.status.code(), stderr(&output).as_str()),
+        (Some(0), "")
     );
 }
 

@@ -111,6 +111,8 @@ pub fn guest_command(words: &[OsString]) -> Vec<u8> {
 struct Terminal {
     stdout: Option<Escaper>,
     stderr: Option<Escaper>,
+    /// Whether a write found nobody reading any more, as under `| head`.
+    reader_gone: bool,
 }
 
 impl Terminal {
@@ -118,27 +120,31 @@ impl Terminal {
         Self {
             stdout: io::stdout().is_terminal().then(Escaper::default),
             stderr: io::stderr().is_terminal().then(Escaper::default),
+            reader_gone: false,
         }
     }
 
-    fn write(stream: Stream, data: &[u8]) -> io::Result<()> {
-        match stream {
+    fn write(&mut self, stream: Stream, data: &[u8]) -> io::Result<()> {
+        let written = match stream {
             Stream::Stdout => {
                 let mut out = io::stdout().lock();
-                out.write_all(data)?;
-                out.flush()
+                out.write_all(data).and_then(|()| out.flush())
             }
             Stream::Stderr => io::stderr().lock().write_all(data),
+        };
+        if let Err(error) = &written {
+            self.reader_gone |= error.kind() == io::ErrorKind::BrokenPipe;
         }
+        written
     }
 
     /// Write out what the escapers held back for a following piece.
     fn finish(&mut self) -> io::Result<()> {
-        if let Some(escaper) = &mut self.stdout {
-            Self::write(Stream::Stdout, escaper.finish().as_bytes())?;
+        if let Some(held) = self.stdout.as_mut().map(Escaper::finish) {
+            self.write(Stream::Stdout, held.as_bytes())?;
         }
-        if let Some(escaper) = &mut self.stderr {
-            Self::write(Stream::Stderr, escaper.finish().as_bytes())?;
+        if let Some(held) = self.stderr.as_mut().map(Escaper::finish) {
+            self.write(Stream::Stderr, held.as_bytes())?;
         }
         Ok(())
     }
@@ -150,9 +156,9 @@ impl OutputSink for Terminal {
             Stream::Stdout => &mut self.stdout,
             Stream::Stderr => &mut self.stderr,
         };
-        match escaper {
-            Some(escaper) => Self::write(stream, escaper.feed(data).as_bytes()),
-            None => Self::write(stream, data),
+        match escaper.as_mut().map(|escaper| escaper.feed(data)) {
+            Some(text) => self.write(stream, text.as_bytes()),
+            None => self.write(stream, data),
         }
     }
 }
@@ -168,6 +174,11 @@ fn run(args: &ExecArgs, project: &Project) -> Result<i32> {
     let mut terminal = Terminal::new();
     let status = guest.exec(&command, &mut terminal, &Timeouts::default());
     let flushed = terminal.finish();
+    // Whoever reads the output stopped reading: nothing is left to tell them,
+    // as `logs` and `flows` take it.
+    if terminal.reader_gone {
+        return Ok(0);
+    }
     let status = status?;
     flushed.context("cannot write output")?;
     Ok(status)
