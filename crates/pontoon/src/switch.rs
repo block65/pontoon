@@ -783,6 +783,10 @@ fn run(args: &[OsString]) -> Result<()> {
             Gateway::start(subnet, ports.len(), policy, options.mtu).map(Box::new)
         })
         .transpose()?;
+    if options.segment.is_some() {
+        // Before the lock, by which an attach finds the switch to signal.
+        on_hangup()?;
+    }
     // Locked only now, so a launch waiting on the lock fails when the gateway does.
     let Some(_lock) = lock(&files.pid)? else {
         bail!("another switch holds {}", files.pid.display());
@@ -797,7 +801,6 @@ fn run(args: &[OsString]) -> Result<()> {
     let mut isolation = None;
     let mut modified = None;
     if let Some(segment) = &options.segment {
-        on_hangup()?;
         modified = registry_modified(segment);
         isolation = Some(load_segment(segment, options.mtu, &mut ports, fixed));
     }

@@ -574,3 +574,49 @@ fn a_running_switch_is_found_though_an_allowed_name_no_longer_resolves() {
     child.wait().unwrap();
     assert_eq!(found, i32::try_from(child.id()).ok());
 }
+
+#[test]
+fn a_segment_s_switch_takes_a_hangup_from_the_moment_it_holds_its_lock() {
+    use std::io::BufRead as _;
+
+    // A few times, for a switch that is slow to reach its lock. Each takes
+    // up to the switch's tick: a hangup that arrives before the switch
+    // waits is seen when that wait ends.
+    for round in 0..3 {
+        let dir = tempfile::tempdir().unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_pontoon"))
+            .args(["__switch", "test", "seg"])
+            .arg(dir.path())
+            .arg("--segment")
+            .arg(dir.path().join("registry"))
+            .args(["web", "10.40.0.1:80", "52:54:00:00:00:01", "--"])
+            .arg(dir.path().join("proxy.sock"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = i32::try_from(child.id()).unwrap();
+        let pidfile = dir.path().join("seg.pid");
+        let deadline = Instant::now() + WAIT;
+        // As an attach finds the switch to tell it of a new port.
+        while pontoon::vmstate::lock_holder(&pidfile) != Some(pid) {
+            assert!(Instant::now() < deadline, "the switch never took its lock");
+            std::hint::spin_loop();
+        }
+        // SAFETY: kill takes plain integers; the process is this test's child.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGHUP) }, 0);
+
+        let reloaded = std::io::BufReader::new(child.stderr.take().unwrap())
+            .lines()
+            .map_while(Result::ok)
+            .any(|line| line.ends_with(" attachments"));
+
+        child.kill().ok();
+        let status = child.wait().unwrap();
+        assert!(
+            reloaded,
+            "round {round}: the hangup ended the switch ({status}) instead of reloading it"
+        );
+    }
+}
