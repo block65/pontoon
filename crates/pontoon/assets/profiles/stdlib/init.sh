@@ -111,23 +111,67 @@ echo "0 2147483647" > /proc/sys/net/ipv4/ping_group_range
 mkdir -p /mnt/share
 mount -t 9p -o trans=virtio,version=9p2000.L hostshare /mnt/share 2>/dev/null || true
 
+# Whether directory $1 holds nothing but lost+found.
+holds_only_lost_found() {
+    for entry in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+        if { [ -e "$entry" ] || [ -L "$entry" ]; } && [ "$entry" != "$1/lost+found" ]; then
+            return 1
+        fi
+    done
+}
+
+# Seed the volume mounted at $1 from the image's directory $2 while it holds
+# nothing but lost+found. $3 is how tar unpacks into it; with $4 the volume's
+# root takes the directory's owner and mode.
+#
+# The copy lands in .pontoon-seeding, which becomes .pontoon-seeded once it
+# is whole, and only then is moved into place. So a boot that fails or is cut
+# short while copying copies afresh, one cut short while moving goes on
+# moving, and neither leaves a volume taken as seeded. Both names are
+# pontoon's own: nothing else in the volume is removed or replaced.
+seed_tree() {
+    copying="$1/.pontoon-seeding"
+    copied="$1/.pontoon-seeded"
+    rm -rf "$copying" || return 1
+    if [ ! -d "$copied" ]; then
+        { [ -d "$2" ] && holds_only_lost_found "$1"; } || return 0
+        mkdir "$copying" || return 1
+        # A pipeline's status is its last command's, so the first tar
+        # leaves a file to say it failed.
+        rm -f /run/pontoon-seed-failed
+        { tar -C "$2" -cf - . || : > /run/pontoon-seed-failed; } | tar -C "$copying" "$3" - || return 1
+        [ ! -e /run/pontoon-seed-failed ] || return 1
+        mv "$copying" "$copied" || return 1
+    fi
+    # From the directory itself: busybox tar leaves the mode of the
+    # directory it unpacks into alone.
+    if [ -n "$4" ] && [ -d "$2" ]; then
+        chown "$(stat -c %u:%g "$2")" "$1" && chmod "$(stat -c %a "$2")" "$1" || return 1
+    fi
+    for entry in "$copied"/* "$copied"/.[!.]* "$copied"/..?*; do
+        { [ -e "$entry" ] || [ -L "$entry" ]; } || continue
+        placed="$1/${entry##*/}"
+        if [ -e "$placed" ] || [ -L "$placed" ]; then
+            # Written to the volume since the copy: the volume's is kept.
+            rm -rf "$entry" || return 1
+        else
+            mv "$entry" "$placed" || return 1
+        fi
+    done
+    rmdir "$copied"
+}
+
 # A volume still empty takes what the image holds at its target before it
 # covers it, as a Docker named volume does, so one mounted over a home
 # directory keeps the image's dotfiles. It is filled through a mount of its
 # own, since the target's contents are hidden once the volume is on it.
 seed_volume() {
-    tag="$1"
-    dir="$2"
-    [ -d "$dir" ] || return 0
     mkdir -p /run/pontoon-seed
-    mount -t 9p -o trans=virtio,version=9p2000.L,rw "$tag" /run/pontoon-seed || return 1
+    mount -t 9p -o trans=virtio,version=9p2000.L,rw "$1" /run/pontoon-seed || return 1
     seeded=0
     # tar -o: the volume's files are the host user's whatever the guest
     # asks, so ownership is not carried over; GNU cp -a would fail on it.
-    if [ -n "$(ls -A /run/pontoon-seed)" ] \
-        || tar -C "$dir" -cf - . | tar -C /run/pontoon-seed -xof -; then
-        seeded=1
-    fi
+    seed_tree /run/pontoon-seed "$2" -xof "" && seeded=1
     umount /run/pontoon-seed
     [ "$seeded" = 1 ]
 }
@@ -168,38 +212,14 @@ disk_with_serial() {
     return 1
 }
 
-# Whether directory $1 holds nothing but lost+found.
-holds_only_lost_found() {
-    for entry in "$1"/* "$1"/.[!.]* "$1"/..?*; do
-        if { [ -e "$entry" ] || [ -L "$entry" ]; } && [ "$entry" != "$1/lost+found" ]; then
-            return 1
-        fi
-    done
-}
-
-# Seed disk volume $1, mounted at /run/pontoon-seed, from $2 while it holds
-# nothing but lost+found, owners and modes kept, the volume's root taking
-# the directory's. The copy lands in .pontoon-seeding and is moved into
-# place, so a boot cut short mid-copy leaves a volume seeded again next boot.
+# Seed disk volume $1, mounted at /run/pontoon-seed, from $2, owners and
+# modes kept.
 seed_disk() {
-    root=/run/pontoon-seed
-    staging="$root/.pontoon-seeding"
-    mkdir -p "$root"
-    mount -t ext4 -o noatime "$1" "$root" || return 1
-    rm -rf "$staging"
-    seeded=1
-    if [ -d "$2" ] && holds_only_lost_found "$root"; then
-        seeded=0
-        if mkdir "$staging" && tar -C "$2" -cf - . | tar -C "$staging" -xpf -; then
-            for entry in "$staging"/* "$staging"/.[!.]* "$staging"/..?*; do
-                if [ -e "$entry" ] || [ -L "$entry" ]; then mv "$entry" "$root/" || break; fi
-            done
-            chown "$(stat -c %u:%g "$staging")" "$root" \
-                && chmod "$(stat -c %a "$staging")" "$root" \
-                && rmdir "$staging" && seeded=1
-        fi
-    fi
-    umount "$root"
+    mkdir -p /run/pontoon-seed
+    mount -t ext4 -o noatime "$1" /run/pontoon-seed || return 1
+    seeded=0
+    seed_tree /run/pontoon-seed "$2" -xpf own && seeded=1
+    umount /run/pontoon-seed
     [ "$seeded" = 1 ]
 }
 
