@@ -680,6 +680,22 @@ fn an_unset_gateway_on_a_later_network_keeps_the_default_route() {
 }
 
 #[test]
+fn a_capture_s_snaplen_fits_a_pcap_header() {
+    let yml = |snaplen: u64| {
+        format!(
+            "networks: {{lan: }}\nservices:\n  vm:\n    layers: [base]\n    \
+             networks: {{lan: {{capture: {{snaplen: {snaplen}}}}}}}\n"
+        )
+    };
+    let most = u64::from(u32::MAX);
+    load(&yml(most)).unwrap();
+    assert_eq!(
+        error(&yml(most + 1)),
+        "vm: networks.lan.capture.snaplen must be a number of bytes from 1 to 4294967295, got 4294967296"
+    );
+}
+
+#[test]
 fn a_vm_takes_one_gateway() {
     let yml = "networks:\n  a: {subnet: 10.1.0.0/24}\n  b: {subnet: 10.2.0.0/24}\n\
                services:\n  vm:\n    layers: [base]\n    networks:\n      \

@@ -1145,7 +1145,8 @@ pub fn reject_masquerade(services: &Map) -> Result<()> {
 /// Normalise each attachment's `capture` to `{snaplen: BYTES | null}`, or drop it when off.
 ///
 /// # Errors
-/// A capture that is not true, false or `{snaplen}`, or a snaplen that is not a positive integer.
+/// A capture that is not true, false or `{snaplen}`, or a snaplen that is
+/// not a whole number of bytes a pcap header can hold, from 1.
 pub fn captures(services: &mut Map) -> Result<()> {
     for (vm, svc) in services.iter_mut() {
         let vm = vm.to_text();
@@ -1182,7 +1183,8 @@ pub fn captures(services: &mut Map) -> Result<()> {
                     ..
                 })) if *bytes >= 1 => Node::int(*bytes),
                 Some(other) => bail!(
-                    "{place}.snaplen must be a positive number of bytes, got {}",
+                    "{place}.snaplen must be a number of bytes from 1 to {}, got {}",
+                    u32::MAX,
                     other.repr()
                 ),
             };

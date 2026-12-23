@@ -1,5 +1,5 @@
 {
   "error": [
-    "error: vm: networks.lan.capture.snaplen must be a positive number of bytes, got 0"
+    "error: vm: networks.lan.capture.snaplen must be a number of bytes from 1 to 4294967295, got 0"
   ]
 }
