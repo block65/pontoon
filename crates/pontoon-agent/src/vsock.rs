@@ -217,10 +217,14 @@ pub fn relay(tcp: TcpStream, vsock: Stream) {
     let (Ok(tcp_out), Ok(vsock_in)) = (tcp.try_clone(), vsock.try_clone()) else {
         return;
     };
-    let upstream = thread::spawn(move || {
+    // A thread that cannot start drops the connection; thread::spawn would
+    // panic, and the agent aborts on a panic.
+    let Ok(upstream) = thread::Builder::new().spawn(move || {
         let _ = io::copy(&mut &tcp, &mut &vsock);
         let _ = vsock.shutdown_write();
-    });
+    }) else {
+        return;
+    };
     let _ = io::copy(&mut &vsock_in, &mut &tcp_out);
     let _ = tcp_out.shutdown(Shutdown::Write);
     let _ = upstream.join();

@@ -2,7 +2,7 @@
 //! a guest TCP port, and the agent relays the connection to it on the
 //! guest's loopback, where a dev server listening on 127.0.0.1 is reached.
 
-use std::io::Write;
+use std::io::{self, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::thread;
 use std::time::Duration;
@@ -14,6 +14,8 @@ use crate::vsock::{Listener, Stream, relay};
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long connecting to the guest port may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long to wait after a failed accept before the next.
+const ACCEPT_RETRY: Duration = Duration::from_millis(100);
 
 /// Serve forwarded connections in the background. A VM without a vsock
 /// device has none to serve, and the agent goes on without.
@@ -27,22 +29,38 @@ pub fn spawn() {
     let Ok(listener) = Listener::bind(FORWARD_PORT) else {
         return;
     };
-    thread::spawn(move || {
+    let serve_all = move || {
         // The serial port signals connection changes with SIGIO, which the
         // main thread blocks to read from a signalfd. A thread that left it
         // unblocked would take it and die of it, and the agent with it. The
         // connection threads, and theirs, inherit this mask.
         block_sigio();
-        while let Ok((stream, cid)) = listener.accept() {
+        loop {
+            let (stream, cid) = next_connection(|| listener.accept());
             // Only the host publishes; vhost-vsock routes nothing else here,
             // and anything claiming another CID is dropped unanswered.
             if cid != libc::VMADDR_CID_HOST {
                 continue;
             }
             let allowed = allowed.clone();
-            thread::spawn(move || serve(stream, &allowed));
+            // A thread that cannot start drops the connection: the host sees
+            // it close, and the agent, which a panic would abort, goes on.
+            let _ = thread::Builder::new().spawn(move || serve(stream, &allowed));
         }
-    });
+    };
+    let _ = thread::Builder::new().spawn(serve_all);
+}
+
+/// The next connection `accept` gives, trying again after each failure: out
+/// of descriptors, or a connection reset before it was taken, the listener
+/// itself is fine.
+fn next_connection<C>(mut accept: impl FnMut() -> io::Result<C>) -> C {
+    loop {
+        match accept() {
+            Ok(connection) => return connection,
+            Err(_) => thread::sleep(ACCEPT_RETRY),
+        }
+    }
 }
 
 fn block_sigio() {
@@ -107,5 +125,17 @@ mod tests {
         );
         assert!(published("console=ttyS0 pontoon.portsx=1 xpontoon.ports=2").is_empty());
         assert_eq!(published("pontoon.ports=80,x,70000,443"), [80, 443]);
+    }
+
+    #[test]
+    fn forwarding_goes_on_after_an_accept_fails() {
+        let mut results = vec![
+            Ok(7),
+            Err(io::Error::from_raw_os_error(libc::ECONNABORTED)),
+            Err(io::Error::from_raw_os_error(libc::EMFILE)),
+        ];
+        // INVARIANT: the third result is Ok, so no fourth is asked for.
+        assert_eq!(next_connection(|| results.pop().unwrap()), 7);
+        assert!(results.is_empty());
     }
 }
