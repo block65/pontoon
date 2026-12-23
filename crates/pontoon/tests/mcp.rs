@@ -5,6 +5,7 @@ mod fake_agent;
 
 use std::fs;
 use std::io::Write as _;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -69,6 +70,11 @@ impl Fixture {
 
     /// Send `messages`, one per line, close stdin, and collect what the server answered.
     fn session(&self, messages: &[Value]) -> Session {
+        self.session_with(messages, &[])
+    }
+
+    /// As [`Fixture::session`], the server run with `env` as well.
+    fn session_with(&self, messages: &[Value], env: &[(&str, &str)]) -> Session {
         let mut child = Command::new(env!("CARGO_BIN_EXE_pontoon"))
             .args(["-p", "demo", "mcp"])
             .current_dir(self.dir.path())
@@ -76,6 +82,7 @@ impl Fixture {
             .env("XDG_RUNTIME_DIR", self.dir.path().join("run"))
             .env("XDG_STATE_HOME", self.dir.path().join("state"))
             .env("XDG_CONFIG_HOME", self.dir.path().join("config"))
+            .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -385,6 +392,52 @@ fn range_status_and_vm_logs_read_the_host_side() {
     assert!(session.text(3, false).starts_with("no log for b at "));
     let helo: Value = serde_json::from_str(&session.text(4, false)).unwrap();
     assert_eq!(helo["vms"], "0/2 running");
+}
+
+/// A `docker` that records each run and fails it, saying so on both its outputs.
+const FAILING_DOCKER: &str = "#!/bin/sh\necho \"$*\" >> \"$FAKE_DOCKER_LOG\"\necho docker stdout\necho docker stderr >&2\nexit 1\n";
+
+#[test]
+fn range_up_and_vm_restart_build_what_is_missing_as_up_and_restart_do() {
+    let fixture = Fixture::new();
+    let bin = fixture.dir.path().join("fakebin");
+    fs::create_dir(&bin).unwrap();
+    fs::write(bin.join("docker"), FAILING_DOCKER).unwrap();
+    fs::set_permissions(bin.join("docker"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let log = fixture.dir.path().join("docker.log");
+    // An empty cache: no kernel is built yet.
+    let cache = fixture.dir.path().join("cache");
+    let session = fixture.session_with(
+        &[
+            call(1, "range_up", json!({})),
+            call(2, "vm_restart", json!({"vm": "a"})),
+        ],
+        &[
+            ("PATH", &path),
+            ("FAKE_DOCKER_LOG", log.to_str().unwrap()),
+            ("XDG_CACHE_HOME", cache.to_str().unwrap()),
+        ],
+    );
+
+    // The build is tried, and its failure and what was said before it are the call's result.
+    for (id, verb) in [(1, "up"), (2, "restart")] {
+        let text = session.text(id, true);
+        assert!(text.starts_with("error: building the kernel: "), "{text}");
+        assert!(
+            text.contains(&format!("\n{verb}: no kernel built yet; building it\n")),
+            "{text}"
+        );
+    }
+    assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 2);
+    // Docker's own output is the server's stderr, never its stdout, which
+    // carries only replies (each line of it parsed as one above).
+    assert_eq!(session.stderr.matches("docker stdout\n").count(), 2);
+    assert_eq!(session.stderr.matches("docker stderr\n").count(), 2);
 }
 
 #[test]

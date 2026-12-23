@@ -251,7 +251,10 @@ fn run(project: &Project, name: &str, args: &Args) -> Result<String> {
     match name {
         "helo" => helo(project),
         "topology_get" => Ok(serde_json::to_string_pretty(&topology(project)?)?),
-        "range_up" => reported(|status| launch::up(project, &[], &caller, status)),
+        "range_up" => reported(|status| {
+            launch::ensure_built(project, &[], "up", &env, status)?;
+            launch::up(project, &[], &caller, status)
+        }),
         "range_down" => reported(|status| {
             lifecycle::down(
                 project,
@@ -271,7 +274,11 @@ fn run(project: &Project, name: &str, args: &Args) -> Result<String> {
         "vm_logs" => logs(project, args),
         "vm_restart" => {
             let vm = find_vm(project, args)?.to_owned();
-            reported(|status| launch::restart(project, &[vm], &caller, status))
+            let vms = [vm];
+            reported(|status| {
+                launch::ensure_built(project, &vms, "restart", &env, status)?;
+                launch::restart(project, &vms, &caller, status)
+            })
         }
         "proxy_flows" => proxy_flows(project, args),
         "proxy_flow" => proxy_flow(project, args),
