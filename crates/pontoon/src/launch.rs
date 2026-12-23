@@ -396,6 +396,7 @@ pub fn restart(
     // Read before stopping, so a source that cannot be read leaves the VMs running.
     let prepared = prepare_secrets(project, &targets, caller.owner)?;
     let running = project.running_vms(&targets)?;
+    check_unclaimed(project, &targets, caller.uid, &running)?;
     crate::lifecycle::sync_guests(project, &running, "restart", status);
     stop_running(&running, "restart", status)?;
     launch(project, &targets, "restart", caller, prepared, status)?;
@@ -643,14 +644,16 @@ pub fn free_cid_base(taken: &[i64], count: i64) -> i64 {
 
 /// The project with a free CID block, when no config or environment sets
 /// its base and none of its VMs runs (`own` is empty): the lowest block
-/// whose CIDs no other QEMU holds. `None` keeps the project's base: a set
-/// one, or the recorded one its running VMs took.
-fn allocate_cids(project: &Project, own: &[i32]) -> Option<Project> {
+/// whose CIDs no other QEMU holds, those of the pids in `stopping` counting
+/// as free. `None` keeps the project's base: a set one, or the recorded one
+/// its running VMs took.
+fn allocate_cids(project: &Project, own: &[(String, i32)], stopping: &[i32]) -> Option<Project> {
     if !project.cid_auto || !own.is_empty() {
         return None;
     }
     let taken: Vec<i64> = qemu_processes()
         .into_iter()
+        .filter(|(pid, _)| !stopping.contains(pid))
         .filter_map(|(_, argv)| guest_cid(&argv))
         .collect();
     let count = i64::try_from(project.compose.services.len()).unwrap_or(i64::MAX);
@@ -667,10 +670,17 @@ fn allocate_cids(project: &Project, own: &[i32]) -> Option<Project> {
 /// was picked free by [`allocate_cids`]. A CID held by one of the project's
 /// own running VMs (`own`) is one that VM took before services moved:
 /// CIDs follow `services` order, so a service added ahead of running VMs
-/// wants a CID one of them still holds, and they restart together.
-fn check_cids(project: &Project, vms: &[String], own: &[(String, i32)]) -> Result<()> {
+/// wants a CID one of them still holds, and they restart together. The CIDs
+/// of the pids in `stopping`, which the launch stops first, count as free.
+fn check_cids(
+    project: &Project,
+    vms: &[String],
+    own: &[(String, i32)],
+    stopping: &[i32],
+) -> Result<()> {
     let in_use: Vec<(i64, i32)> = qemu_processes()
         .into_iter()
+        .filter(|(pid, _)| !stopping.contains(pid))
         .filter_map(|(pid, argv)| Some((guest_cid(&argv)?, pid)))
         .collect();
     let mut lines = Vec::new();
@@ -860,21 +870,18 @@ fn above_stdio(fd: OwnedFd) -> std::io::Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(dup) })
 }
 
-/// Launch `vms` in `depends_on` tiers, each booted and healthy before the next starts.
-fn launch(
+/// Refuse a launch of `vms` that would meet a QEMU already in a VM's place:
+/// one left without its pidfile, or one holding a vsock CID the launch needs.
+/// The QEMUs of `stopping`, which the launch stops first, are taken as gone.
+/// Returns the project with the CID block the launch takes, when it picks one.
+fn check_unclaimed(
     project: &Project,
     vms: &[String],
-    verb: &str,
-    caller: &Caller,
-    prepared: Prepared,
-    status: &mut impl Write,
-) -> Result<()> {
-    if vms.is_empty() {
-        return Ok(());
-    }
-    check_links(project, vms, verb)?;
+    uid: u32,
+    stopping: &[(String, i32)],
+) -> Result<Option<Project>> {
     let orphans: Vec<(String, i32)> = project
-        .orphaned_vms(caller.uid)
+        .orphaned_vms(uid)
         .into_iter()
         .filter(|(vm, _)| vms.contains(vm))
         .collect();
@@ -895,11 +902,29 @@ fn launch(
         bail!(lines.join("\n"));
     }
     let all: Vec<String> = project.compose.service_names().map(str::to_owned).collect();
-    let own: Vec<(String, i32)> = project.running_vms(&all)?;
-    let own_pids: Vec<i32> = own.iter().map(|(_, pid)| *pid).collect();
-    let allocated = allocate_cids(project, &own_pids);
+    let stopping: Vec<i32> = stopping.iter().map(|(_, pid)| *pid).collect();
+    let mut own: Vec<(String, i32)> = project.running_vms(&all)?;
+    own.retain(|(_, pid)| !stopping.contains(pid));
+    let allocated = allocate_cids(project, &own, &stopping);
+    check_cids(allocated.as_ref().unwrap_or(project), vms, &own, &stopping)?;
+    Ok(allocated)
+}
+
+/// Launch `vms` in `depends_on` tiers, each booted and healthy before the next starts.
+fn launch(
+    project: &Project,
+    vms: &[String],
+    verb: &str,
+    caller: &Caller,
+    prepared: Prepared,
+    status: &mut impl Write,
+) -> Result<()> {
+    if vms.is_empty() {
+        return Ok(());
+    }
+    check_links(project, vms, verb)?;
+    let allocated = check_unclaimed(project, vms, caller.uid, &[])?;
     let project = allocated.as_ref().unwrap_or(project);
-    check_cids(project, vms, &own)?;
 
     project.claim(caller.owner)?;
     if allocated.is_some() {

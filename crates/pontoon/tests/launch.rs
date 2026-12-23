@@ -882,6 +882,57 @@ fn a_vm_renamed_while_running_keeps_its_files_until_down_stops_it() {
     range.ok(&["up"], &[]);
 }
 
+fn restart_refused_for_a_held_cid_or_an_orphan_stops_nothing() {
+    let topology = |first: &str| {
+        format!(
+            "vsock: {{cid_base: 7200}}\nservices:\n{first}  a: {{layers: [base], vsock: true}}\n"
+        )
+    };
+    let range = Range::new(&topology(""));
+    range.ok(&["up"], &[]);
+    let pid = range.pid("a");
+    assert!(pid.is_some());
+
+    // A service ahead of a moves it to the next CID, which another QEMU holds.
+    fs::write(
+        range.dir.path().join("pontoon.yml"),
+        topology("  z: {layers: [base]}\n"),
+    )
+    .unwrap();
+    let other = Impostor::start(&["-device", "vhost-vsock-pci,guest-cid=7201"]);
+    std::thread::sleep(Duration::from_millis(100));
+    let out = range.fails(&["restart", "a"], &[]);
+    assert!(
+        out.contains(&format!("a: cid 7201 held by pid {}", other.0.id())),
+        "{out}"
+    );
+    assert_eq!(range.pid("a"), pid, "{out}");
+    drop(other);
+
+    let orphan = Impostor::start(&[
+        "-name",
+        &format!("guest=pontoon.{}.a", range.name),
+        "-pidfile",
+        range.run_dir().join("a/pid").to_str().unwrap(),
+    ]);
+    std::thread::sleep(Duration::from_millis(100));
+    let out = range.fails(&["restart", "a"], &[]);
+    assert!(
+        out.contains(&format!(
+            "a QEMU for a (pid={}) runs without its pidfile",
+            orphan.0.id()
+        )),
+        "{out}"
+    );
+    assert_eq!(range.pid("a"), pid, "{out}");
+    drop(orphan);
+
+    // The CID a itself holds is free once it stops.
+    fs::write(range.dir.path().join("pontoon.yml"), topology("")).unwrap();
+    range.ok(&["restart", "a"], &[]);
+    assert_ne!(range.pid("a"), pid);
+}
+
 fn missing_kernel_or_initrd_is_built_before_anything_runs() {
     let range = Range::new(TOPOLOGY);
     // A docker that fails: the build is attempted, and its failure stops the launch.
@@ -1210,6 +1261,10 @@ const TESTS: &[(&str, fn())] = &[
     (
         "a_vm_renamed_while_running_keeps_its_files_until_down_stops_it",
         a_vm_renamed_while_running_keeps_its_files_until_down_stops_it,
+    ),
+    (
+        "restart_refused_for_a_held_cid_or_an_orphan_stops_nothing",
+        restart_refused_for_a_held_cid_or_an_orphan_stops_nothing,
     ),
     (
         "missing_kernel_or_initrd_is_built_before_anything_runs",
