@@ -355,6 +355,45 @@ fn build_is_a_mapping_and_its_env_a_mapping_of_values() {
     }
 }
 
+#[test]
+fn build_directory_controls_images_and_default_kernel() -> anyhow::Result<()> {
+    let compose = load("build:\n  directory: artifacts\nservices:\n  vm:\n    layers: [base]\n")?;
+    assert_eq!(
+        pontoon::initrd::build_dir(&compose),
+        compose.base.join("artifacts")
+    );
+    assert_eq!(
+        pontoon::initrd::initrd_path(&compose, "vm"),
+        compose.base.join("artifacts/initrd-vm.gz")
+    );
+    assert!(
+        error("build:\n  directory: 42\nservices:\n  vm:\n    layers: [base]\n")
+            .contains("build.directory")
+    );
+    Ok(())
+}
+
+#[test]
+fn an_empty_kernel_is_the_shared_one() {
+    let named = load("services:\n  vm: {layers: [base]}\n").unwrap();
+    let empty = load("defaults: {kernel: ''}\nservices:\n  vm: {layers: [base]}\n").unwrap();
+    assert_eq!(empty.defaults.to_json(), named.defaults.to_json());
+    assert_eq!(empty.kernel_written, None);
+}
+
+#[test]
+fn shares_are_refused_for_mounts() {
+    let out = error("services:\n  vm:\n    layers: [base]\n    shares: {data: /tmp}\n");
+    assert!(
+        out.contains("shares is no longer supported") && out.contains("mounts"),
+        "{out}"
+    );
+}
+
+#[test]
+fn mounts_validate_read_only_and_reject_unknown_options() -> anyhow::Result<()> {
+    let source = tempfile::tempdir()?;
+    let config = |options: &str| {
         format!(
             "services:\n  vm:\n    layers: [base]\n    mounts:\n      - {{source: '{}', target: /data, {options}}}\n",
             source.path().display()

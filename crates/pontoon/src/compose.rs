@@ -359,6 +359,10 @@ impl Compose {
     }
 
     fn normalize_defaults(&mut self) -> Result<()> {
+        // An empty kernel, as an unset `${KERNEL:-}` leaves, names none.
+        if self.defaults.get("kernel").and_then(Node::as_str) == Some("") {
+            self.defaults.remove("kernel");
+        }
         if let Some(kernel) = self.defaults.get_mut("kernel") {
             let Some(rel) = kernel.as_str() else {
                 bail!("defaults.kernel must be a path, got {}", kernel.repr());
