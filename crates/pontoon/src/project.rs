@@ -21,6 +21,8 @@ pub const ENV_PROJECT_NAME: &str = "PONTOON_PROJECT_NAME";
 pub const ENV_CID_BASE: &str = "PONTOON_CID_BASE";
 /// CIDs 0 (hypervisor), 1 (local) and 2 (host) are reserved; guests start at 3.
 pub const VSOCK_CID_BASE: i64 = 3;
+/// The largest CID a guest may have: the one above is the wildcard address.
+pub const VSOCK_CID_MAX: i64 = 0xFFFF_FFFE;
 /// The project's runtime file recording the CID base a launch picked.
 pub const CID_BASE_FILE: &str = "cid_base";
 /// `AF_UNIX` `sun_path` is 108 bytes including the terminating NUL.
@@ -105,7 +107,7 @@ pub fn resolve_project_name(
 /// The project's first vsock CID: `PONTOON_CID_BASE`, then `vsock.cid_base`, then 3.
 ///
 /// # Errors
-/// The value is not an integer of at least 3.
+/// The value is not a whole number of at least 3.
 pub fn resolve_cid_base(env: Option<&str>, vsock: &Node) -> Result<i64> {
     let configured = vsock.as_map().and_then(|vsock| vsock.get("cid_base"));
     let (base, shown) = match (env.filter(|value| !value.is_empty()), configured) {
@@ -140,12 +142,12 @@ fn node_int(node: &Node) -> Option<i64> {
             kind: Kind::Int(value),
             ..
         }) => Some(*value),
-        // REASON: a fractional value drops its fraction, toward zero.
+        // REASON: a whole value within i64's range converts exactly.
         #[allow(clippy::cast_possible_truncation)]
         Node::Scalar(Scalar {
             kind: Kind::Float(value),
             ..
-        }) if value.is_finite() => Some(value.trunc() as i64),
+        }) if value.fract() == 0.0 && value.abs() < 9.0e15 => Some(*value as i64),
         Node::Scalar(Scalar {
             kind: Kind::Bool(value),
             ..
@@ -262,6 +264,14 @@ impl Project {
                 .filter(|base| *base >= VSOCK_CID_BASE)
         {
             cid_base = recorded;
+        }
+        let services = compose.services.len();
+        let last_index = i64::try_from(services.saturating_sub(1)).unwrap_or(i64::MAX);
+        if last_index > VSOCK_CID_MAX - cid_base {
+            bail!(
+                "vsock CID base {cid_base} is too high: the last of {services} services would \
+                 take a CID above {VSOCK_CID_MAX}, the largest"
+            );
         }
         let project = Self {
             name,

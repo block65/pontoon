@@ -124,6 +124,35 @@ fn two_projects_with_identical_topologies_share_nothing() {
 }
 
 #[test]
+fn a_cid_base_is_whole_and_leaves_every_service_a_valid_cid() {
+    let roots = Roots::new();
+    let dir = tempfile::tempdir().unwrap();
+    let error = |vms: &[&str], extra: &str, env: &Environ| {
+        let path = compose_in(dir.path(), vms, extra);
+        format!("{:#}", project(&path, None, env).unwrap_err())
+    };
+    // 0xFFFFFFFF is the wildcard address, so 0xFFFFFFFE is the last a guest may take.
+    let last = "vsock: {cid_base: 4294967294}\n";
+    let path = compose_in(dir.path(), &["a"], last);
+    let only = project(&path, None, &roots.env()).unwrap();
+    assert_eq!(only.cid("a"), Some(4_294_967_294));
+    assert_eq!(
+        error(&["a", "b"], last, &roots.env()),
+        "vsock CID base 4294967294 is too high: the last of 2 services would take a CID above \
+         4294967294, the largest"
+    );
+    let mut env = roots.env();
+    env.set("PONTOON_CID_BASE", "9223372036854775807");
+    assert!(
+        error(&["a", "b"], "", &env).starts_with("vsock CID base 9223372036854775807 is too high"),
+    );
+    assert_eq!(
+        error(&["a"], "vsock: {cid_base: 3.5}\n", &roots.env()),
+        "vsock CID base 3.5 must be an integer >= 3"
+    );
+}
+
+#[test]
 fn overlong_socket_path_is_rejected() {
     let roots = Roots::new();
     let dir = tempfile::tempdir().unwrap();
