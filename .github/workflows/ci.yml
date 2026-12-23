@@ -11,7 +11,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  AGENT: --manifest-path crates/pontoon-agent/Cargo.toml
 
 jobs:
   check:
@@ -20,11 +19,8 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
       - run: cargo fmt --check
-      - run: cargo fmt --check $AGENT
       - run: cargo check -q --locked --all-targets
-      - run: cargo check -q --locked --all-targets $AGENT
       - run: cargo clippy -q --locked --all-targets -- -D warnings
-      - run: cargo clippy -q --locked --all-targets $AGENT -- -D warnings
       # The hostnet tests run pontoon in an unprivileged user and network
       # namespace (unshare -rnm), which Ubuntu's AppArmor refuses by default.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -37,29 +33,32 @@ jobs:
             if [ "$n" -gt 2 ] && [ "$n" -ne 255 ]; then eval "exec $n>&-"; fi
           done
           cargo test -q --locked --all-targets --no-fail-fast
-          cargo test -q --locked --all-targets --no-fail-fast $AGENT
 
-  # The export proxy, its protocol crate and its web UI are outside the
-  # workspace, each resolved from its own manifest and lockfile, so this job
-  # needs none of the workspace's path dependencies.
-  proxy:
+  # The guest agent, the export proxy, its protocol crate and its web UI are
+  # outside the workspace, each resolved from its own manifest and lockfile,
+  # so this job needs none of the workspace's path dependencies.
+  outside-workspace:
     runs-on: ubuntu-latest
     env:
+      AGENT: --manifest-path crates/pontoon-agent/Cargo.toml
       PROXY: --manifest-path crates/pontoon-proxy/Cargo.toml
       PROTO: --manifest-path crates/pontoon-proxy/proto/Cargo.toml
       UI: --manifest-path crates/pontoon-proxy-ui/Cargo.toml
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt --target wasm32-unknown-unknown
+      - run: cargo fmt --check $AGENT
       - run: cargo fmt --check $PROXY
       - run: cargo fmt --check $PROTO
       - run: cargo fmt --check $UI
+      - run: cargo clippy -q --locked --all-targets $AGENT -- -D warnings
       - run: cargo clippy -q --locked --all-targets $PROXY -- -D warnings
       # The protocol crate is a library with no lockfile of its own.
       - run: cargo clippy -q --all-targets $PROTO -- -D warnings
       - run: cargo clippy -q --locked --all-targets $UI --features ssr -- -D warnings
       # The UI's browser half.
       - run: cargo clippy -q --locked --lib $UI --features hydrate --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo test -q --locked --all-targets $AGENT
       - run: cargo test -q --locked $PROXY
       - run: cargo test -q $PROTO
       - run: cargo test -q --locked $UI --features ssr
