@@ -15,8 +15,9 @@
 #          when the registry is down. Tarball URLs in metadata are rewritten
 #          to this server, at NPM_CACHE_URL.
 #   :4874  nodejs.org/dist, for a tool that fetches Node.js itself (proto's
-#          node `dist-url`, nvm's NVM_NODEJS_ORG_MIRROR): every file is kept
-#          for good but the index files, which list new releases.
+#          node `dist-url`, nvm's NVM_NODEJS_ORG_MIRROR): a release's files
+#          are kept for good; the index files, directory listings and the
+#          latest* aliases, which a new release changes, for 10 minutes.
 #
 # Metadata and index files go to a client gzipped if it asks. Both ports
 # speak HTTP/1.1 and, on nginx 1.25.1 or later, cleartext HTTP/2.
@@ -32,9 +33,10 @@
 #   NPM_CACHE_DIR       the cache (/var/cache/npm-cache); mount a disk
 #                       volume ({disk: SIZE}) there, or it lives in RAM and
 #                       ends with the VM
-#   NPM_CACHE_MAX_SIZE  the cache's size (20g), nginx's units; the least
-#                       recently used files go past it, and the Node.js
-#                       releases' share is a quarter of it
+#   NPM_CACHE_MAX_SIZE  the cache's size (20g), a whole number of m or
+#                       g; the least recently used files go past it, the
+#                       Node.js releases having a quarter of it and the
+#                       registry the rest
 #   NPM_CACHE_NAMESERVER  the resolver, else the kernel cmdline's net.dns
 #                       (an egress network's .254), else 1.1.1.1
 #   NPM_CACHE_URL       the registry's URL as clients reach it, for the
@@ -57,11 +59,22 @@ start: |
   nameserver="${NPM_CACHE_NAMESERVER:-$nameserver}"
   dir="${NPM_CACHE_DIR:-/var/cache/npm-cache}"
   size="${NPM_CACHE_MAX_SIZE:-20g}"
-  case "$size" in
-      *[gG]) node_size="$(( ${size%?} * 256 ))m" ;;
-      *[mM]) node_size="$(( ${size%?} / 4 ))m" ;;
-      *) echo "npm-cache: NPM_CACHE_MAX_SIZE is a size in m or g, not $size" >&2; return 1 ;;
+  # In MB, a quarter for the Node.js releases and the rest for the
+  # registry, so the two caches together stay within the size.
+  case "${size%?}" in
+      ""|0*|*[!0-9]*) total= ;;
+      *) case "$size" in
+          *[gG]) total=$(( ${size%?} * 1024 )) ;;
+          *[mM]) total=${size%?} ;;
+          *) total= ;;
+      esac ;;
   esac
+  if [ -z "$total" ] || [ "$total" -lt 4 ]; then
+      echo "npm-cache: NPM_CACHE_MAX_SIZE is a whole number of m or g, as 1536m or 20g, not $size" >&2
+      return 1
+  fi
+  node_size="$(( total / 4 ))m"
+  npm_size="$(( total - total / 4 ))m"
   # The URL goes into nginx's config as written, where a $ names a
   # variable and a space or quote ends the string: it is held to the
   # characters a URL's scheme, host, port and path need.
@@ -98,7 +111,7 @@ start: |
       resolver $nameserver valid=300s ipv6=off;
       client_body_temp_path $dir/tmp/body;
       proxy_temp_path $dir/tmp/proxy;
-      proxy_cache_path $dir/npm levels=1:2 keys_zone=npm:32m max_size=$size inactive=3650d use_temp_path=off;
+      proxy_cache_path $dir/npm levels=1:2 keys_zone=npm:32m max_size=$npm_size inactive=3650d use_temp_path=off;
       proxy_cache_path $dir/node levels=1:2 keys_zone=node:4m max_size=$node_size inactive=3650d use_temp_path=off;
       proxy_http_version 1.1;
       proxy_ssl_server_name on;
@@ -113,7 +126,6 @@ start: |
       proxy_cache_revalidate on;
       proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
       proxy_ignore_headers Cache-Control Expires Set-Cookie Vary;
-      proxy_hide_header Set-Cookie;
       # A request with credentials goes to the upstream and its response to
       # that client alone: the cache keys on the URL, so it would otherwise
       # hand a private package to every VM that asks without them.
@@ -166,10 +178,13 @@ start: |
           proxy_set_header Host \$dist;
           proxy_set_header Accept-Encoding "";
           proxy_cache node;
-          location ~ ^/index\.(json|tab)\$ {
+          # What a release moves: the index files, a directory's listing,
+          # and everything under a latest* alias.
+          location ~ ^/(index\.(json|tab)|latest[^/]*/.*|(.*/)?)\$ {
               proxy_pass https://\$dist/dist\$uri;
               proxy_cache_key \$uri;
               proxy_cache_valid 200 10m;
+              proxy_cache_valid 404 1m;
           }
           location / {
               proxy_pass https://\$dist/dist\$uri;
