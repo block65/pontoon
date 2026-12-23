@@ -31,3 +31,8 @@ tempfile.workspace = true
 [[test]]
 name = "launch"
 harness = false
+
+# As launch does.
+[[test]]
+name = "attach"
+harness = false

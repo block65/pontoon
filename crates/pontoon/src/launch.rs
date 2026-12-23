@@ -886,7 +886,8 @@ fn launch_tiers(
             // pontoon's copy of each end closes once its QEMU holds its own.
             let ends = links.take(project, vm);
             let mut delivery = prepared.remove(vm);
-            crate::attach::attach(project, vm, caller, status)?;
+            // Held until the QEMU has its pidfile, or has failed to start.
+            let _launching = crate::attach::attach(project, vm, caller, status)?;
             let pid = launch_vm(project, vm, &ends, caller.owner, run_as, delivery.as_mut())
                 .with_context(|| format!("launching {vm}"))?;
             if let Some(delivery) = delivery {

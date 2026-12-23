@@ -17,6 +17,12 @@
 //! port. Every lookup the proxy makes is against its registrations, so a
 //! revoked or unknown address is refused, and a proxy that restarts with
 //! none refuses everything until they are given back.
+//!
+//! An attachment is live while its consumer VM's QEMU runs, and from before
+//! it is allocated until that QEMU has started or failed to: the launch holds
+//! [`Launching`] across both, so no other attachment, of the same VM or of
+//! another consumer starting at the same moment, takes its record for one
+//! left behind.
 
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
@@ -62,6 +68,8 @@ const CA_LIMIT: u64 = 64 * 1024;
 const GUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// The bytes of randomness in a sentinel.
 const SENTINEL_BYTES: usize = 24;
+/// The file, beside a consumer VM's pidfile, its launch holds locked.
+const LAUNCH_LOCK: &str = ".launching";
 
 /// One attachment: a consumer VM's port on an export, for one launch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,10 +119,11 @@ pub struct Record {
 }
 
 impl Record {
-    /// Whether the consumer VM it was made for still runs.
+    /// Whether the consumer VM it was made for runs, or is being launched.
     #[must_use]
     pub fn live(&self) -> bool {
-        lock_holder(&self.pidfile).is_some()
+        // In this order: a launch lets go only once its QEMU holds the pidfile.
+        Launching::holds(&self.pidfile) || lock_holder(&self.pidfile).is_some()
     }
 
     /// The record as the registry and the consumer keep it.
@@ -441,7 +450,7 @@ impl Provider {
 
     /// The slot for attachment `id`: the one it holds, unless a live
     /// attachment has taken it since, else the lowest free one. Entries of
-    /// consumers no longer running are dropped on the way.
+    /// consumers neither running nor being launched are dropped on the way.
     fn allocate(&self, registry: &Path, id: &str) -> Option<u32> {
         let existing = read_registry(registry);
         let mut taken = Vec::new();
@@ -647,6 +656,68 @@ fn store(dir: &Path, name: &str, record: &Record, owner: Option<(u32, u32)>) -> 
         .with_context(|| format!("cannot store attachment {name}"))
 }
 
+/// A consumer VM's launch, from before its attachments are allocated until
+/// its QEMU has taken its pidfile or failed to start: while it is held, the
+/// VM's attachments are live.
+///
+/// A `flock` on a file beside the pidfile, which the kernel drops when
+/// pontoon dies. Unlike the lock QEMU takes on its pidfile, it also holds
+/// against this process's own later look, as when one VM has two attachments.
+#[must_use]
+#[derive(Debug)]
+pub struct Launching {
+    _file: std::fs::File,
+}
+
+impl Launching {
+    fn path(pidfile: &Path) -> PathBuf {
+        pidfile.with_file_name(LAUNCH_LOCK)
+    }
+
+    /// Begin the launch of the VM whose pidfile is `pidfile`, waiting for another of it to end.
+    fn begin(pidfile: &Path, owner: Option<(u32, u32)>) -> Result<Self> {
+        if let Some(dir) = pidfile.parent() {
+            ensure_dir(dir, owner)?;
+        }
+        let path = Self::path(pidfile);
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            // Close-on-exec: QEMU and the helpers started meanwhile must not hold it.
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&path)
+            .with_context(|| format!("cannot open {}", path.display()))?;
+        give_to_owner(&path, owner)?;
+        // SAFETY: flock on a descriptor this function owns.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+            bail!(
+                "cannot lock {}: {}",
+                path.display(),
+                std::io::Error::last_os_error()
+            );
+        }
+        Ok(Self { _file: file })
+    }
+
+    /// Whether a launch of the VM whose pidfile is `pidfile` is under way, in any process.
+    fn holds(pidfile: &Path) -> bool {
+        let Ok(file) = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
+            .open(Self::path(pidfile))
+        else {
+            return false;
+        };
+        // Shared, so two lookers never take each other for a launch.
+        // SAFETY: flock on a descriptor this function owns, closed as it returns.
+        let free = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0;
+        !free && std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock
+    }
+}
+
 /// An exclusive lock on a registry, held while it is read and changed.
 struct RegistryLock {
     _file: std::fs::File,
@@ -802,15 +873,24 @@ pub fn output_values(project: &Project, vm: &str) -> Result<Vec<(String, String)
 /// shared project if needed, allocate the port, register it with the proxy,
 /// and put the CA certificate in the VM's share.
 ///
+/// Returns what keeps the attachments live until the VM's QEMU runs: hold it
+/// until the QEMU has taken its pidfile or failed to start. `None` when the
+/// VM lists no attachment.
+///
 /// # Errors
-/// No host configuration, an export that is not defined or not granted, a
-/// sentinel asked for of a credential the profile does not bind,
-/// granted, the shared project failing to start, the segment full, or the
-/// registration failing; whatever was allocated is released.
-pub fn attach(project: &Project, vm: &str, caller: &Caller, status: &mut dyn Write) -> Result<()> {
+/// No host configuration, the VM already running, an export that is not
+/// defined or not granted, a sentinel asked for of a credential the profile
+/// does not bind, the shared project failing to start, the segment full, or
+/// the registration failing; whatever was allocated is released.
+pub fn attach(
+    project: &Project,
+    vm: &str,
+    caller: &Caller,
+    status: &mut dyn Write,
+) -> Result<Option<Launching>> {
     let requests = listed(project, vm);
     if requests.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let env = Environ::from_process();
     let Some(host) = Host::load(&env)? else {
@@ -819,11 +899,16 @@ pub fn attach(project: &Project, vm: &str, caller: &Caller, status: &mut dyn Wri
              $XDG_CONFIG_HOME/pontoon/config.yml, and there is none"
         );
     };
+    let launching = Launching::begin(&project.pid_file(vm)?, caller.owner)?;
+    // Another launch of it finished while this one waited: its records are that QEMU's.
+    if let VmState::Running(pid) = project.vm_state(vm)? {
+        bail!("{vm} is already running (pid={pid})");
+    }
     for request in requests {
         attach_one(project, vm, request, &host, &env, caller, status)
             .with_context(|| format!("{vm}: attachment {}", request.name))?;
     }
-    Ok(())
+    Ok(Some(launching))
 }
 
 fn attach_one(
@@ -1196,7 +1281,7 @@ pub fn revoke(project: &Project, vms: &[String], status: &mut dyn Write) -> Resu
     Ok(())
 }
 
-/// The live attachments of `project`'s exports served by any of `vms`.
+/// The attachments of `project`'s exports served by any of `vms` whose consumers run or are being launched.
 #[must_use]
 pub fn live_consumers(project: &Project, vms: &[String]) -> Vec<Record> {
     let Ok(run_dir) = project.run_dir() else {
@@ -1257,7 +1342,7 @@ pub fn guard_provider(
 }
 
 /// After an export's service launched, give its proxy back every registration
-/// of a consumer still running, and drop the rest.
+/// of a consumer running or being launched, and drop the rest.
 ///
 /// # Errors
 /// `status` cannot be written; a registration that cannot be given back is
