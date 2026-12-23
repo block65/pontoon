@@ -117,6 +117,26 @@ pub fn spawn(argv: &[String], log: &File, pass: Vec<RawFd>, run_as: &RunAs) -> R
         .with_context(|| format!("cannot run {program}"))
 }
 
+/// A reaper thread only waits in the kernel for its child.
+const REAPER_STACK: usize = 32 * 1024;
+
+/// Leave `child` running, and take its exit status when it ends, so it does
+/// not stay a zombie for as long as this process lives: `pontoon mcp` runs
+/// for hours while the QEMUs and helpers it started come and go.
+///
+/// A thread waits on this child alone. Ignoring SIGCHLD, or waiting on any
+/// child, would take the exit status away from the code that waits for a
+/// build or a helper it runs itself.
+pub fn reap_when_exited(mut child: Child) {
+    // Without a thread the child is only left unreaped, which harms nothing else.
+    let _ = std::thread::Builder::new()
+        .name("reap".to_owned())
+        .stack_size(REAPER_STACK)
+        .spawn(move || {
+            let _ = child.wait();
+        });
+}
+
 /// Wait until `child` holds the POSIX lock on `pidfile`, as QEMU does on its
 /// `-pidfile` once its arguments parse. Returns its pid.
 ///
@@ -179,6 +199,23 @@ mod tests {
         got.sort_unstable();
         got.dedup();
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn a_child_left_running_is_reaped_when_it_exits() {
+        let log = tempfile::tempfile().unwrap();
+        let argv = ["sleep".to_owned(), "30".to_owned()];
+        let child = spawn(&argv, &log, Vec::new(), &RunAs::default()).unwrap();
+        let pid = child.id();
+        reap_when_exited(child);
+        // SAFETY: kill on the child this test started.
+        unsafe { libc::kill(i32::try_from(pid).unwrap(), libc::SIGKILL) };
+        // A zombie keeps its /proc entry until its parent takes its status.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Path::new(&format!("/proc/{pid}")).exists() {
+            assert!(Instant::now() < deadline, "{pid} was never reaped");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[test]

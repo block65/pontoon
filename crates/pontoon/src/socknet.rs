@@ -20,7 +20,7 @@ use crate::launch::rotate;
 use crate::lifecycle::kill_parallel;
 use crate::paths::{ensure_dir, give_to_owner};
 use crate::project::Project;
-use crate::spawn::{RunAs, SELF_EXE, await_pidfile, spawn};
+use crate::spawn::{RunAs, SELF_EXE, await_pidfile, reap_when_exited, spawn};
 use crate::switch::{Files, Options, Segment, is_switch_of, parse_mac};
 use crate::vmstate::{VmState, lock_holder, proc_cmdline};
 use crate::yaml::Node;
@@ -372,7 +372,9 @@ fn start(
     let mut argv = vec![SELF_EXE.to_owned()];
     argv.extend(options.args());
     let mut child = spawn(&argv, &log, Vec::new(), run_as)?;
-    await_pidfile(&mut child, &options.files().pid, log_path, "the switch")
+    let pid = await_pidfile(&mut child, &options.files().pid, log_path, "the switch")?;
+    reap_when_exited(child);
+    Ok(pid)
 }
 
 /// An exclusive `flock` on a switch's start lock, released when dropped.

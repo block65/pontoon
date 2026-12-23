@@ -27,7 +27,7 @@ use crate::qemu;
 use crate::readiness::{BOOT_TIMEOUT, HEALTH_TIMEOUT, wait_healthy, wait_ready};
 use crate::runtime::{CONSOLE_LOG, QEMU_LOG};
 use crate::secret::{Delivery, SHARE_DIR, check_granted};
-use crate::spawn::{RunAs, await_pidfile, spawn};
+use crate::spawn::{RunAs, await_pidfile, reap_when_exited, spawn};
 use crate::vmstate::{
     NamedQemu, VmState, proc_cmdline, project_vm_of, qemu_processes, qemu_run_dir_of,
 };
@@ -1013,6 +1013,31 @@ pub fn rotate(path: &Path) -> Result<()> {
     }
 }
 
+/// Make `vm`'s scratch disk in its state directory `state`, new and empty for
+/// every boot, or remove the one a service that no longer has a scratch disk left.
+fn format_scratch_disk(
+    project: &Project,
+    vm: &str,
+    state: &Path,
+    owner: Option<(u32, u32)>,
+) -> Result<()> {
+    let image = state.join(crate::scratch::IMAGE);
+    if let Some((bytes, _)) = project
+        .compose
+        .services
+        .get(vm)
+        .and_then(Node::as_map)
+        .and_then(crate::scratch::of)
+    {
+        crate::scratch::format_scratch(&image, bytes)
+            .with_context(|| format!("{vm}: cannot create its scratch disk {}", image.display()))?;
+        give_to_owner(&image, owner)?;
+    } else {
+        crate::scratch::remove(&image)?;
+    }
+    Ok(())
+}
+
 /// Start one VM's QEMU and return its pid once it holds its pidfile lock,
 /// having moved `delivery`, its secrets, into its share.
 ///
@@ -1046,21 +1071,7 @@ fn launch_vm(
         None => remove_tree(&dir.join("share").join(SHARE_DIR))?,
     }
     booted::write(project, vm, owner)?;
-    // Every boot's scratch disk is new and empty.
-    let image = state.join(crate::scratch::IMAGE);
-    if let Some((bytes, _)) = project
-        .compose
-        .services
-        .get(vm)
-        .and_then(Node::as_map)
-        .and_then(crate::scratch::of)
-    {
-        crate::scratch::format_scratch(&image, bytes)
-            .with_context(|| format!("{vm}: cannot create its scratch disk {}", image.display()))?;
-        give_to_owner(&image, owner)?;
-    } else {
-        crate::scratch::remove(&image)?;
-    }
+    format_scratch_disk(project, vm, &state, owner)?;
     // The console log pipe's write end is QEMU's alone, so its read end
     // sees the end of the pipe when QEMU ends, however it ends.
     let (console_reader, console_writer) = crate::consolelog::pipe()?;
@@ -1117,17 +1128,26 @@ fn launch_vm(
         await_pidfile(&mut child, &project.pid_file(vm)?, &log_path, "QEMU").and_then(|pid| {
             crate::publish::start(project, vm, pid, listeners, (&log, &log_path), run_as)
                 .with_context(|| format!("publishing {vm}'s ports"))
-                .map(|_| pid)
+                .map(|publisher| (pid, publisher))
                 .inspect_err(|_| {
                     // A VM never runs without the ports it publishes.
                     let _ = child.kill();
                     let _ = child.wait();
                 })
         });
-    if started.is_err() {
-        stop_helpers(std::iter::once(&mut console_log).chain(capture.as_mut()));
+    match started {
+        Ok((pid, publisher)) => {
+            let helpers = [Some(console_log), capture, publisher];
+            for left_running in std::iter::once(child).chain(helpers.into_iter().flatten()) {
+                reap_when_exited(left_running);
+            }
+            Ok(pid)
+        }
+        Err(error) => {
+            stop_helpers(std::iter::once(&mut console_log).chain(capture.as_mut()));
+            Err(error)
+        }
     }
-    started
 }
 
 /// Stop the helpers a launch started for a QEMU that did not start.
