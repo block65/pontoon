@@ -14,8 +14,9 @@
 //! The queue is bounded and served fairly across flows (deficit round
 //! robin), so a DNS reply does not wait behind a bulk download. What queues
 //! here from another VM cannot be held back at its source:
-//! when the queue overflows it gives up frames from its longest flow, so a
-//! bulk transfer loses a little and resends, and the drop is counted. The
+//! when the queue overflows it gives up frames from the longest of those
+//! flows, so a bulk transfer loses a little and resends, and the drop is
+//! counted. The
 //! built-in gateway is held back instead: it sends a port only what the
 //! port's gates allow ([`Port::gate_open`]), and nothing of its is dropped
 //! to make room. A port that takes nothing for [`STALL`] is stuck: its queue
@@ -163,9 +164,9 @@ impl Port {
             }
         }
         self.queue(Origin::Switched, frame, now);
-        while self.bytes > QUEUE_MAX {
-            self.drop_from_longest(drops);
-        }
+        // What the gateway queued fits the bound by itself, so the other
+        // VMs' frames always suffice.
+        while self.bytes > QUEUE_MAX && self.drop_from_longest(drops) {}
     }
 
     /// Send `frame`, from the built-in gateway, here, or queue it behind
@@ -309,30 +310,28 @@ impl Port {
         }
     }
 
-    /// Drop the newest frame of the flow with the most bytes queued.
-    fn drop_from_longest(&mut self, drops: &mut Drops) {
-        let Some((&flow, _)) = self.flows.iter().max_by_key(|(_, queue)| queue.bytes) else {
-            self.bytes = 0;
-            return;
+    /// Drop the newest frame of the other VMs' flow with the most bytes
+    /// queued; false when none of theirs is queued. The gateway's flows are
+    /// passed over: it was told the port had room for what it handed over.
+    fn drop_from_longest(&mut self, drops: &mut Drops) -> bool {
+        let Some((&flow, queue)) = self
+            .flows
+            .iter_mut()
+            .filter(|((origin, _), _)| *origin == Origin::Switched)
+            .max_by_key(|(_, queue)| queue.bytes)
+        else {
+            return false;
         };
-        let Some(queue) = self.flows.get_mut(&flow) else {
-            return;
-        };
-        let dropped = queue.frames.pop_back().map(|(frame, _)| frame.len());
-        if let Some(length) = dropped {
-            queue.bytes -= length;
+        if let Some((frame, _)) = queue.frames.pop_back() {
+            queue.bytes -= frame.len();
+            self.bytes -= frame.len();
             drops.overflow += 1;
         }
         if queue.frames.is_empty() {
             self.flows.remove(&flow);
             self.round.retain(|other| *other != flow);
         }
-        if let Some(length) = dropped {
-            self.bytes -= length;
-            if let Some(queued) = self.gateway_queued(flow.0) {
-                *queued -= length;
-            }
-        }
+        true
     }
 
     fn send(&mut self, frame: &[u8], now: Instant, drops: &mut Drops) -> Sent {
@@ -483,6 +482,39 @@ mod tests {
 
         assert!(!port.push_from_gateway(&largest, now, &mut drops));
         assert!(!open, "the gate was open for a frame the port then refused");
+    }
+
+    #[test]
+    fn an_overflow_of_other_vms_frames_drops_none_of_the_gateways() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut port, _socket) = unread_port(dir.path(), None);
+        let (now, mut drops) = (Instant::now(), Drops::default());
+        // First the socket's fill, so that what follows is queued.
+        while port.bytes == 0 {
+            port.push(&frame(super::super::UDP, 9, 1514), now, &mut drops);
+        }
+        let segment = frame(super::super::TCP, 443, 1514);
+        while port.gate_open(Origin::Stream, now) {
+            assert!(port.push_from_gateway(&segment, now, &mut drops));
+        }
+        let held = port.gateway_stream;
+        assert!(held >= STREAM_GATE);
+
+        // Many flows from other VMs, each shorter than the gateway's.
+        let mut flow = 0_u16;
+        while drops.overflow == 0 {
+            flow = flow % 64 + 1;
+            port.push(
+                &frame(super::super::UDP, 1000 + flow, 1514),
+                now,
+                &mut drops,
+            );
+        }
+
+        assert_eq!(
+            port.gateway_stream, held,
+            "a segment of the gateway's was dropped"
+        );
     }
 
     #[test]
