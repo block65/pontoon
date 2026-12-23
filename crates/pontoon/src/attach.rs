@@ -29,7 +29,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::net::Ipv4Addr;
 use std::os::fd::AsRawFd as _;
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -438,14 +438,11 @@ impl Provider {
             self.project.name, self.export.name
         )?;
         let service = std::slice::from_ref(&self.export.service);
-        let mut out = Vec::new();
+        let mut out = Indented::new(status, &self.project.name);
         let result = wait_ready(&self.project, service, BOOT_TIMEOUT, &mut out, &mut |_| {
             Ok(())
         })
         .and_then(|()| wait_healthy(&self.project, service, HEALTH_TIMEOUT, &mut out));
-        for line in String::from_utf8_lossy(&out).lines() {
-            writeln!(status, "  [{}] {line}", self.project.name)?;
-        }
         result.with_context(|| format!("waiting for shared project {}", self.project.name))
     }
 
@@ -463,17 +460,13 @@ impl Provider {
             "up: starting shared project {} for its export {}",
             self.project.name, self.export.name
         )?;
-        let mut out = Vec::new();
-        let result = crate::launch::up(
+        crate::launch::up(
             &self.project,
             std::slice::from_ref(&self.export.service),
             caller,
-            &mut out,
-        );
-        for line in String::from_utf8_lossy(&out).lines() {
-            writeln!(status, "  [{}] {line}", self.project.name)?;
-        }
-        result.with_context(|| {
+            &mut Indented::new(status, &self.project.name),
+        )
+        .with_context(|| {
             format!(
                 "starting shared project {} (`pontoon -p {} build` builds it)",
                 self.project.name, self.project.name
@@ -786,44 +779,106 @@ impl Launching {
     }
 }
 
+/// Status lines of a shared project's own launch, passed on as each is
+/// complete, indented and named after the project.
+struct Indented<'a> {
+    status: &'a mut dyn Write,
+    project: &'a str,
+    line: Vec<u8>,
+}
+
+impl<'a> Indented<'a> {
+    fn new(status: &'a mut dyn Write, project: &'a str) -> Self {
+        Self {
+            status,
+            project,
+            line: Vec::new(),
+        }
+    }
+}
+
+impl Write for Indented<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        for part in bytes.split_inclusive(|byte| *byte == b'\n') {
+            self.line.extend_from_slice(part);
+            if part.ends_with(b"\n") {
+                let line = std::mem::take(&mut self.line);
+                write!(self.status, "  [{}] ", self.project)?;
+                self.status.write_all(&line)?;
+            }
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.status.flush()
+    }
+}
+
 /// An exclusive lock on a registry, held while it is read and changed.
-struct RegistryLock {
+///
+/// `down` removes a registry, lock file included, while holding this. One
+/// who waited for it meanwhile holds a lock on a file that is gone, which
+/// excludes nobody, so the lock counts only while its file is still in place.
+pub struct RegistryLock {
     _file: std::fs::File,
+}
+
+/// `project`'s registry held against every attachment, when it has one.
+///
+/// # Errors
+/// Its lock cannot be opened or taken.
+pub fn hold_registry(project: &Project) -> Result<Option<RegistryLock>> {
+    RegistryLock::take_existing(&project.run_dir()?.join(REGISTRY_DIR))
 }
 
 impl RegistryLock {
     fn take(dir: &Path, owner: Option<(u32, u32)>) -> Result<Self> {
-        ensure_dir(dir, owner)?;
         let path = dir.join(".lock");
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(&path)
-            .with_context(|| format!("cannot open {}", path.display()))?;
-        give_to_owner(&path, owner)?;
-        Self::lock(file, &path)
+        loop {
+            ensure_dir(dir, owner)?;
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(&path)
+                .with_context(|| format!("cannot open {}", path.display()))?;
+            give_to_owner(&path, owner)?;
+            if let Some(lock) = Self::lock(file, &path)? {
+                return Ok(lock);
+            }
+        }
     }
 
     /// Lock a registry that may not have been made, without making it:
     /// `None` when it has no lock file, and so no record stored under one.
     fn take_existing(dir: &Path) -> Result<Option<Self>> {
         let path = dir.join(".lock");
-        match OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(&path)
-        {
-            Ok(file) => Self::lock(file, &path).map(Some),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error).with_context(|| format!("cannot open {}", path.display())),
+        loop {
+            match OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(&path)
+            {
+                Ok(file) => {
+                    if let Some(lock) = Self::lock(file, &path)? {
+                        return Ok(Some(lock));
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => {
+                    return Err(error).with_context(|| format!("cannot open {}", path.display()));
+                }
+            }
         }
     }
 
-    fn lock(file: std::fs::File, path: &Path) -> Result<Self> {
+    /// Wait for the lock on `file`, opened at `path`; `None` when `path` no
+    /// longer names that file once it is held.
+    fn lock(file: std::fs::File, path: &Path) -> Result<Option<Self>> {
         // SAFETY: flock on a descriptor this function owns.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
             bail!(
@@ -832,7 +887,10 @@ impl RegistryLock {
                 std::io::Error::last_os_error()
             );
         }
-        Ok(Self { _file: file })
+        let held = file.metadata()?;
+        let in_place = std::fs::symlink_metadata(path)
+            .is_ok_and(|now| (now.dev(), now.ino()) == (held.dev(), held.ino()));
+        Ok(in_place.then_some(Self { _file: file }))
     }
 }
 

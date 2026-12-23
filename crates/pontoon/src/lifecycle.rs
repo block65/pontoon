@@ -392,7 +392,13 @@ pub fn down(
             project.resolve_vm_names(&known)?
         }
     };
-    crate::attach::guard_provider(project, &targets, options.force, "down", status)?;
+    crate::attach::guard_provider(
+        project,
+        &serving(project, &targets, &former)?,
+        options.force,
+        "down",
+        status,
+    )?;
     let mut to_kill: Vec<(String, i32)> = project
         .orphaned_vms(uid)
         .into_iter()
@@ -404,15 +410,15 @@ pub fn down(
     to_kill.extend(running);
     to_kill.extend(former.iter().cloned());
     stop_running(&to_kill, "down", status)?;
-    crate::attach::revoke(project, &targets, status)?;
-
-    // Scratch disks go with their VMs; the state directory keeps the rest.
     let mut stopped = targets;
     for (vm, _) in former {
         if !stopped.contains(&vm) {
             stopped.push(vm);
         }
     }
+    crate::attach::revoke(project, &stopped, status)?;
+
+    // Scratch disks go with their VMs; the state directory keeps the rest.
     for vm in &stopped {
         crate::scratch::remove(&project.vm_state_dir(vm)?.join(crate::scratch::IMAGE))?;
     }
@@ -429,7 +435,11 @@ pub fn down(
     }
 
     project.stop_all_switches("down", status)?;
-    remove_tree(project.run_dir()?)?;
+    {
+        // Not under a consumer that is reading or changing the registry in it.
+        let _registry = crate::attach::hold_registry(project)?;
+        remove_tree(project.run_dir()?)?;
+    }
     writeln!(status, "down: all VMs stopped")?;
     let state_dir = project.state_dir()?;
     remove_left_scratch_disks(state_dir)?;
@@ -448,6 +458,22 @@ pub fn down(
         )?;
     }
     Ok(())
+}
+
+/// The VMs whose exports stopping `targets` and `former` cuts off: `targets`,
+/// and with a former VM each export's service that is not running, since a
+/// service renamed while its VM ran is still served by that VM.
+fn serving(project: &Project, targets: &[String], former: &[(String, i32)]) -> Result<Vec<String>> {
+    let mut serving = targets.to_vec();
+    if !former.is_empty() {
+        for export in project.compose.exports.values() {
+            let running = matches!(project.vm_state(&export.service)?, VmState::Running(_));
+            if !running && !serving.contains(&export.service) {
+                serving.push(export.service.clone());
+            }
+        }
+    }
+    Ok(serving)
 }
 
 /// Remove the scratch disk in each VM's directory under `state_dir`: those of

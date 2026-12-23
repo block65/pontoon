@@ -308,6 +308,14 @@ impl HostFixture {
         finished_ok(&self.command(work, args, &[]).output().unwrap(), args)
     }
 
+    /// Replace `from`, which the configuration has once, by `to`.
+    fn reconfigure(&self, from: &str, to: &str) {
+        let path = self.dir.path().join("config/pontoon/config.yml");
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        fs::write(&path, text.replace(from, to)).unwrap();
+    }
+
     fn run_dir(&self, project: &str) -> PathBuf {
         self.dir.path().join("run/pontoon").join(project)
     }
@@ -559,7 +567,113 @@ fn revoking_waits_for_the_registry_and_leaves_its_lock() {
     );
 }
 
+fn a_renamed_consumer_stopped_by_down_gives_its_attachments_back() {
+    let host = HostFixture::new();
+    let [agent, ..] = &host.consumers;
+    host.ok("work", &["up"]);
+    let gone = address(&host.registered(agent, "one").unwrap());
+    host.reconfigure(
+        "vm: {layers: [shell], attachments: [one,",
+        "vm2: {layers: [shell], attachments: [one,",
+    );
+
+    host.ok("work", &["down", "vm"]);
+
+    assert!(host.pid(agent, "vm").is_none());
+    assert!(host.registered(agent, "one").is_none());
+    let removal = format!("rm -rf /run/pontoon-proxy/attachments/{gone}");
+    let commands = host.commands("proxy");
+    assert!(commands.contains(&removal), "{removal} not in:\n{commands}");
+}
+
+fn down_of_a_renamed_export_service_with_consumers_needs_force() {
+    let host = HostFixture::new();
+    host.ok("work3", &["up"]);
+    let pid = host.pid(&host.provider, "cache");
+    assert!(pid.is_some());
+    host.reconfigure("cache: {layers", "store: {layers");
+    host.reconfigure("service: cache", "service: store");
+
+    let args = ["-p", &host.provider, "down", "cache"];
+    let out = host.command("work", &args, &[]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && stderr.contains("attached consumer"),
+        "{stderr}"
+    );
+    assert_eq!(host.pid(&host.provider, "cache"), pid);
+
+    let out = host.ok("work", &["-p", &host.provider, "down", "cache", "--force"]);
+    assert!(out.contains("cutting off attached consumers"), "{out}");
+    assert!(host.pid(&host.provider, "cache").is_none());
+}
+
+fn a_registry_removed_while_waited_for_is_locked_afresh() {
+    let host = HostFixture::new();
+    let [first, ..] = &host.consumers;
+    host.ok("work", &["up"]);
+    host.ok("work", &["stop"]);
+    let old = hold_registry_lock(&host);
+    let starting = Running::start(host.command("work", &["up"], &[]));
+    std::thread::sleep(Duration::from_millis(500));
+    // As `down` removes it, holding its lock; then another pontoon makes it anew.
+    fs::remove_dir_all(host.registry()).unwrap();
+    fs::create_dir(host.registry()).unwrap();
+    File::create(host.registry().join(".lock")).unwrap();
+    let new = hold_registry_lock(&host);
+    drop(old);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        host.registered(first, "one").is_none(),
+        "a record was stored without the registry's lock"
+    );
+    drop(new);
+    finished_ok(&starting.output(), &["up"]);
+    assert!(host.registered(first, "one").is_some());
+}
+
+fn a_consumer_waiting_for_a_busy_shared_project_says_so_meanwhile() {
+    let host = HostFixture::new();
+    let runtime = host.dir.path().join("run/pontoon");
+    fs::create_dir_all(&runtime).unwrap();
+    let busy = File::create(runtime.join(format!("{}.lock", host.provider))).unwrap();
+    // SAFETY: flock on a descriptor this function owns.
+    assert_eq!(unsafe { libc::flock(busy.as_raw_fd(), libc::LOCK_EX) }, 0);
+    let log = host.dir.path().join("status");
+    let mut command = host.command("work", &["up"], &[]);
+    command.stderr(File::create(&log).unwrap());
+    let starting = Running::start(command);
+    let line = format!(
+        "  [{0}] up: waiting for another pontoon to finish with project {0}...\n",
+        host.provider
+    );
+    eventually("the wait is announced", || {
+        fs::read_to_string(&log)
+            .unwrap()
+            .contains(&line)
+            .then_some(())
+    });
+    drop(busy);
+    assert!(starting.output().status.success());
+}
+
 const TESTS: &[(&str, fn())] = &[
+    (
+        "a_renamed_consumer_stopped_by_down_gives_its_attachments_back",
+        a_renamed_consumer_stopped_by_down_gives_its_attachments_back,
+    ),
+    (
+        "down_of_a_renamed_export_service_with_consumers_needs_force",
+        down_of_a_renamed_export_service_with_consumers_needs_force,
+    ),
+    (
+        "a_registry_removed_while_waited_for_is_locked_afresh",
+        a_registry_removed_while_waited_for_is_locked_afresh,
+    ),
+    (
+        "a_consumer_waiting_for_a_busy_shared_project_says_so_meanwhile",
+        a_consumer_waiting_for_a_busy_shared_project_says_so_meanwhile,
+    ),
     (
         "a_vm_attached_twice_to_one_export_gets_two_addresses",
         a_vm_attached_twice_to_one_export_gets_two_addresses,
