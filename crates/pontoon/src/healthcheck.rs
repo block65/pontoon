@@ -127,7 +127,8 @@ fn set_duration(vm: &str, hc: &mut Map, key: &str, default: &str) -> Result<()> 
 /// Normalise every healthcheck: `test` to one command, durations to seconds, defaults filled in.
 ///
 /// # Errors
-/// A healthcheck without `test`, or a duration or retry count that does not parse.
+/// A healthcheck without `test`, a duration or retry count that does not
+/// parse, or fewer than one retry.
 pub fn normalize_healthchecks(services: &mut Map) -> Result<()> {
     for (vm, svc) in services.iter_mut() {
         let vm = vm.to_text();
@@ -164,6 +165,9 @@ pub fn normalize_healthchecks(services: &mut Map) -> Result<()> {
                 )
             })?,
         };
+        if retries < 1 {
+            bail!("{vm}: healthcheck retries must be at least 1, got {retries}");
+        }
         hc.set("retries", Node::int(retries));
         set_duration(&vm, hc, "start_period", "0s")?;
     }

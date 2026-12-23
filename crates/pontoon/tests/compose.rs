@@ -189,6 +189,18 @@ fn healthcheck_list_must_say_how_it_runs() {
 }
 
 #[test]
+fn a_healthcheck_that_could_never_be_tried_is_refused() {
+    for retries in ["0", "-1"] {
+        assert_eq!(
+            error(&format!(
+                "services:\n  vm: {{layers: [base], healthcheck: {{test: \"true\", retries: {retries}}}}}\n"
+            )),
+            format!("vm: healthcheck retries must be at least 1, got {retries}")
+        );
+    }
+}
+
+#[test]
 fn bad_healthcheck_duration_names_the_vm_and_field() {
     assert_eq!(
         error("services:\n  vm: {layers: [base], healthcheck: {test: \"true\", timeout: 1h}}\n"),

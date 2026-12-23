@@ -743,6 +743,29 @@ fn a_failing_healthcheck_stops_the_launch_before_the_next_tier() {
     );
 }
 
+fn a_healthcheck_passes_within_a_start_period_longer_than_the_wait_for_it() {
+    let topology =
+        "services:\n  a: {layers: [base], healthcheck: {test: 'true', start_period: 10m}}\n";
+    let range = Range::new(topology);
+    let begun = Instant::now();
+    let out = range.ok(&["up"], &[]);
+    assert!(out.contains("  [a] healthy"), "{out}");
+    assert!(begun.elapsed() < Duration::from_secs(60), "{out}");
+}
+
+fn failed_checks_count_only_once_the_start_period_is_over() {
+    let topology = "services:\n  a: {layers: [base], healthcheck: \
+                    {test: 'true', interval: 0.1, retries: 2, start_period: 1s}}\n";
+    let range = Range::new(topology);
+    let begun = Instant::now();
+    let out = range.fails(&["up"], &[("FAKE_QEMU_UNHEALTHY", "a")]);
+    assert!(
+        out.contains("  [a] unhealthy (2 failed checks, last: exit status 1)"),
+        "{out}"
+    );
+    assert!(begun.elapsed() >= Duration::from_secs(1), "{out}");
+}
+
 fn a_cid_another_qemu_holds_is_refused_before_launch() {
     let topology = "vsock: {cid_base: 7000}\nservices:\n  a: {layers: [base], vsock: true}\n";
     let range = Range::new(topology);
@@ -1316,6 +1339,14 @@ const TESTS: &[(&str, fn())] = &[
     (
         "a_command_waits_for_another_working_on_the_project",
         a_command_waits_for_another_working_on_the_project,
+    ),
+    (
+        "a_healthcheck_passes_within_a_start_period_longer_than_the_wait_for_it",
+        a_healthcheck_passes_within_a_start_period_longer_than_the_wait_for_it,
+    ),
+    (
+        "failed_checks_count_only_once_the_start_period_is_over",
+        failed_checks_count_only_once_the_start_period_is_over,
     ),
     (
         "missing_kernel_or_initrd_is_built_before_anything_runs",

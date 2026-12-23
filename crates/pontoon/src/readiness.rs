@@ -18,7 +18,7 @@ use crate::yaml::{Map, Node};
 
 /// How long a tier's VMs have to print the boot token.
 pub const BOOT_TIMEOUT: Duration = Duration::from_mins(2);
-/// How long a VM's healthcheck has to pass, its start period included.
+/// How long a VM's healthcheck has to pass once its start period is over.
 pub const HEALTH_TIMEOUT: Duration = Duration::from_mins(2);
 const BOOT_POLL: Duration = Duration::from_millis(100);
 const WAITING_REPORT: Duration = Duration::from_secs(10);
@@ -176,7 +176,7 @@ pub struct Healthcheck {
     pub timeout: Duration,
     /// Failed attempts before the VM is unhealthy.
     pub retries: i64,
-    /// Before the first attempt.
+    /// From the first attempt, how long a failed attempt does not count.
     pub start_period: Duration,
 }
 
@@ -209,25 +209,33 @@ enum Health {
     TimedOut,
 }
 
-/// Run `hc` in `guest` until it passes, fails `retries` times, or `timeout` passes.
+/// Run `hc` in `guest` until it passes, fails `retries` times, or `timeout`
+/// passes, the last two counted from the end of its start period.
+///
+/// As in compose, attempts start at once: one that passes within the start
+/// period ends the wait, and one that fails there does not count. So a start
+/// period of any length gives a slow service its time and costs a quick one
+/// nothing.
 fn check_health(guest: &Guest, hc: &Healthcheck, timeout: Duration) -> Health {
     let start = Instant::now();
-    std::thread::sleep(hc.start_period);
+    let deadline = hc.start_period + timeout;
     let command = Command {
         line: hc.test.as_bytes(),
         user: b"root",
         timeout: hc.timeout,
     };
     let mut failures = 0;
-    while start.elapsed() < timeout {
+    while start.elapsed() < deadline {
         let last = match guest.exec(&command, &mut Discard, &Timeouts::default()) {
             Ok(0) => return Health::Healthy,
             Ok(code) => format!("exit status {code}"),
             Err(error) => format!("{error:#}"),
         };
-        failures += 1;
-        if failures >= hc.retries {
-            return Health::Unhealthy(format!("{failures} failed checks, last: {last}"));
+        if start.elapsed() >= hc.start_period {
+            failures += 1;
+            if failures >= hc.retries {
+                return Health::Unhealthy(format!("{failures} failed checks, last: {last}"));
+            }
         }
         std::thread::sleep(hc.interval);
     }
@@ -238,7 +246,8 @@ fn check_health(guest: &Guest, hc: &Healthcheck, timeout: Duration) -> Health {
 /// until each passes or gives up.
 ///
 /// # Errors
-/// A VM's healthcheck fails `retries` times or does not pass within `timeout`.
+/// A VM's healthcheck fails `retries` times or does not pass within `timeout`
+/// of its start period ending.
 pub fn wait_healthy(
     project: &Project,
     vms: &[String],
