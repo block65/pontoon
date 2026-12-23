@@ -923,6 +923,13 @@ fn an_initrd_is_out_of_date_once_its_context_changes() {
     fixture.file("layers/app/etc/app.conf", "setting=1\n");
     assert_eq!(unbuilt(), Vec::<String>::new());
 
+    // A config's mode is the image's file's, so a change of it alone counts.
+    let conf = fixture.project().join("layers/app/etc/app.conf");
+    fs::set_permissions(&conf, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(unbuilt(), ["vm"]);
+    fs::set_permissions(&conf, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(unbuilt(), Vec::<String>::new());
+
     // Its context gone, an initrd is taken as current.
     fs::remove_dir_all(fixture.build_dir().join("ctx-vm")).unwrap();
     fixture.file("layers/app/etc/app.conf", "setting=3\n");

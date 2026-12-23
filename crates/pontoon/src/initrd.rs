@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::fs::File;
 use std::io::Write;
 use std::os::fd::AsRawFd as _;
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -687,11 +687,17 @@ impl BuildContext {
 
 impl BuildContext {
     /// Whether `dir`, the context the last build wrote, differs from this
-    /// one: a file or the Dockerfile changed, appeared or went.
+    /// one: a file or the Dockerfile changed, appeared or went, or a file
+    /// copied with its mode has another.
     #[must_use]
     pub fn differs_from(&self, dir: &Path) -> bool {
         let same =
             |rel: &str, want: &[u8]| std::fs::read(dir.join(rel)).is_ok_and(|got| got == want);
+        let mode = |path: &Path| {
+            std::fs::metadata(path)
+                .ok()
+                .map(|meta| meta.mode() & 0o7777)
+        };
         if !same("Dockerfile", self.dockerfile.as_bytes()) {
             return true;
         }
@@ -699,7 +705,10 @@ impl BuildContext {
             let matches = match source {
                 Source::Embedded(asset) => same(rel, asset.data),
                 Source::Text(text) => same(rel, text.as_bytes()),
-                Source::Host(path) => std::fs::read(path).is_ok_and(|want| same(rel, &want)),
+                Source::Host(path) => {
+                    mode(path) == mode(&dir.join(rel))
+                        && std::fs::read(path).is_ok_and(|want| same(rel, &want))
+                }
             };
             if !matches {
                 return true;
