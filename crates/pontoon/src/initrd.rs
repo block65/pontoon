@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::Write;
+use std::os::fd::AsRawFd as _;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -748,6 +750,66 @@ pub fn unbuilt(compose: &Compose, vms: &[String], env: &Environ) -> Result<Vec<S
     Ok(unbuilt)
 }
 
+/// The file in a build directory whose `flock` a build of it holds.
+const BUILD_LOCK: &str = "build.lock";
+
+/// An exclusive `flock` on a directory's [`BUILD_LOCK`], released when
+/// dropped, or when the process ends however it ends.
+#[derive(Debug)]
+pub struct BuildLock {
+    _file: File,
+}
+
+impl BuildLock {
+    /// Take the lock of `dir`, which exists, waiting while another process
+    /// holds it, with a line on `status` from `verb` to say so.
+    ///
+    /// # Errors
+    /// The lock file cannot be opened or locked.
+    pub fn take(dir: &Path, verb: &str, status: &mut impl Write) -> Result<Self> {
+        let path = dir.join(BUILD_LOCK);
+        // Close-on-exec, so no docker or gzip started under the lock holds
+        // it past this process.
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .custom_flags(libc::O_CLOEXEC)
+            .open(&path)
+            .with_context(|| format!("cannot open {}", path.display()))?;
+        let mut how = libc::LOCK_EX | libc::LOCK_NB;
+        // SAFETY: flock on a descriptor this function owns.
+        while unsafe { libc::flock(file.as_raw_fd(), how) } != 0 {
+            let error = std::io::Error::last_os_error();
+            match error.kind() {
+                std::io::ErrorKind::WouldBlock => {
+                    writeln!(
+                        status,
+                        "{verb}: another pontoon is building in {}; waiting for it",
+                        dir.display()
+                    )?;
+                    how = libc::LOCK_EX;
+                }
+                std::io::ErrorKind::Interrupted => {}
+                _ => return Err(error).with_context(|| format!("cannot lock {}", path.display())),
+            }
+        }
+        Ok(Self { _file: file })
+    }
+
+    /// Whether a build holds the lock of `dir` now.
+    #[must_use]
+    pub fn held(dir: &Path) -> bool {
+        let Ok(file) = File::open(dir.join(BUILD_LOCK)) else {
+            return false;
+        };
+        // SAFETY: flock on a descriptor this function owns.
+        let taken = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+        !taken && std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock
+    }
+}
+
 fn remove_dir(dir: &Path) -> Result<()> {
     match std::fs::remove_dir_all(dir) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
@@ -1006,11 +1068,51 @@ fn packages_digest(rootfs: &Path) -> Option<String> {
 /// their packages upgraded against current indexes, rather than reused
 /// from the lock and Docker's cache.
 ///
-/// Every VM's layers and files are checked before anything is built.
+/// Every VM's layers and files are checked before anything is built. One
+/// process builds in a project's build directory at a time; another waits.
 ///
 /// # Errors
 /// An unknown VM, a layer or file that cannot be used, or a build step failing.
 pub fn build(
+    compose: &Compose,
+    vms: &[String],
+    env: &Environ,
+    refresh: bool,
+    status: &mut impl Write,
+) -> Result<()> {
+    let _lock = lock_build_dir(compose, status)?;
+    build_locked(compose, vms, env, refresh, status)
+}
+
+/// Build the initrds of those of `vms` that [`unbuilt`] names once no other
+/// process is building: a build waited for may have built them.
+///
+/// # Errors
+/// As [`build`].
+pub fn build_unbuilt(
+    compose: &Compose,
+    vms: &[String],
+    env: &Environ,
+    status: &mut impl Write,
+) -> Result<()> {
+    let _lock = lock_build_dir(compose, status)?;
+    let unbuilt = unbuilt(compose, vms, env)?;
+    if unbuilt.is_empty() {
+        return Ok(());
+    }
+    build_locked(compose, &unbuilt, env, false, status)
+}
+
+/// The project's build directory, made if need be, locked.
+fn lock_build_dir(compose: &Compose, status: &mut impl Write) -> Result<BuildLock> {
+    let build_dir = build_dir(compose);
+    std::fs::create_dir_all(&build_dir)
+        .with_context(|| format!("cannot create {}", build_dir.display()))?;
+    BuildLock::take(&build_dir, "build", status)
+}
+
+/// [`build`], by the holder of the build directory's lock.
+fn build_locked(
     compose: &Compose,
     vms: &[String],
     env: &Environ,
@@ -1034,8 +1136,6 @@ pub fn build(
     if contexts.is_empty() {
         return Ok(());
     }
-    std::fs::create_dir_all(&build_dir)
-        .with_context(|| format!("cannot create {}", build_dir.display()))?;
     if pin_bases(&build_dir, &contexts, refresh, status)? {
         contexts = plan_all()?;
     }

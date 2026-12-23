@@ -1049,3 +1049,38 @@ fn an_initrd_whose_build_never_finished_is_out_of_date() {
     assert!(!fixture.build_dir().join("ctx-vm.building").exists());
     assert_eq!(fixture.unbuilt(&["vm"]), Vec::<String>::new());
 }
+
+/// A second build of a project waits for the first, saying so, rather than
+/// write the same contexts and initrds at once.
+#[test]
+fn a_build_waits_for_another_of_the_same_project() {
+    use std::io::BufRead as _;
+    use std::os::fd::AsRawFd as _;
+
+    let fixture = one_vm();
+    fs::create_dir_all(fixture.build_dir()).unwrap();
+    let lock = fs::File::create(fixture.build_dir().join("build.lock")).unwrap();
+    // SAFETY: flock on a descriptor this test owns.
+    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+
+    let compose = fixture.project().join("pontoon.yml");
+    let mut child = fixture
+        .command(&["-f", compose.to_str().unwrap(), "build"], &[])
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = std::io::BufReader::new(child.stderr.take().unwrap());
+    let mut line = String::new();
+    said.read_line(&mut line).unwrap();
+    assert!(
+        line.starts_with("build: another pontoon is building in "),
+        "{line}"
+    );
+    assert_eq!(fixture.docker_log(), "");
+
+    drop(lock);
+    let mut rest = String::new();
+    std::io::Read::read_to_string(&mut said, &mut rest).unwrap();
+    assert!(child.wait().unwrap().success(), "{rest}");
+    assert!(fixture.build_dir().join("initrd-vm.gz").is_file());
+}

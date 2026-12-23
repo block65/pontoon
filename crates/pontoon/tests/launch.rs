@@ -857,6 +857,54 @@ fn missing_kernel_or_initrd_is_built_before_anything_runs() {
     assert!(range.pid("a").is_none());
 }
 
+/// `up` finds b's initrd missing while another pontoon builds the project:
+/// it waits for that build, then boots what it built rather than build again.
+fn up_waits_for_a_build_under_way_and_does_not_repeat_it() {
+    use std::io::BufRead as _;
+    use std::os::fd::AsRawFd as _;
+
+    let range = Range::new(TOPOLOGY);
+    let bin = range.dir.path().join("failing-docker");
+    fs::create_dir(&bin).unwrap();
+    let docker = bin.join("docker");
+    fs::write(&docker, "#!/bin/sh\necho \"docker $*\" >&2\nexit 1\n").unwrap();
+    fs::set_permissions(&docker, fs::Permissions::from_mode(0o755)).unwrap();
+    // Before the range's own PATH, whose QEMU is the fake one.
+    let range_path = &range.env.iter().find(|(name, _)| name == "PATH").unwrap().1;
+    let path = format!("{}:{range_path}", bin.display());
+
+    let initrd = range.dir.path().join("vm/build/initrd-b.gz");
+    fs::remove_file(&initrd).unwrap();
+    let lock = File::create(range.dir.path().join("vm/build/build.lock")).unwrap();
+    // SAFETY: flock on a descriptor this test owns.
+    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pontoon"))
+        .args(["-p", &range.name, "up"])
+        .current_dir(range.dir.path())
+        .env_remove("PONTOON_PROJECT_NAME")
+        .env_remove("PONTOON_CID_BASE")
+        .env_remove("PONTOON_PROFILE")
+        .envs(range.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .env("PATH", path)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = std::io::BufReader::new(child.stderr.take().unwrap());
+    let mut out = String::new();
+    while !out.contains("another pontoon is building in ") {
+        assert_ne!(said.read_line(&mut out).unwrap(), 0, "{out}");
+    }
+    assert!(range.pid("a").is_none());
+
+    fs::write(&initrd, b"").unwrap();
+    drop(lock);
+    said.read_to_string(&mut out).unwrap();
+    assert!(child.wait().unwrap().success(), "{out}");
+    assert!(!out.contains("docker "), "{out}");
+    assert!(range.pid("b").is_some());
+}
+
 /// a asks for two secrets; b for none.
 const SECRETS: &str = "\
 services:
@@ -1099,6 +1147,10 @@ const TESTS: &[(&str, fn())] = &[
     (
         "missing_kernel_or_initrd_is_built_before_anything_runs",
         missing_kernel_or_initrd_is_built_before_anything_runs,
+    ),
+    (
+        "up_waits_for_a_build_under_way_and_does_not_repeat_it",
+        up_waits_for_a_build_under_way_and_does_not_repeat_it,
     ),
 ];
 
