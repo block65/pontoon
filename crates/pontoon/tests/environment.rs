@@ -193,6 +193,10 @@ fn bad_environment_is_an_error() {
         ("environment: {A: [list]}", "must be a string"),
         ("environment: A=1", "map or a list"),
         (
+            "env_file: [{path: nope.env, required: 'false'}]",
+            "vm.env_file: required must be true or false, got 'false'",
+        ),
+        (
             "kernel_args: {x: $(date)}",
             "services.vm.kernel_args.x: invalid interpolation format in '$(date)': escape a literal $ as $$",
         ),

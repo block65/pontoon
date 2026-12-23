@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use sha2::{Digest, Sha256};
 
 use crate::dotenv::{Vars, parse_dotenv, set_var};
@@ -83,10 +83,16 @@ fn env_files(spec: Option<&Node>, place: &str) -> Result<Vec<(String, bool)>> {
                     .keys()
                     .all(|key| matches!(key.as_str(), Some("path" | "required")));
                 if let (Some(path), true) = (map.get("path").and_then(Node::as_str), only_known) {
-                    return Ok((
-                        path.to_owned(),
-                        map.get("required").is_none_or(Node::truthy),
-                    ));
+                    let required = match map.get("required") {
+                        None => true,
+                        Some(required) => required.as_bool().ok_or_else(|| {
+                            anyhow!(
+                                "{place}: required must be true or false, got {}",
+                                required.repr()
+                            )
+                        })?,
+                    };
+                    return Ok((path.to_owned(), required));
                 }
             }
             bail!(
