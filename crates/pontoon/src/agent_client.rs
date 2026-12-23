@@ -18,6 +18,7 @@ use crate::agent_proto::{
     MAX_REQUEST, REPLY_KINDS, STDERR, STDOUT, VERSION, push_frame, take_frame_of,
 };
 use crate::random;
+use crate::term::printable_bytes;
 
 /// A reconnect can deliver what an earlier connection left queued before the
 /// greeting; at most this much is skipped looking for it.
@@ -62,7 +63,7 @@ pub enum AgentExit {
     Signal(i32),
     /// The agent killed it at its timeout.
     Timeout,
-    /// It never ran; the agent's reason.
+    /// It never ran; the agent's reason, made printable.
     Failed(String),
 }
 
@@ -76,7 +77,7 @@ impl AgentExit {
             EXIT_CODE => Self::Code(value),
             EXIT_SIGNAL => Self::Signal(value),
             EXIT_TIMEOUT => Self::Timeout,
-            EXIT_FAILED => Self::Failed(String::from_utf8_lossy(message).into_owned()),
+            EXIT_FAILED => Self::Failed(printable_bytes(message)),
             other => bail!("agent sent an exit of unknown kind {other}"),
         })
     }

@@ -143,6 +143,22 @@ fn signal_maps_to_the_shell_status_and_timeout_and_failure_are_errors() {
 }
 
 #[test]
+fn a_failure_reason_from_the_guest_cannot_drive_the_terminal() {
+    let (_dir, guest) = guest();
+    let _agent = FakeAgent::start(
+        &guest.agent_sock(),
+        Box::new(|conn, _, _| {
+            conn.write_all(&exit(EXIT_FAILED, 0, b"no\x1b]0;t\x07 \xff\rsh"))
+                .unwrap();
+        }),
+    );
+    assert_eq!(
+        exec_error(&guest, "x"),
+        "exec in vm: command did not start: no\\x1b]0;t\\x07 \\xff\\x0dsh"
+    );
+}
+
+#[test]
 fn oversized_frame_is_refused_not_buffered() {
     let (_dir, guest) = guest();
     let _agent = FakeAgent::start(
