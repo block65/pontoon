@@ -139,6 +139,9 @@ fn fake_qemu(argv: &[String]) -> ExitCode {
         eprintln!("qemu-system-x86_64: guest crashed");
         return ExitCode::from(1);
     }
+    if named_in("FAKE_QEMU_SLOW", &vm) {
+        std::thread::sleep(Duration::from_secs(1));
+    }
     if let Some(console) = console {
         let mut log = open_log(argv, console);
         // More than one scan chunk of output before the token, as a chatty boot prints.
@@ -933,6 +936,50 @@ fn restart_refused_for_a_held_cid_or_an_orphan_stops_nothing() {
     assert_ne!(range.pid("a"), pid);
 }
 
+/// Wait for c to be launched as another QEMU than `before`.
+fn launched(range: &Range, before: Option<i32>) -> i32 {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match range.pid("c") {
+            Some(pid) if Some(pid) != before => return pid,
+            _ => assert!(Instant::now() < deadline, "c not launched"),
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn a_command_waits_for_another_working_on_the_project() {
+    let range = Range::new(TOPOLOGY);
+    let waiting = format!(
+        "waiting for another pontoon to finish with project {}...",
+        range.name
+    );
+    let slow = [("FAKE_QEMU_SLOW", "c")];
+    let succeeded = |output: Output| {
+        let out = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(output.status.success(), "{out}");
+        out
+    };
+    std::thread::scope(|scope| {
+        // While c boots, a second up finds it launched instead of racing the first.
+        let first = scope.spawn(|| range.pontoon(&["up", "c"], &slow));
+        let pid = launched(&range, None);
+        let second = range.ok(&["up", "c"], &[]);
+        assert!(second.contains(&format!("up: {waiting}")), "{second}");
+        assert!(second.ends_with("up: all VMs up to date\n"), "{second}");
+        assert!(succeeded(first.join().unwrap()).ends_with("up: all VMs ready\n"));
+        assert_eq!(range.pid("c"), Some(pid));
+
+        // A down meanwhile stops c only once its restart has finished.
+        let first = scope.spawn(|| range.pontoon(&["restart", "c"], &slow));
+        launched(&range, Some(pid));
+        let second = range.ok(&["down"], &[]);
+        assert!(second.contains(&format!("down: {waiting}")), "{second}");
+        assert!(succeeded(first.join().unwrap()).ends_with("restart: 1 VMs ready\n"));
+        assert_eq!(range.pid("c"), None);
+    });
+}
+
 fn missing_kernel_or_initrd_is_built_before_anything_runs() {
     let range = Range::new(TOPOLOGY);
     // A docker that fails: the build is attempted, and its failure stops the launch.
@@ -1265,6 +1312,10 @@ const TESTS: &[(&str, fn())] = &[
     (
         "restart_refused_for_a_held_cid_or_an_orphan_stops_nothing",
         restart_refused_for_a_held_cid_or_an_orphan_stops_nothing,
+    ),
+    (
+        "a_command_waits_for_another_working_on_the_project",
+        a_command_waits_for_another_working_on_the_project,
     ),
     (
         "missing_kernel_or_initrd_is_built_before_anything_runs",

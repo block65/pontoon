@@ -1,10 +1,16 @@
 //! A project's files on the host, and which of its VMs run.
 
+use std::cell::RefCell;
+use std::fs::File;
+use std::io::Write;
+use std::marker::PhantomData;
+use std::os::fd::AsRawFd as _;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
 
-use crate::paths::{OWNER_LINK, ensure_dir, give_to_owner, resolve};
+use crate::paths::{OWNER_LINK, ensure_dir, give_to_owner, resolve, sudo_ids};
 use crate::project::Project;
 use crate::vmstate::{VmState, named_holder, named_qemus};
 use crate::yaml::repr_str;
@@ -13,6 +19,34 @@ use crate::yaml::repr_str;
 pub const CONSOLE_LOG: &str = "console.log";
 /// QEMU's own stdout and stderr since the VM's last launch, in its state directory.
 pub const QEMU_LOG: &str = "qemu.log";
+
+thread_local! {
+    /// The lock files of the projects this thread holds locked.
+    static LOCKED: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A project held for one command that launches, stops or removes its VMs,
+/// so that no other pontoon does so meanwhile; released when dropped.
+///
+/// The lock is an exclusive `flock` on `<project>.lock` beside the project's
+/// runtime directory, which `down` removes. The kernel releases it when the
+/// process ends, however it ends. The descriptor is close-on-exec, so no
+/// QEMU or helper started under the lock keeps it held.
+#[derive(Debug)]
+pub struct ProjectLock {
+    /// The lock file, when this is the thread's first hold on the project.
+    held: Option<(File, PathBuf)>,
+    /// Released by the thread that took it, whose record of it this clears.
+    _thread: PhantomData<*const ()>,
+}
+
+impl Drop for ProjectLock {
+    fn drop(&mut self) {
+        if let Some((_, path)) = &self.held {
+            LOCKED.with_borrow_mut(|locked| locked.retain(|held| held != path));
+        }
+    }
+}
 
 /// Another project of this user with VMs running.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,6 +116,53 @@ impl Project {
     /// As [`Project::run_dir`].
     pub fn pid_file(&self, vm: &str) -> Result<PathBuf> {
         Ok(self.vm_dir(vm)?.join("pid"))
+    }
+
+    /// Take the project's lock for command `verb`, first waiting, with one
+    /// line to `status`, for another pontoon that holds it. A thread that
+    /// already holds the project takes it again at once.
+    ///
+    /// # Errors
+    /// No runtime directory, the lock file cannot be made, or `status` cannot be written.
+    pub fn lock(&self, verb: &str, status: &mut impl Write) -> Result<ProjectLock> {
+        let run_dir = self.run_dir()?;
+        let root = run_dir
+            .parent()
+            .with_context(|| format!("{} has no parent directory", run_dir.display()))?;
+        let path = root.join(format!("{}.lock", self.name));
+        if LOCKED.with_borrow(|locked| locked.contains(&path)) {
+            return Ok(ProjectLock {
+                held: None,
+                _thread: PhantomData,
+            });
+        }
+        let owner = sudo_ids(&crate::environ::Environ::from_process());
+        ensure_dir(root, owner)?;
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .custom_flags(libc::O_NOFOLLOW)
+            .mode(0o600)
+            .open(&path)
+            .with_context(|| format!("cannot open {}", path.display()))?;
+        give_to_owner(&path, owner)?;
+        if !flock(&file, libc::LOCK_EX | libc::LOCK_NB)
+            .with_context(|| format!("cannot lock {}", path.display()))?
+        {
+            writeln!(
+                status,
+                "{verb}: waiting for another pontoon to finish with project {}...",
+                self.name
+            )?;
+            flock(&file, libc::LOCK_EX)
+                .with_context(|| format!("cannot lock {}", path.display()))?;
+        }
+        LOCKED.with_borrow_mut(|locked| locked.push(path.clone()));
+        Ok(ProjectLock {
+            held: Some((file, path)),
+            _thread: PhantomData,
+        })
     }
 
     /// Create the project's runtime directory and name this compose file as its owner.
@@ -262,6 +343,24 @@ impl Project {
             bail!("unknown VM {}", repr_str(unknown));
         }
         Ok(names.to_vec())
+    }
+}
+
+/// `flock(2)` on `file`, again after a signal interrupts it. Returns whether
+/// the lock was taken: `false` only when `operation` asks not to wait and
+/// another open of the file holds it.
+fn flock(file: &File, operation: libc::c_int) -> std::io::Result<bool> {
+    loop {
+        // SAFETY: flock on a descriptor this function borrows open.
+        if unsafe { libc::flock(file.as_raw_fd(), operation) } == 0 {
+            return Ok(true);
+        }
+        let error = std::io::Error::last_os_error();
+        match error.kind() {
+            std::io::ErrorKind::Interrupted => {}
+            std::io::ErrorKind::WouldBlock => return Ok(false),
+            _ => return Err(error),
+        }
     }
 }
 

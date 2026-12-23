@@ -121,6 +121,7 @@ Pontoon has no daemon and no state database. `pontoon up` launches detached QEMU
 
 ```
 $XDG_RUNTIME_DIR/pontoon/            /run/user/<uid>/pontoon unless set
+  <project>.lock                     held by the one command changing which of the project's VMs run
   <project>/                         0700
     compose -> /path/to/pontoon.yml  the compose file that owns the project
     cid_base                         the vsock CID block the project holds while it runs
@@ -150,6 +151,7 @@ $XDG_STATE_HOME/pontoon/             ~/.local/state/pontoon unless set
 - **Not created:** no directory for the VM.
 - **Former:** a QEMU the project started for a service its topology no longer has, because the service was renamed or removed while its VM ran. `pontoon ps` lists it, `up` leaves it and the runtime files it uses in place, and `pontoon down`, alone or with its name, stops it.
 - **Rebuilt:** `up` compares each running VM's `booted` record with its initrd, kernel and environment, and reports, but does not apply, a change: it never stops a running VM, and names the `pontoon restart` that applies it. A VM launched without a `booted` record counts as rebuilt; a record from a pontoon that predates the kernel field leaves its kernel unreported.
+- **One at a time:** `up`, `start`, `restart`, `stop`, `rm` and `down` each hold the project's lock (an `flock` on `<project>.lock`) from start to finish, so two of them on one project, from two terminals, the MCP server or two consumers starting one shared project, run one after the other. The one that waits says so. That includes waiting for a long `up`, through its boots and healthchecks; interrupting that `up` releases the lock. `kill`, `ps`, `logs`, `exec`, `cp`, `console` and the builds never wait.
 - **Ownership:** the `compose` link names the `pontoon.yml` that owns the project; another file with the same project name is refused while the project has running VMs.
 
 `pontoon down` stops the project's VMs, former ones included, and removes its runtime directory and every scratch disk. Logs, captures and volumes stay; `pontoon down --purge` removes them too, as `docker compose down -v` removes volumes.

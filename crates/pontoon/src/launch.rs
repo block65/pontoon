@@ -56,6 +56,8 @@ pub fn up(
     caller: &Caller,
     status: &mut impl Write,
 ) -> Result<()> {
+    // What runs is read under the lock: another pontoon may have been launching or stopping it.
+    let _lock = project.lock("up", status)?;
     let targets = with_dependencies(project, &project.resolve_vm_names(vms)?);
     preflight(project, &targets)?;
     let running = project.running_vms(&targets)?;
@@ -347,6 +349,7 @@ pub fn start(
     caller: &Caller,
     status: &mut impl Write,
 ) -> Result<()> {
+    let _lock = project.lock("start", status)?;
     let targets = project.resolve_vm_names(vms)?;
     let running = project.running_vms(&targets)?;
     let to_start: Vec<String> = targets
@@ -387,6 +390,7 @@ pub fn restart(
     caller: &Caller,
     status: &mut impl Write,
 ) -> Result<()> {
+    let _lock = project.lock("restart", status)?;
     let targets = project.resolve_vm_names(vms)?;
     preflight(project, &targets)?;
     check_links(project, &targets, "restart")?;

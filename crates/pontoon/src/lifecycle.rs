@@ -168,6 +168,7 @@ fn remove_vm_runtime(project: &Project, vm: &str) -> Result<()> {
 /// An unknown VM, consumers attached without `force`, no runtime directory,
 /// or `status` cannot be written.
 pub fn stop(project: &Project, vms: &[String], force: bool, status: &mut impl Write) -> Result<()> {
+    let _lock = project.lock("stop", status)?;
     let running = project.running_vms(&project.resolve_vm_names(vms)?)?;
     if running.is_empty() {
         writeln!(status, "stop: no VMs to stop")?;
@@ -258,6 +259,7 @@ pub fn rm(
     stop_first: bool,
     status: &mut impl Write,
 ) -> Result<()> {
+    let _lock = project.lock("rm", status)?;
     let targets = project.resolve_vm_names(vms)?;
     let running = project.running_vms(&targets)?;
     if !running.is_empty() {
@@ -317,6 +319,7 @@ pub fn down(
     uid: u32,
     status: &mut impl Write,
 ) -> Result<()> {
+    let _lock = project.lock("down", status)?;
     let purge = options.purge;
     let mut former = project.former_vms(uid);
     let targets = if vms.is_empty() {

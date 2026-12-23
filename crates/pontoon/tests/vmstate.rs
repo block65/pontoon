@@ -525,6 +525,37 @@ fn ps_reports_and_down_stops_a_qemu_whose_runtime_directory_is_gone() {
 }
 
 #[test]
+fn a_project_lock_is_released_with_a_process_started_under_it_still_running() {
+    let fx = Fixture::new("st-lock", &["vm"]);
+    let mut status = Vec::new();
+    let lock = fx.project.lock("up", &mut status).unwrap();
+    // The thread that holds the project takes it again without waiting on itself.
+    let again = fx.project.lock("stop", &mut status).unwrap();
+    let log = tempfile::tempfile().unwrap();
+    let mut child = pontoon::spawn::spawn(
+        &names(&["sleep", "30"]),
+        &log,
+        Vec::new(),
+        &pontoon::spawn::RunAs::default(),
+    )
+    .unwrap();
+    drop(again);
+    drop(lock);
+    // Another open of the lock file finds it free: the child kept no descriptor of it.
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| drop(fx.project.lock("down", &mut status).unwrap()))
+            .join()
+            .unwrap();
+    });
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(String::from_utf8(status).unwrap(), "");
+    // The lock file is beside the runtime directory, which `down` removes.
+    assert!(!fx.project.run_dir().unwrap().exists());
+}
+
+#[test]
 fn stop_keeps_the_runtime_directory_so_ps_shows_exited() {
     let fx = Fixture::new("st-stop", &["a", "b"]);
     let _a = fx.launch("a");
