@@ -248,6 +248,18 @@ fn a_service_without_layers_is_rejected() {
 }
 
 #[test]
+fn memory_is_more_than_nothing() {
+    for (memory, shown) in [("0", "0"), ("0m", "'0m'"), ("0g", "'0g'")] {
+        assert_eq!(
+            error(&format!(
+                "services:\n  vm: {{layers: [base], memory: {memory}}}\n"
+            )),
+            format!("vm: memory {shown} is not a size like 256m or 1g"),
+        );
+    }
+}
+
+#[test]
 fn kernel_args_values_must_be_scalars() {
     for (bad, shown) in [("[a, b]", "['a', 'b']"), ("{k: v}", "{'k': 'v'}")] {
         assert_eq!(

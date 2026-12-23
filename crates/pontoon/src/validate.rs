@@ -1657,7 +1657,7 @@ pub fn parse_memory(size: &str) -> Option<u64> {
 /// Fields pontoon reads as text keep the text written: `memory` and each `kernel_args` value.
 ///
 /// # Errors
-/// A memory size that does not parse, or a kernel argument that is not a scalar.
+/// A memory size that does not parse or is zero, or a kernel argument that is not a scalar.
 pub fn scalars(services: &mut Map) -> Result<()> {
     for (vm, svc) in services.iter_mut() {
         let vm = vm.to_text();
@@ -1666,7 +1666,9 @@ pub fn scalars(services: &mut Map) -> Result<()> {
         };
         if let Some(memory) = svc.get_mut("memory") {
             match memory.scalar_text() {
-                Some(text) if parse_memory(text).is_some() => *memory = Node::string(text),
+                Some(text) if parse_memory(text).is_some_and(|megabytes| megabytes > 0) => {
+                    *memory = Node::string(text);
+                }
                 _ => bail!(
                     "{vm}: memory {} is not a size like 256m or 1g",
                     memory.repr()
