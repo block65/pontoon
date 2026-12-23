@@ -517,7 +517,7 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Result<Option<String>> {
     if let Some(args) = svc.get("kernel_args").and_then(Node::as_map) {
         parts.extend(
             args.iter()
-                .map(|(key, value)| format!("{}={}", key.to_text(), value.to_text())),
+                .map(|(key, value)| format!("{}={}", key.key_text(), value.to_text())),
         );
     }
     Ok(Some(parts.join(" ")))

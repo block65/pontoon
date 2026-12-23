@@ -865,7 +865,7 @@ pub fn kernel_args(services: &Map) -> Result<()> {
             continue;
         };
         for (key, value) in args.iter() {
-            let key = key.to_text();
+            let key = key.key_text();
             if key.is_empty() || splits(&key) || key.contains('=') {
                 bail!(
                     "{vm}: kernel_args key {} must be one word without '=' or '\"'",
@@ -1181,7 +1181,7 @@ pub fn captures(services: &mut Map) -> Result<()> {
                 Some(Node::Scalar(Scalar {
                     kind: Kind::Int(bytes),
                     ..
-                })) if *bytes >= 1 => Node::int(*bytes),
+                })) if (1..=i64::from(u32::MAX)).contains(bytes) => Node::int(*bytes),
                 Some(other) => bail!(
                     "{place}.snaplen must be a number of bytes from 1 to {}, got {}",
                     u32::MAX,

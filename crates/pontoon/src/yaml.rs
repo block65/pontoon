@@ -282,7 +282,11 @@ impl Node {
         }
     }
 
-    fn json_key(&self) -> String {
+    /// The node as a mapping key's text, as [`Map::to_json`] writes it: a
+    /// string as is, `null`, `true` and `false`, a number as [`Node::repr`]
+    /// shows it, a collection quoted whole.
+    #[must_use]
+    pub fn key_text(&self) -> String {
         match self {
             Node::Scalar(scalar) => match scalar.kind {
                 Kind::Null => "null".to_owned(),
@@ -385,13 +389,12 @@ impl Map {
         self.insert(Node::string(key), value);
     }
 
-    /// The mapping as a JSON object. A non-string key becomes its text: `null`, `true`,
-    /// `false`, the number as written by [`Node::repr`], a collection quoted whole.
+    /// The mapping as a JSON object, each key as its [`Node::key_text`].
     #[must_use]
     pub fn to_json(&self) -> serde_json::Value {
         serde_json::Value::Object(
             self.iter()
-                .map(|(key, value)| (key.json_key(), value.to_json()))
+                .map(|(key, value)| (key.key_text(), value.to_json()))
                 .collect(),
         )
     }
@@ -564,14 +567,14 @@ fn tagged_kind(tag: &Tag, text: &str) -> Result<Kind> {
     Ok(kind)
 }
 
-/// Builds the tree from parser events.
-struct Loader<'input> {
-    parser: Parser<'input, saphyr_parser::StrInput<'input>>,
 /// The most nodes a document's aliases may expand to. Each alias copies its
 /// anchor's tree, so aliases of aliases multiply: a few hundred bytes can
 /// name billions of nodes.
 const MAX_ALIASED_NODES: usize = 100_000;
 
+/// Builds the tree from parser events.
+struct Loader<'input> {
+    parser: Parser<'input, saphyr_parser::StrInput<'input>>,
     /// Each anchor's node and the number of nodes in it.
     anchors: HashMap<usize, (Node, usize)>,
     /// The nodes aliases have expanded to so far.
@@ -692,9 +695,6 @@ impl<'input> Loader<'input> {
             let (event, _) = self.next()?;
             let value = self.node(event)?;
             if is_merge {
-                merges.extend(merge_sources(value)?);
-                continue;
-            }
                 if !merges.is_empty() {
                     bail!(
                         "{}:{}: duplicate key '<<'",
@@ -702,6 +702,9 @@ impl<'input> Loader<'input> {
                         span.start.col() + 1
                     );
                 }
+                merges.extend(merge_sources(value)?);
+                continue;
+            }
             if own.iter().any(|(k, _)| k.same_key(&key)) {
                 bail!(
                     "{}:{}: duplicate key {}",
@@ -768,6 +771,7 @@ pub fn parse(text: &str) -> Result<Option<Node>> {
     let mut loader = Loader {
         parser: Parser::new_from_str(text),
         anchors: HashMap::new(),
+        aliased: 0,
     };
     let mut document = None;
     loop {
@@ -778,7 +782,6 @@ pub fn parse(text: &str) -> Result<Option<Node>> {
             Event::DocumentStart(_) => {
                 if document.is_some() {
                     bail!(
-        aliased: 0,
                         "{}:{}: expected a single document",
                         span.start.line(),
                         span.start.col() + 1
@@ -843,14 +846,14 @@ mod tests {
     }
 
     #[test]
-    fn repr_quotes_strings_and_spells_out_constants() {
-        assert_eq!(repr_str("it's"), "\"it's\"");
-    #[test]
     fn a_second_merge_key_is_a_duplicate_key() {
         let err = parse("x: &x {a: 1}\ny: &y {b: 2}\nz:\n  <<: *x\n  <<: *y\n").unwrap_err();
         assert_eq!(err.to_string(), "5:3: duplicate key '<<'");
     }
 
+    #[test]
+    fn repr_quotes_strings_and_spells_out_constants() {
+        assert_eq!(repr_str("it's"), "\"it's\"");
         assert_eq!(repr_str("web\n"), "'web\\n'");
         assert_eq!(
             load("{a: [1, 2.0, null, true, x]}").repr(),
@@ -858,12 +861,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn empty_stream_is_none() {
-        assert!(parse("").unwrap().is_none());
-        assert!(parse("# only a comment\n").unwrap().is_none());
-    }
-}
     #[test]
     fn aliases_expand_to_a_bounded_number_of_nodes() {
         let mut text = String::from("x-a0: &a0 [lol, lol, lol, lol, lol, lol, lol, lol, lol]\n");
@@ -886,3 +883,9 @@ mod tests {
         assert!(parse(&shared).is_ok());
     }
 
+    #[test]
+    fn empty_stream_is_none() {
+        assert!(parse("").unwrap().is_none());
+        assert!(parse("# only a comment\n").unwrap().is_none());
+    }
+}

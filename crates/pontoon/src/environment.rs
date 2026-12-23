@@ -154,7 +154,7 @@ pub fn service_environment(svc: &Map, base: &Path, vars: &ProjectVars, vm: &str)
         None => {}
         Some(Node::Map(map)) => {
             for (key, value) in map.iter() {
-                let key = key.to_text();
+                let key = key.key_text();
                 let value = if value.is_null() {
                     None
                 } else {

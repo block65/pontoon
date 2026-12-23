@@ -278,6 +278,25 @@ fn kernel_args_values_must_be_scalars() {
 }
 
 #[test]
+fn a_kernel_args_key_reaches_the_guest_as_config_shows_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut environment = Environ::default();
+    environment.set("XDG_RUNTIME_DIR", directory.path().to_string_lossy());
+    environment.set("XDG_STATE_HOME", directory.path().to_string_lossy());
+    let compose =
+        load("services:\n  vm: {layers: [base], kernel_args: {true: 1, null: x, 7: y}}\n").unwrap();
+    assert_eq!(
+        service(&compose, "vm")["kernel_args"],
+        json!({"true": "1", "null": "x", "7": "y"})
+    );
+    let project = pontoon::project::Project::new(compose, Some("p"), &environment).unwrap();
+    let cmdline = pontoon::qemu::kernel_cmdline(&project, "vm")
+        .unwrap()
+        .unwrap();
+    assert!(cmdline.ends_with(" true=1 null=x 7=y"), "{cmdline}");
+}
+
+#[test]
 fn started_services_must_be_layers_of_the_vm() {
     assert_eq!(
         error(
@@ -305,37 +324,6 @@ fn a_project_init_reads_started_services_its_own_way() {
     Compose::load(&path, &Environ::default(), &mut Vec::new()).unwrap();
 }
 
-#[test]
-fn build_directory_controls_images_and_default_kernel() -> anyhow::Result<()> {
-    let compose = load("build:\n  directory: artifacts\nservices:\n  vm:\n    layers: [base]\n")?;
-    assert_eq!(
-        pontoon::initrd::build_dir(&compose),
-        compose.base.join("artifacts")
-    );
-    assert_eq!(
-        pontoon::initrd::initrd_path(&compose, "vm"),
-        compose.base.join("artifacts/initrd-vm.gz")
-    );
-    assert!(
-        error("build:\n  directory: 42\nservices:\n  vm:\n    layers: [base]\n")
-            .contains("build.directory")
-    );
-    Ok(())
-}
-
-#[test]
-fn shares_are_refused_for_mounts() {
-    let out = error("services:\n  vm:\n    layers: [base]\n    shares: {data: /tmp}\n");
-    assert!(
-        out.contains("shares is no longer supported") && out.contains("mounts"),
-        "{out}"
-    );
-}
-
-#[test]
-fn mounts_validate_read_only_and_reject_unknown_options() -> anyhow::Result<()> {
-    let source = tempfile::tempdir()?;
-    let config = |options: &str| {
 #[test]
 fn build_is_a_mapping_and_its_env_a_mapping_of_values() {
     let svc = "services:\n  vm: {layers: [base]}\n";

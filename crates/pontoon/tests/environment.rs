@@ -212,6 +212,19 @@ fn bad_environment_is_an_error() {
 }
 
 #[test]
+fn an_environment_key_that_is_not_a_string_is_named_as_config_shows_it() {
+    let dir = project_dir(
+        "services:\n  vm:\n    layers: [base]\n    environment: {true: a, null: b}\n",
+        &[],
+    );
+    let env = Environ::default();
+    assert_eq!(
+        service_json(dir.path(), &env, "vm")["environment"],
+        json!({"true": "a", "null": "b"})
+    );
+}
+
+#[test]
 fn render_quotes_single_quotes() {
     assert_eq!(render_guest_env([("A", "it's")]), "export A='it'\\''s'\n");
 }
