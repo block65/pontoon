@@ -7,8 +7,9 @@
 //! connect. Everything a flow holds was chosen by a consumer or an upstream,
 //! so it reaches a terminal only through [`printable`].
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::io::{IsTerminal as _, Write};
+use std::io::{IsTerminal as _, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -269,11 +270,18 @@ fn detail(flow: &Flow, out: &mut impl Write) -> Result<()> {
 }
 
 /// Print the flows held, then each one as it ends, until interrupted.
-fn follow(client: &mut Client, json: bool, out: &mut impl Write) -> Result<()> {
-    // Subscribed first, so no flow ends unseen between the list and the events.
-    client.subscribe()?;
-    let mut shown = 0;
-    let show = |flow: &Flow, out: &mut dyn Write| -> Result<()> {
+fn follow<S: Read + Write>(client: &mut Client<S>, json: bool, out: &mut impl Write) -> Result<()> {
+    // The flows printed, of those the proxy still holds. A flow is told again
+    // each time it changes after it ended, as when its request body outlasts
+    // its response, and is printed the first time only.
+    let mut shown = BTreeSet::new();
+    if !json {
+        writeln!(out, "{HEADING}")?;
+    }
+    let mut show = |flow: &Flow, shown: &mut BTreeSet<u64>| -> Result<()> {
+        if flow.ended_ms.is_none() || !shown.insert(flow.id) {
+            return Ok(());
+        }
         if json {
             writeln!(out, "{}", flow_json(flow))?;
         } else {
@@ -282,25 +290,26 @@ fn follow(client: &mut Client, json: bool, out: &mut impl Write) -> Result<()> {
         out.flush()?;
         Ok(())
     };
-    if !json {
-        writeln!(out, "{HEADING}")?;
-    }
-    for flow in client.flows()? {
-        if flow.ended_ms.is_some() {
-            shown = shown.max(flow.revision);
-            show(&flow, out)?;
-        }
-    }
     loop {
-        match client.event()?.kind {
-            Some(event::Kind::Flow(flow)) if flow.ended_ms.is_some() && flow.revision > shown => {
-                shown = flow.revision;
-                show(&flow, out)?;
+        // Subscribed first, so no flow ends unseen between the list and the events.
+        client.subscribe()?;
+        let flows = client.flows()?;
+        // Nothing more is told of a flow the proxy let go.
+        if let Some(first) = flows.first() {
+            shown = shown.split_off(&first.id);
+        }
+        for flow in &flows {
+            show(flow, &mut shown)?;
+        }
+        loop {
+            match client.event()?.kind {
+                Some(event::Kind::Flow(flow)) => show(&flow, &mut shown)?,
+                Some(event::Kind::Trimmed(trimmed)) => shown = shown.split_off(&trimmed.first),
+                // Events were missed, as when many flows end while a long
+                // list is read: the flows are listed again.
+                Some(event::Kind::Lagged(_)) => break,
+                _ => {}
             }
-            Some(event::Kind::Lagged(_)) => {
-                bail!("the proxy sent flows faster than they were read here")
-            }
-            _ => {}
         }
     }
 }
@@ -361,6 +370,9 @@ pub fn flows(project: &Project, args: Vec<OsString>, out: &mut impl Write) -> Re
 
 #[cfg(test)]
 mod tests {
+    use pontoon_proxy_proto::response::Answer;
+    use pontoon_proxy_proto::{FlowBatch, Lagged, ServerMessage, Subscribed, Trimmed, Welcome};
+
     use super::*;
 
     fn parsed(words: &[&str]) -> Result<Options, UsageError> {
@@ -377,6 +389,120 @@ mod tests {
         assert!(parsed(&["12", "both"]).is_err());
         assert!(parsed(&["12", "request", "more"]).is_err());
         assert!(parsed(&["--follow", "12"]).is_err());
+    }
+
+    /// A proxy that has said all of `frames` and then closes; requests to it go nowhere.
+    struct Scripted {
+        frames: std::io::Cursor<Vec<u8>>,
+    }
+
+    impl Scripted {
+        fn new(messages: &[ServerMessage]) -> Result<Self> {
+            let mut frames = Vec::new();
+            for message in messages {
+                pontoon_proxy_proto::write_frame(&mut frames, message)?;
+            }
+            Ok(Self {
+                frames: std::io::Cursor::new(frames),
+            })
+        }
+    }
+
+    impl Read for Scripted {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            self.frames.read(buffer)
+        }
+    }
+
+    impl Write for Scripted {
+        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+            Ok(buffer.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A flow that ended, with `path` to tell it by.
+    fn ended(id: u64, revision: u64, path: &str) -> Flow {
+        Flow {
+            id,
+            revision,
+            ended_ms: Some(1),
+            method: "GET".to_owned(),
+            path: Some(path.to_owned()),
+            ..Flow::default()
+        }
+    }
+
+    fn flows_answer(request_id: u64, flows: Vec<Flow>) -> ServerMessage {
+        ServerMessage::response(request_id, Answer::Flows(FlowBatch { flows, last: true }))
+    }
+
+    fn flow_event(flow: Flow) -> ServerMessage {
+        ServerMessage::event(event::Kind::Flow(Box::new(flow)))
+    }
+
+    /// What `--follow` prints of a proxy that says `messages` after its welcome.
+    fn followed(messages: Vec<ServerMessage>) -> Result<String> {
+        let mut script = vec![ServerMessage::response(
+            1,
+            Answer::Welcome(Welcome::default()),
+        )];
+        script.extend(messages);
+        let mut client = Client::greet(Scripted::new(&script)?)?;
+        let mut out = Vec::new();
+        let ending = follow(&mut client, false, &mut out);
+        let closed = ending
+            .as_ref()
+            .err()
+            .and_then(|error| error.downcast_ref::<pontoon_proxy_proto::Error>());
+        anyhow::ensure!(
+            matches!(closed, Some(pontoon_proxy_proto::Error::Closed)),
+            "followed until {ending:?}"
+        );
+        Ok(String::from_utf8(out)?)
+    }
+
+    #[test]
+    fn a_followed_flow_is_printed_once_however_often_it_changes_after_it_ends() -> Result<()> {
+        let printed = followed(vec![
+            ServerMessage::response(2, Answer::Subscribed(Subscribed {})),
+            flows_answer(3, vec![ended(1, 1, "/listed")]),
+            // Its response ended before its request body did: two changes.
+            flow_event(ended(2, 2, "/early-response")),
+            flow_event(ended(2, 3, "/early-response")),
+            ServerMessage::event(event::Kind::Trimmed(Trimmed { first: 2 })),
+            flow_event(ended(2, 4, "/early-response")),
+            flow_event(ended(3, 5, "/after")),
+        ])?;
+        let paths: Vec<&str> = printed
+            .lines()
+            .skip(1)
+            .filter_map(|line| line.split_whitespace().last())
+            .collect();
+        assert_eq!(paths, ["/listed", "/early-response", "/after"], "{printed}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_follower_that_fell_behind_lists_again_and_carries_on() -> Result<()> {
+        let printed = followed(vec![
+            ServerMessage::response(2, Answer::Subscribed(Subscribed {})),
+            flows_answer(3, vec![ended(1, 1, "/listed")]),
+            ServerMessage::event(event::Kind::Lagged(Lagged {})),
+            ServerMessage::response(4, Answer::Subscribed(Subscribed {})),
+            flows_answer(5, vec![ended(1, 1, "/listed"), ended(2, 2, "/missed")]),
+            flow_event(ended(3, 3, "/after")),
+        ])?;
+        let paths: Vec<&str> = printed
+            .lines()
+            .skip(1)
+            .filter_map(|line| line.split_whitespace().last())
+            .collect();
+        assert_eq!(paths, ["/listed", "/missed", "/after"], "{printed}");
+        Ok(())
     }
 
     #[test]
