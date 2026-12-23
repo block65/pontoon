@@ -316,7 +316,8 @@ impl Compose {
         compose.resolve_environments(vars)?;
         compose.links = validate::links(&compose.networks, &compose.services)?;
         validate::captures(&mut compose.services)?;
-        validate::addresses(&compose.services)?;
+        validate::subnets(&compose.networks)?;
+        validate::addresses(&compose.networks, &compose.services)?;
         validate::gateways(&compose.services)?;
         validate::cpus(&compose.services)?;
         validate::console(&compose.services)?;

@@ -522,6 +522,94 @@ fn a_scratch_disk_hides_no_mount_wherever_the_mount_gets_its_target() {
 }
 
 #[test]
+fn addresses_gateways_and_subnets_are_ipv4() {
+    let yml = |subnet: &str, attachment: &str| {
+        format!(
+            "networks:\n  a: {{subnet: {subnet}}}\n  b: {{subnet: {subnet}}}\n\
+             services:\n  vm:\n    layers: [base]\n    networks:\n      a: {{{attachment}}}\n  \
+             peer:\n    layers: [base]\n    networks: {{a: {{ipv4_address: 10.1.0.9}}, b: {{ipv4_address: 10.1.0.2}}}}\n"
+        )
+    };
+    for (subnet, attachment, want) in [
+        (
+            "10.1.0.0/24",
+            "ipv4_address: '10.1.0.2 init=/bin/sh'",
+            "vm: networks.a.ipv4_address '10.1.0.2 init=/bin/sh' is not an IPv4 address",
+        ),
+        (
+            "10.1.0.0/24",
+            "ipv4_address: 10.1.0.2/24",
+            "vm: networks.a.ipv4_address '10.1.0.2/24' is not an IPv4 address",
+        ),
+        (
+            "10.1.0.0/24",
+            "ipv4_address: 10.1.0.2, gateway: '10.1.0.1 quiet'",
+            "vm: networks.a.gateway '10.1.0.1 quiet' is not an IPv4 address",
+        ),
+        (
+            "banana",
+            "ipv4_address: 10.1.0.2",
+            "networks.a: subnet banana is not an IPv4 ADDRESS/PREFIX",
+        ),
+        (
+            "10.1.0.0/24",
+            "ipv4_address: 10.2.0.2",
+            "vm: networks.a.ipv4_address 10.2.0.2 is outside the network's subnet 10.1.0.0/24",
+        ),
+        (
+            "10.1.0.0/24, egress: true",
+            "ipv4_address: 10.1.0.254",
+            "vm: networks.a.ipv4_address 10.1.0.254 is the address of the network's own gateway",
+        ),
+        (
+            "10.1.0.0/24",
+            "ipv4_address: 10.1.0.9",
+            "peer: networks.a.ipv4_address 10.1.0.9 is already vm's",
+        ),
+    ] {
+        let message = error(&yml(subnet, attachment));
+        assert!(message.contains(want), "{subnet} {attachment}: {message}");
+    }
+    // Empty and null are unset, an address without a subnet is taken as
+    // written, and isolated networks may share a subnet.
+    for (subnet, attachment) in [
+        ("10.1.0.0/24", "ipv4_address: 10.1.0.2, gateway: 10.1.0.1"),
+        ("10.1.0.0/24", "ipv4_address: '', gateway: ''"),
+        ("10.1.0.0/24", "ipv4_address: , gateway: "),
+        ("''", "ipv4_address: 10.2.0.2"),
+        ("", "ipv4_address: 10.2.0.2"),
+        ("10.1.0.0/24", "ipv4_address: 10.1.0.254"),
+    ] {
+        if let Err(error) = load(&yml(subnet, attachment)) {
+            panic!("{subnet} {attachment}: {error:#}");
+        }
+    }
+}
+
+#[test]
+fn an_unset_gateway_on_a_later_network_keeps_the_default_route() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut environment = Environ::default();
+    environment.set("XDG_RUNTIME_DIR", directory.path().to_string_lossy());
+    environment.set("XDG_STATE_HOME", directory.path().to_string_lossy());
+    let compose = load(
+        "networks:\n  a: {subnet: 10.1.0.0/24}\n  b: {subnet: 10.2.0.0/24}\n\
+         services:\n  vm:\n    layers: [base]\n    networks:\n      \
+         a: {ipv4_address: 10.1.0.2, gateway: 10.1.0.1}\n      \
+         b: {ipv4_address: 10.2.0.2, gateway: ''}\n",
+    )
+    .unwrap();
+    let project = pontoon::project::Project::new(compose, Some("p"), &environment).unwrap();
+    let cmdline = pontoon::qemu::kernel_cmdline(&project, "vm")
+        .unwrap()
+        .unwrap();
+    assert!(
+        cmdline.split(' ').any(|arg| arg == "net.gw=10.1.0.1"),
+        "{cmdline}"
+    );
+}
+
+#[test]
 fn a_vm_takes_one_gateway() {
     let yml = "networks:\n  a: {subnet: 10.1.0.0/24}\n  b: {subnet: 10.2.0.0/24}\n\
                services:\n  vm:\n    layers: [base]\n    networks:\n      \

@@ -1,6 +1,7 @@
 //! Checks on a pontoon.yml's networks and services, each normalising what it accepts.
 
 use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Result, anyhow, bail};
@@ -1160,32 +1161,96 @@ pub fn captures(services: &mut Map) -> Result<()> {
     Ok(())
 }
 
-/// No two VMs take the same address on one network.
+/// Each attachment's `ipv4_address` and `gateway`, when set, is an IPv4
+/// address: both reach the kernel command line as written. An address lies
+/// in its network's subnet, when the network has one, is not the address a
+/// routed network's own gateway takes, and is no other VM's on that network.
+/// An empty or null value is unset.
 ///
 /// # Errors
-/// The first address taken twice.
-pub fn addresses(services: &Map) -> Result<()> {
-    let mut seen: Vec<(&str, &Node, &str)> = Vec::new();
+/// The first value that is not an address, or address that is outside its
+/// subnet, the gateway's, or taken twice.
+pub fn addresses(networks: &Map, services: &Map) -> Result<()> {
+    let ipv4 = |value: &Node, place: &str| -> Result<Ipv4Addr> {
+        match value.as_str().and_then(|text| text.parse().ok()) {
+            Some(address) => Ok(address),
+            None => bail!(
+                "{place} {} is not an IPv4 address, such as 10.0.0.2",
+                value.repr()
+            ),
+        }
+    };
+    let mut seen: Vec<(&str, Ipv4Addr, &str)> = Vec::new();
     for (vm, svc) in services_of(services) {
         for (net, attachment) in attachments(svc) {
-            let Some(addr) = attachment
-                .as_map()
-                .and_then(|cfg| cfg.get("ipv4_address"))
-                .filter(|addr| addr.truthy())
-            else {
+            let field = |key: &str| {
+                attachment
+                    .as_map()
+                    .and_then(|cfg| cfg.get(key))
+                    .filter(|value| value.truthy())
+            };
+            if let Some(gateway) = field("gateway") {
+                ipv4(gateway, &format!("{vm}: networks.{net}.gateway"))?;
+            }
+            let Some(written) = field("ipv4_address") else {
                 continue;
             };
-            if let Some((_, _, owner)) = seen.iter().find(|(n, a, _)| *n == net && a.same_key(addr))
+            let place = format!("{vm}: networks.{net}.ipv4_address");
+            let address = ipv4(written, &place)?;
+            let net_cfg = networks.get(net).and_then(Node::as_map);
+            if let Some(net_cfg) = net_cfg
+                && let Some(cidr) = subnet(net, net_cfg)?
             {
-                bail!(
-                    "{vm}: networks.{net}.ipv4_address {} is already {owner}'s",
-                    addr.to_text()
-                );
+                if !cidr.contains(address) {
+                    bail!("{place} {address} is outside the network's subnet {cidr}");
+                }
+                if routed(net_cfg) && crate::switch::gateway_address(cidr) == address {
+                    bail!(
+                        "{place} {address} is the address of the network's own gateway, which \
+                         its VMs route through; give the VM another"
+                    );
+                }
             }
-            seen.push((net, addr, vm));
+            if let Some((_, _, owner)) = seen.iter().find(|(n, a, _)| *n == net && *a == address) {
+                bail!("{place} {address} is already {owner}'s");
+            }
+            seen.push((net, address, vm));
         }
     }
     Ok(())
+}
+
+/// Every network's `subnet`, when set, is an IPv4 `ADDRESS/PREFIX`.
+///
+/// # Errors
+/// The first that is not.
+pub fn subnets(networks: &Map) -> Result<()> {
+    for (net, net_cfg) in networks.iter() {
+        if let Some(net_cfg) = net_cfg.as_map() {
+            subnet(&net.to_text(), net_cfg)?;
+        }
+    }
+    Ok(())
+}
+
+/// The subnet of the network `net`, whose settings are `net_cfg`; an empty
+/// or null one is unset.
+fn subnet(net: &str, net_cfg: &Map) -> Result<Option<Cidr>> {
+    let Some(written) = net_cfg.get("subnet").filter(|subnet| subnet.truthy()) else {
+        return Ok(None);
+    };
+    let written = written.to_text();
+    match Cidr::parse(&written) {
+        Some(cidr) => Ok(Some(cidr)),
+        None => bail!("networks.{net}: subnet {written} is not an IPv4 ADDRESS/PREFIX"),
+    }
+}
+
+/// Whether a network with the settings `net_cfg` is routed out through a
+/// gateway: it has `egress`, or destinations its `allow` opens.
+fn routed(net_cfg: &Map) -> bool {
+    net_cfg.get("egress").and_then(Node::as_bool) == Some(true)
+        || matches!(net_cfg.get("allow"), Some(Node::Seq(entries)) if !entries.is_empty())
 }
 
 /// At most one `gateway` per service: the guest has one default route, and
@@ -1524,19 +1589,15 @@ pub fn egress(networks: &Map) -> Result<()> {
                  with no host bridge to route through"
             );
         }
-        let Some(subnet) = net_cfg.get("subnet").filter(|subnet| subnet.truthy()) else {
+        let Some(cidr) = subnet(&net, net_cfg)? else {
             bail!(
                 "networks.{net}: {what} needs a subnet; its VMs reach what it opens through the \
                  subnet's .254 address"
             );
         };
-        let subnet = subnet.to_text();
-        let Some(cidr) = Cidr::parse(&subnet) else {
-            bail!("networks.{net}: subnet {subnet} is not an IPv4 ADDRESS/PREFIX");
-        };
         if cidr.host_address().is_none() {
             bail!(
-                "networks.{net}: subnet {subnet} has no .254 address for the {what} gateway — change the subnet"
+                "networks.{net}: subnet {cidr} has no .254 address for the {what} gateway — change the subnet"
             );
         }
     }

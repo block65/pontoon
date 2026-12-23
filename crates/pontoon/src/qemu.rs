@@ -451,7 +451,7 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Result<Option<String>> {
         if let Some(addr) = field("ipv4_address").filter(|addr| addr.truthy()) {
             addresses.push(format!("eth{iface}:{}/{prefix}", addr.to_text()));
         }
-        if let Some(gw) = field("gateway") {
+        if let Some(gw) = field("gateway").filter(|gw| gw.truthy()) {
             gateway = Some(gw);
             gateway_net = Some(net);
         }
@@ -480,7 +480,7 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Result<Option<String>> {
     if !addresses.is_empty() {
         parts.push(format!("net.ip={}", addresses.join(",")));
     }
-    if let Some(gateway) = gateway.filter(|gw| gw.truthy()) {
+    if let Some(gateway) = gateway {
         parts.extend(gateway_args(project, gateway, gateway_net));
     }
     parts.extend(allow);

@@ -344,7 +344,7 @@ fn an_existing_bridge_is_not_checked_for_clashes_again() {
 #[test]
 fn network_up_refuses_a_subnet_without_a_254_host_address() {
     let name = random_project();
-    for subnet in ["10.9.6.16/28", "10.9.6.0/25", "10.9.6.0/31", "not-a-subnet"] {
+    for subnet in ["10.9.6.16/28", "10.9.6.0/25", "10.9.6.0/31"] {
         let topology = Topology::new(
             &name,
             &one_vm_on("wan", &format!("{{host: true, subnet: {subnet}}}")),
