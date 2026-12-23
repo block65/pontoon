@@ -470,6 +470,19 @@ fn a_consumer_still_launching_keeps_its_addresses_and_its_shared_project() {
     }
 }
 
+fn a_shared_project_another_pontoon_is_booting_is_waited_for() {
+    let host = HostFixture::new();
+    let slow = [("FAKE_QEMU_SLOW_BOOT", "proxy")];
+    let booting = Running::start(host.command("work", &["-p", &host.provider, "up"], &slow));
+    eventually("the proxy's QEMU starts", || {
+        host.pid(&host.provider, "proxy")
+    });
+    // Attached before the proxy is healthy, the consumer would find no CA certificate.
+    let out = host.ok("work", &["up"]);
+    assert!(out.contains("attachment one to"), "{out}");
+    finished_ok(&booting.output(), &["up"]);
+}
+
 fn a_consumer_that_died_is_taken_from_its_own_exports_proxy() {
     let host = HostFixture::new();
     let [first, ..] = &host.consumers;
@@ -497,6 +510,10 @@ const TESTS: &[(&str, fn())] = &[
     (
         "a_consumer_still_launching_keeps_its_addresses_and_its_shared_project",
         a_consumer_still_launching_keeps_its_addresses_and_its_shared_project,
+    ),
+    (
+        "a_shared_project_another_pontoon_is_booting_is_waited_for",
+        a_shared_project_another_pontoon_is_booting_is_waited_for,
     ),
     (
         "a_consumer_that_died_is_taken_from_its_own_exports_proxy",

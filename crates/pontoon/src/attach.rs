@@ -36,7 +36,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, anyhow, bail};
 use serde_json::{Map as JsonMap, Value, json};
 
-use crate::agent_client::CappedOutput;
+use crate::agent_client::{CappedOutput, Discard};
 use crate::compose::{CA_DIR, EXPORTS_DIR};
 use crate::environ::Environ;
 use crate::export::{Credential, Export, Request};
@@ -44,8 +44,11 @@ use crate::global::{Grant, Host, Source};
 use crate::guest::{Command, EXEC_OUTPUT_HEAD_BYTES, EXEC_OUTPUT_TAIL_BYTES, Guest, Timeouts};
 use crate::launch::Caller;
 use crate::lifecycle::remove_tree;
+use crate::logfile::log_contains;
 use crate::paths::{ensure_dir, give_to_owner};
 use crate::project::Project;
+use crate::ps::BOOT_TOKEN;
+use crate::readiness::{BOOT_TIMEOUT, HEALTH_TIMEOUT, Healthcheck, wait_healthy, wait_ready};
 use crate::secret::StagedSecret;
 use crate::share::remove_entry;
 use crate::term::printable_bytes;
@@ -400,10 +403,60 @@ impl Provider {
         ))
     }
 
-    /// Start the export's service, and what it depends on, unless it runs.
+    /// Whether the export's service has booted and passes its healthcheck, asked once.
+    fn ready(&self) -> Result<bool> {
+        let service = &self.export.service;
+        if !log_contains(&self.project.vm_log(service)?, BOOT_TOKEN) {
+            return Ok(false);
+        }
+        let Some(healthcheck) = self
+            .project
+            .compose
+            .services
+            .get(service)
+            .and_then(Node::as_map)
+            .and_then(Healthcheck::of)
+        else {
+            return Ok(true);
+        };
+        let command = Command {
+            line: healthcheck.test.as_bytes(),
+            user: b"root",
+            timeout: healthcheck.timeout,
+        };
+        let passed =
+            Guest::of(&self.project, service)?.exec(&command, &mut Discard, &Timeouts::default());
+        Ok(matches!(passed, Ok(0)))
+    }
+
+    /// Wait for the export's service, which another pontoon is still
+    /// launching, to boot and pass its healthcheck.
+    fn wait_until_ready(&self, status: &mut dyn Write) -> Result<()> {
+        writeln!(
+            status,
+            "up: waiting for shared project {} to finish starting for its export {}",
+            self.project.name, self.export.name
+        )?;
+        let service = std::slice::from_ref(&self.export.service);
+        let mut out = Vec::new();
+        let result = wait_ready(&self.project, service, BOOT_TIMEOUT, &mut out, &mut |_| {
+            Ok(())
+        })
+        .and_then(|()| wait_healthy(&self.project, service, HEALTH_TIMEOUT, &mut out));
+        for line in String::from_utf8_lossy(&out).lines() {
+            writeln!(status, "  [{}] {line}", self.project.name)?;
+        }
+        result.with_context(|| format!("waiting for shared project {}", self.project.name))
+    }
+
+    /// Start the export's service, and what it depends on, unless it runs;
+    /// one that runs but is not yet ready is waited for.
     fn ensure_running(&self, caller: &Caller, status: &mut dyn Write) -> Result<()> {
         if self.running()? {
-            return Ok(());
+            if self.ready()? {
+                return Ok(());
+            }
+            return self.wait_until_ready(status);
         }
         writeln!(
             status,
