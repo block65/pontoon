@@ -8,7 +8,8 @@ use std::process::{Command, Output};
 /// Records each run's arguments; exports what the real build would from the context it is given.
 ///
 /// An image exports as a PAX tar of its context, owned by root but for
-/// /home/pontoon (1000:1000), with a hard link, a symlink and a long name.
+/// /home/pontoon (1000:1000), with a hard link, a symlink, a hard link to
+/// the symlink and a long name.
 const FAKE_DOCKER: &str = r#"#!/bin/sh
 if [ "$1 $2 $3" = "buildx imagetools inspect" ]; then
   eval "image=\${$#}"
@@ -32,6 +33,7 @@ if [ -n "$tar" ]; then
   echo long > "$image/$LONG_DIR/file"
   ln "$image/init" "$image/init-link"
   ln -s /init "$image/init-symlink"
+  ln -P "$image/init-symlink" "$image/init-symlink-link"
   chmod 2755 "$image/home/pontoon"
   set -- --format=pax --numeric-owner -f "$tar" -C "$image"
   tar "$@" --owner=0 --group=0 --exclude=./home/pontoon -c .
@@ -292,6 +294,8 @@ fn the_initrd_keeps_the_images_owners_modes_and_links() {
     );
     assert!(entry_line(&listing, "home").contains(" 0        0 "));
     assert!(entry_line(&listing, "init-symlink -> /init").starts_with("lrwxrwxrwx"));
+    // The kernel links regular files only, so a hard link to a symlink is a symlink like it.
+    assert!(entry_line(&listing, "init-symlink-link -> /init").starts_with("lrwxrwxrwx"));
 
     let unpacked = tempfile::tempdir().unwrap();
     let output = Command::new("sh")

@@ -56,7 +56,8 @@ struct Entry {
 /// # Errors
 /// `tar` is not a tar archive this reads, an entry does not fit newc, or a write fails.
 pub fn tar_to_newc(tar: &mut (impl Read + Seek), out: &mut impl Write) -> Result<()> {
-    let entries = read_entries(tar)?;
+    let mut entries = read_entries(tar)?;
+    copy_linked_symlinks(&mut entries);
     // Each entry's inode; a hard link takes its target's.
     let mut inos = Vec::with_capacity(entries.len());
     let mut by_name: HashMap<&[u8], u32> = HashMap::new();
@@ -145,6 +146,27 @@ pub fn tar_to_newc(tar: &mut (impl Read + Seek), out: &mut impl Write) -> Result
     }
     NewcHeader::named(b"TRAILER!!!").write(out)?;
     Ok(())
+}
+
+/// Make each hard link to a symlink a symlink with the same target: the
+/// kernel's unpacker links regular files only, and would write the link as
+/// an empty symlink.
+fn copy_linked_symlinks(entries: &mut [Entry]) {
+    // Each name's target while the last entry of that name is a symlink.
+    let mut targets: HashMap<Vec<u8>, Vec<u8>> = HashMap::new();
+    for entry in entries {
+        if entry.kind == Kind::HardLink
+            && let Some(target) = targets.get(&entry.link)
+        {
+            entry.kind = Kind::Symlink;
+            entry.link.clone_from(target);
+        }
+        if entry.kind == Kind::Symlink {
+            targets.insert(entry.name.clone(), entry.link.clone());
+        } else {
+            targets.remove(&entry.name);
+        }
+    }
 }
 
 /// The boot initramfs of a disk-root VM ([`crate::diskroot`]): `binary`, the
