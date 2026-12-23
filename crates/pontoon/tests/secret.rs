@@ -10,6 +10,7 @@ use pontoon::config::config_json;
 use pontoon::environ::Environ;
 use pontoon::global::{Grants, Source};
 use pontoon::project::Project;
+use pontoon::secret::StagedSecret;
 use serde_json::json;
 
 fn load(yml: &str) -> anyhow::Result<(Compose, tempfile::TempDir)> {
@@ -282,4 +283,62 @@ fn a_secret_file_may_start_with_the_owner_s_home_and_nothing_else() {
         );
         assert!(error.contains(said), "{file}: {error}");
     }
+}
+
+/// A directory on tmpfs, where alone a secret is staged; `None` on a host with none to write to.
+fn tmpfs_dir() -> Option<tempfile::TempDir> {
+    [Path::new("/dev/shm"), Path::new("/tmp")]
+        .into_iter()
+        .filter_map(|base| tempfile::tempdir_in(base).ok())
+        .find(|dir| {
+            let secret = dir.path().join("probe");
+            let staged = StagedSecret::read(&secret, &Source::Environment("PATH".into()), None);
+            staged.is_ok()
+        })
+}
+
+/// A secret with fresh random bytes, staged in `dir` from a file beside it.
+fn stage(dir: &Path) -> (Vec<u8>, std::path::PathBuf, StagedSecret) {
+    let value = pontoon::random::hex::<32>().unwrap().into_bytes();
+    let source = dir.join("source");
+    fs::write(&source, &value).unwrap();
+    let staged_at = dir.join("staged");
+    let staged = StagedSecret::read(&staged_at, &Source::File(source), None).unwrap();
+    assert_eq!(fs::read(&staged_at).unwrap(), value);
+    (value, staged_at, staged)
+}
+
+#[test]
+fn a_staged_secret_a_guest_truncated_is_still_wiped_without_a_fault() {
+    let Some(dir) = tmpfs_dir() else {
+        println!("no tmpfs to stage a secret on");
+        return;
+    };
+    let (_, staged_at, staged) = stage(dir.path());
+    // As a guest with the file in its share can at any moment.
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&staged_at)
+        .unwrap()
+        .set_len(0)
+        .unwrap();
+    drop(staged);
+    assert!(!staged_at.exists());
+}
+
+#[test]
+fn a_wiped_secret_is_gone_from_a_descriptor_opened_before_the_wipe() {
+    let Some(dir) = tmpfs_dir() else {
+        println!("no tmpfs to stage a secret on");
+        return;
+    };
+    let (value, staged_at, staged) = stage(dir.path());
+    let kept = fs::File::open(&staged_at).unwrap();
+    drop(staged);
+    let mut left = vec![0_u8; value.len()];
+    let read = std::os::unix::fs::FileExt::read_at(&kept, &mut left, 0).unwrap();
+    assert!(
+        left[..read].iter().all(|byte| *byte == 0),
+        "the secret outlived its wipe"
+    );
 }

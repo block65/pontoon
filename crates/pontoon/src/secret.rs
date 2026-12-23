@@ -11,7 +11,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::Read;
 use std::os::fd::AsRawFd as _;
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+use std::os::unix::fs::{DirBuilderExt as _, FileExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, Stdio};
 
@@ -343,13 +343,22 @@ impl Staged {
 
 impl Drop for Staged {
     fn drop(&mut self) {
+        // Zeroed through the descriptor, never the mapping: a guest with the
+        // file in its share can truncate it at any moment, and touching a
+        // mapped page past the end of its file is a SIGBUS. The write lands
+        // in the pages the mapping shares, wherever the file now ends.
+        let wiped = self.file.write_all_at(&vec![0; self.used.min(LIMIT)], 0);
         if !self.memory.is_null() {
-            for index in 0..self.used.min(LIMIT) {
-                // SAFETY: index is inside the live mapping.
-                unsafe { self.memory.add(index).write_volatile(0) };
-            }
             // SAFETY: this is our mapping; unmapping also releases its lock.
             unsafe { libc::munmap(self.memory.cast(), LIMIT) };
+        }
+        // Its pages go back to the kernel now, not when the last holder of the file closes it.
+        let released = self.file.set_len(0);
+        if wiped.is_err() && released.is_err() {
+            // Neither a write nor a truncate took: the pages hold the secret
+            // until the file's last descriptor closes, which this one is not
+            // known to be.
+            eprintln!("warning: a staged secret could not be wiped");
         }
         let _ = std::fs::remove_file(&self.path);
     }
