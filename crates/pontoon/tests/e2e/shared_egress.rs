@@ -15,11 +15,16 @@ use std::sync::{MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::harness::{
-    BUILD_TIMEOUT, COMMAND_TIMEOUT, SERIAL, UP_TIMEOUT, pontoon_bin, repo_root, run, text, token,
-    unavailable,
+    BUILD_TIMEOUT, COMMAND_TIMEOUT, SERIAL, UP_TIMEOUT, e2e_project, pontoon_bin, repo_root, run,
+    text, token, unavailable,
 };
 
-const SHARED: &str = "shared-egress";
+/// The shared project, and the two consumer instances its mappings make.
+const SHARED: &str = e2e_project!("shared-egress");
+const ONE: &str = e2e_project!("agent-one");
+const WIDGET: &str = e2e_project!("widget-personal");
+/// The prefix of the instance a directory under `work/` maps to: [`ONE`] is `work/one`'s.
+const WORK_INSTANCE: &str = e2e_project!("agent-");
 const PROXY: &str = "proxy";
 const VM: &str = "default";
 const UPSTREAM_HOST: &str = "api.example.test";
@@ -83,12 +88,12 @@ secrets:
 profiles:
   alpha:
     attachments:
-      shared-egress.http: {{bindings: {{api-token: token-a}}}}
+      {SHARED}.http: {{bindings: {{api-token: token-a}}}}
   beta:
     attachments:
-      shared-egress.http: {{bindings: {{api-token: token-b}}}}
+      {SHARED}.http: {{bindings: {{api-token: token-b}}}}
 projects:
-  shared-egress:
+  {SHARED}:
     defaults: {{kernel: {kernel}}}
     build: {{directory: {build}/shared-egress}}
     networks:
@@ -125,7 +130,7 @@ projects:
     defaults: {{kernel: {kernel}}}
     build: {{directory: {build}/agent}}
     attachments:
-      outbound: {{project: shared-egress, export: http, start: if-needed}}
+      outbound: {{project: {SHARED}, export: http, start: if-needed}}
     services:
       default:
         memory: 96m
@@ -136,8 +141,8 @@ projects:
           CURL_CA_BUNDLE: {{attachment: outbound, output: ca_bundle_path}}
           API_TOKEN: {{attachment: outbound, output: sentinel, binding: api-token}}
 directories:
-  {root}/work/*: {{project: agent, instance: "agent-{{name}}", profile: alpha}}
-  {root}/personal/widget: {{project: agent, instance: widget-personal, profile: beta}}
+  {root}/work/*: {{project: agent, instance: "{WORK_INSTANCE}{{name}}", profile: alpha}}
+  {root}/personal/widget: {{project: agent, instance: {WIDGET}, profile: beta}}
 "#
     )
 }
@@ -299,7 +304,9 @@ impl Host {
         let dir = self
             .home
             .path()
-            .join("run/pontoon/shared-egress/.attachments");
+            .join("run/pontoon")
+            .join(SHARED)
+            .join(".attachments");
         let mut names: Vec<String> = fs::read_dir(dir).map_or_default(|entries| {
             entries
                 .filter_map(Result::ok)
@@ -339,8 +346,8 @@ enum Where {
     Dir(PathBuf),
 }
 
-const ID_ONE: &str = "agent-one.default.outbound";
-const ID_WIDGET: &str = "widget-personal.default.outbound";
+const ID_ONE: &str = concat!(e2e_project!("agent-one"), ".default.outbound");
+const ID_WIDGET: &str = concat!(e2e_project!("widget-personal"), ".default.outbound");
 
 #[test]
 fn range() {
@@ -404,11 +411,13 @@ fn range() {
 fn the_first_consumer_starts_the_shared_project(h: &mut Host) {
     let out = h.ok(&Where::Dir(h.one.clone()), &["up"], UP_TIMEOUT);
     assert!(
-        out.contains("starting shared project shared-egress"),
+        out.contains(&format!("starting shared project {SHARED}")),
         "{out}"
     );
     assert!(
-        out.contains("attachment outbound to shared-egress.http at 10.254.0.2"),
+        out.contains(&format!(
+            "attachment outbound to {SHARED}.http at 10.254.0.2"
+        )),
         "{out}"
     );
     h.first_pid = h.proxy_pid();
@@ -628,8 +637,8 @@ fn the_proxy_logs_every_flow_by_attachment_and_never_a_credential(h: &mut Host) 
         events
             .iter()
             .any(|event| event["fields"]["message"] == "proxy body end"
-                && event["fields"]["consumer"] == "widget-personal"),
-        "no captured body of widget-personal"
+                && event["fields"]["consumer"] == WIDGET),
+        "no captured body of {WIDGET}"
     );
     for secret in [
         &h.token_a,
@@ -647,7 +656,7 @@ fn the_proxy_logs_every_flow_by_attachment_and_never_a_credential(h: &mut Host) 
 fn flows_shows_the_host_every_flow_and_no_consumer_reaches_them(h: &mut Host) {
     let listed = h.ok(&Where::Shared, &["flows", "--json"], COMMAND_TIMEOUT);
     let flows: Vec<serde_json::Value> = serde_json::from_str(&listed).expect("flows as JSON");
-    for consumer in ["agent-one", "widget-personal"] {
+    for consumer in [ONE, WIDGET] {
         assert!(
             flows.iter().any(|flow| flow["consumer"] == consumer
                 && flow["status"] == 200
@@ -669,7 +678,7 @@ fn flows_shows_the_host_every_flow_and_no_consumer_reaches_them(h: &mut Host) {
     }
     // A consumer's own sentinel is replaced or refused, so none of its flows
     // holds it; another's, which it sent earlier, is shown as it was sent.
-    for (consumer, dir) in [("agent-one", &h.one), ("widget-personal", &h.widget)] {
+    for (consumer, dir) in [(ONE, &h.one), (WIDGET, &h.widget)] {
         let sentinel = h.sentinel(dir);
         assert!(
             flows
@@ -733,7 +742,7 @@ fn the_shared_project_refuses_to_stop_under_its_consumers(h: &mut Host) {
 fn down_of_a_consumer_revokes_only_its_attachment(h: &mut Host) {
     let out = h.ok(&Where::Dir(h.one.clone()), &["down"], COMMAND_TIMEOUT);
     assert!(
-        out.contains("attachment outbound to shared-egress.http revoked"),
+        out.contains(&format!("attachment outbound to {SHARED}.http revoked")),
         "{out}"
     );
     assert_eq!(h.registry(), [format!("{ID_WIDGET}.json")]);
@@ -767,7 +776,7 @@ fn forced_down_cuts_consumers_off_their_next_up_restores_them(h: &mut Host) {
     assert_ne!(status, 0, "{out}");
     let out = h.ok(&Where::Dir(h.widget.clone()), &["up"], UP_TIMEOUT);
     assert!(
-        out.contains("starting shared project shared-egress"),
+        out.contains(&format!("starting shared project {SHARED}")),
         "{out}"
     );
     assert!(out.contains("registered again"), "{out}");

@@ -1,9 +1,10 @@
 //! One example topology under `examples/`, built, brought up and driven only
 //! through the pontoon CLI, then taken down.
 //!
-//! Each range runs as the project its directory names, with its own runtime,
-//! state and config directories and its own vsock CIDs, so it touches no
-//! other pontoon project on the host, the user's own runs of the same example
+//! Each range runs as a project named for its directory behind a prefix no
+//! host's own project carries ([`e2e_project`]), with its own runtime, state
+//! and config directories and its own vsock CIDs, so it touches no other
+//! pontoon project on the host, the user's own runs of the same example
 //! included. Ranges run one at a time: the checks' time budgets assume an
 //! otherwise idle host.
 
@@ -20,6 +21,16 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+
+/// The project name a test run gives `name`, an example or one of its
+/// projects: never the name a host's own project of that example has, so
+/// nothing that goes by project name can take one for the other.
+macro_rules! e2e_project {
+    ($name:literal) => {
+        concat!("pe2e-", $name)
+    };
+}
+pub(crate) use e2e_project;
 
 /// The environment variable that opts a run into real VMs.
 const OPT_IN: &str = "PONTOON_E2E";
@@ -193,7 +204,11 @@ impl Range {
         }
         let serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
         let dir = repo_root().join("examples").join(example);
-        let project = pontoon::project::normalize_name(example);
+        let project = format!(
+            "{}{}",
+            e2e_project!(""),
+            pontoon::project::normalize_name(example)
+        );
         // Short: a socket path under it must fit in sun_path's 108 bytes.
         let home = tempfile::Builder::new()
             .prefix("pe2e")

@@ -17,9 +17,10 @@ without them, each prints why it skipped and passes. `just integration` tests
 the static release binary through `PONTOON_BIN`; without it the tests use the
 crate's own build. No example needs `sudo`: none has a `host: true` network.
 
-Each example runs as the project its directory names, with its own
-`XDG_RUNTIME_DIR`, `XDG_STATE_HOME` and empty `XDG_CONFIG_HOME` under `/tmp`
-and a random `PONTOON_CID_BASE`, so it touches no other pontoon project. The
+Each example runs as the project `pe2e-<directory>` (`pe2e-two-sites`), a name
+no host's own project of that example has, with its own `XDG_RUNTIME_DIR`,
+`XDG_STATE_HOME` and empty `XDG_CONFIG_HOME` under `/tmp` and a random
+`PONTOON_CID_BASE`, so it touches no other pontoon project. The
 examples run one at a time. A failing check does not stop the rest; the test
 fails at the end with every failure. VM console and QEMU logs, and the
 switches' logs, are copied to `target/examples/<example>/check-logs/`.
@@ -263,7 +264,8 @@ the change.
 ## shared-egress
 
 Unlike the others, this module writes its own `config.yml` into the run's
-`XDG_CONFIG_HOME`: the example's shared project and credential, with an `upstream` VM serving
+`XDG_CONFIG_HOME`: the example's shared project (as `pe2e-shared-egress`, its
+consumers `pe2e-agent-one` and `pe2e-widget-personal`) and credential, with an `upstream` VM serving
 HTTPS as `api.example.test` (a CA it makes at boot) in place of `wan`, and the
 consumer definition mapped by a directory pattern (profile `alpha`) and by a
 written-out directory (profile `beta`), each profile binding a random token.
