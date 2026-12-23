@@ -42,8 +42,9 @@ only when that wait ends, up to a second later.
 
 ## Not yet tested
 
-- The end-to-end suite and a real VM boot since the review fixes of 2026-12-23
+- The end-to-end suite since the review fixes of 2026-12-23
   (`5a7d5a3..cab6658`), whose launch and attachment tests use a stand-in QEMU.
+  wallhack-ng's 30-VM range did boot and run on them.
 - Replacing the firewall chains (`iptables -E` on a chain in use) under
   `iptables-legacy`; only `iptables-nft` was tried.
 - Seeding a volume on real 9p and disk mounts, and under `dash`.

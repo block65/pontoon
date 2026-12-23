@@ -57,6 +57,42 @@ pub fn version(path: &std::path::Path) -> Option<(u32, u32)> {
     Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
 
+/// The options a guest kernel finds its devices with: ACPI describes the
+/// PCI Express bus every virtio device sits on, with MSI-X interrupts.
+const DEVICE_OPTIONS: [&str; 5] = [
+    "CONFIG_ACPI",
+    "CONFIG_PCI",
+    "CONFIG_PCI_MSI",
+    "CONFIG_PCI_MMCONFIG",
+    "CONFIG_VIRTIO_PCI",
+];
+
+/// The config kept beside the kernel at `vmlinuz`, as `<name>.config`.
+fn config_path(vmlinuz: &Path) -> PathBuf {
+    vmlinuz.with_file_name(format!(
+        "{}.config",
+        vmlinuz.file_name().unwrap_or_default().to_string_lossy()
+    ))
+}
+
+/// The options the kernel at `vmlinuz` was built without and cannot find a
+/// VM's devices for want of, by the config beside it; none when there is no
+/// config to tell by.
+#[must_use]
+pub fn missing_options(vmlinuz: &Path) -> Vec<&'static str> {
+    let Ok(config) = std::fs::read_to_string(config_path(vmlinuz)) else {
+        return Vec::new();
+    };
+    DEVICE_OPTIONS
+        .into_iter()
+        .filter(|option| {
+            !config
+                .lines()
+                .any(|line| line.strip_prefix(option) == Some("=y"))
+        })
+        .collect()
+}
+
 /// The digest of the embedded kernel build definition.
 #[must_use]
 pub fn definition_key() -> String {
@@ -128,10 +164,7 @@ pub fn build_kernel(
     let out = work.path().join("out");
     assets::materialise(KERNEL_CONTEXT, &context)?;
     docker_build(&[], &local_output(&out), &context).context("building the kernel")?;
-    let config = vmlinuz.with_file_name(format!(
-        "{}.config",
-        vmlinuz.file_name().unwrap_or_default().to_string_lossy()
-    ));
+    let config = config_path(&vmlinuz);
     for (built, dest) in [("kernel.config", &config), ("vmlinuz", &vmlinuz)] {
         std::fs::rename(out.join(built), dest)
             .with_context(|| format!("cannot move the built {built} to {}", dest.display()))?;

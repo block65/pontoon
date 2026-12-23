@@ -361,9 +361,21 @@ impl<W: Write> Report<'_, W> {
         let kernel = compose.defaults.get("kernel").map(Node::to_text);
         self.check(
             "kernel built",
-            kernel.is_some_and(|kernel| !kernel.is_empty() && Path::new(&kernel).exists()),
+            kernel
+                .as_ref()
+                .is_some_and(|kernel| !kernel.is_empty() && Path::new(kernel).exists()),
             "pontoon build-kernel",
         )?;
+        let missing = kernel.map_or_else(Vec::new, |kernel| {
+            crate::kernel::missing_options(Path::new(&kernel))
+        });
+        if !missing.is_empty() {
+            self.check(
+                &format!("kernel finds VMs' devices (lacks {})", missing.join(", ")),
+                false,
+                "pontoon build-kernel --no-cache",
+            )?;
+        }
         let with_layers: Vec<(&str, &crate::yaml::Map)> = compose
             .services()
             .filter(|(_, svc)| svc.get("layers").is_some_and(Node::truthy))

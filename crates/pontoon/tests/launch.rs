@@ -925,6 +925,32 @@ fn a_vm_renamed_while_running_keeps_its_files_until_down_stops_it() {
     range.ok(&["up"], &[]);
 }
 
+fn a_kernel_that_cannot_find_its_devices_is_refused_and_stops_nothing() {
+    let range = Range::new("services:\n  a: {layers: [base]}\n");
+    range.ok(&["up"], &[]);
+    let pid = range.pid("a");
+    let config = range.kernel().with_file_name("vmlinuz.config");
+    // As an older pontoon built it, for devices described on the command line.
+    fs::write(&config, "CONFIG_ACPI=y\n# CONFIG_PCI is not set\n").unwrap();
+
+    let wanted = "was built without CONFIG_PCI, CONFIG_PCI_MSI, CONFIG_PCI_MMCONFIG, \
+                  CONFIG_VIRTIO_PCI";
+    let out = range.fails(&["restart"], &[]);
+    assert!(out.contains(wanted), "{out}");
+    assert_eq!(range.pid("a"), pid, "the running VM was stopped");
+
+    range.ok(&["down"], &[]);
+    let out = range.fails(&["up"], &[]);
+    assert!(out.contains(wanted) && !out.contains("launched"), "{out}");
+
+    fs::write(
+        &config,
+        "CONFIG_ACPI=y\nCONFIG_PCI=y\nCONFIG_PCI_MSI=y\nCONFIG_PCI_MMCONFIG=y\nCONFIG_VIRTIO_PCI=y\n",
+    )
+    .unwrap();
+    range.ok(&["up"], &[]);
+}
+
 fn vms_sharing_a_volume_boot_one_at_a_time_until_it_is_filled() {
     let mount = "mounts: [{source: {volume: data}, target: /data, read_only: false}]";
     let range = Range::new(&format!(
@@ -1270,6 +1296,10 @@ fn a_guest_that_leaves_its_secrets_fails_the_launch_and_they_are_wiped() {
 }
 
 const TESTS: &[(&str, fn())] = &[
+    (
+        "a_kernel_that_cannot_find_its_devices_is_refused_and_stops_nothing",
+        a_kernel_that_cannot_find_its_devices_is_refused_and_stops_nothing,
+    ),
     (
         "vms_sharing_a_volume_boot_one_at_a_time_until_it_is_filled",
         vms_sharing_a_volume_boot_one_at_a_time_until_it_is_filled,

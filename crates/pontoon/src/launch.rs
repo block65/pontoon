@@ -17,7 +17,7 @@ use crate::booted;
 use crate::egress;
 use crate::hostnet;
 use crate::initrd::initrd_path;
-use crate::kernel::kernel_path;
+use crate::kernel::{kernel_path, missing_options};
 use crate::lifecycle::{remove_tree, stop_running};
 use crate::logfile::log_contains;
 use crate::paths::{ensure_dir, give_to_owner};
@@ -400,6 +400,7 @@ pub fn restart(
     // Read before stopping, so a source that cannot be read leaves the VMs running.
     let prepared = prepare_secrets(project, &targets, caller.owner)?;
     let running = project.running_vms(&targets)?;
+    check_kernel(project)?;
     check_unclaimed(project, &targets, caller.uid, &running)?;
     crate::lifecycle::sync_guests(project, &running, "restart", status);
     stop_running(&running, "restart", status)?;
@@ -488,6 +489,22 @@ pub fn ensure_built(
             unbuilt.join(" ")
         )?;
         crate::initrd::build_unbuilt(&project.compose, &unbuilt, env, status)?;
+    }
+    Ok(())
+}
+
+/// Refuse a kernel built without what finds a VM's devices, as one an older
+/// pontoon built to `defaults.kernel`: every VM would stop as it boots.
+fn check_kernel(project: &Project) -> Result<()> {
+    let kernel = kernel_path(&project.compose);
+    let missing = missing_options(&kernel);
+    if !missing.is_empty() {
+        bail!(
+            "the kernel {} was built without {}, so its VMs would find no devices — \
+             run `pontoon build-kernel --no-cache` to rebuild it",
+            kernel.display(),
+            missing.join(", ")
+        );
     }
     Ok(())
 }
@@ -938,6 +955,7 @@ fn launch(
         return Ok(());
     }
     check_links(project, vms, verb)?;
+    check_kernel(project)?;
     let allocated = check_unclaimed(project, vms, caller.uid, &[])?;
     let project = allocated.as_ref().unwrap_or(project);
 
