@@ -127,15 +127,17 @@ fn copy_staged(
                 &quote(dest),
                 b"; if [ -d \"$d\" ]; then d=\"$d\"/",
                 &quote(file_name),
-                b"; fi; cp ",
+                b"; fi; cp -- ",
                 &in_guest,
-                b" \"$d\" && chmod ",
+                b" \"$d\" && chmod -- ",
                 format!("{mode:o}").as_bytes(),
                 b" \"$d\"",
             ]
             .concat()
         }
-        Transfer::OutOf { src, .. } => [b"cp ".as_slice(), &quote(src), b" ", &in_guest].concat(),
+        Transfer::OutOf { src, .. } => {
+            [b"cp -- ".as_slice(), &quote(src), b" ", &in_guest].concat()
+        }
     };
     let command = Command {
         line: &line,

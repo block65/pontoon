@@ -126,7 +126,11 @@ fn cp_to_a_vm_stages_the_file_and_copies_it_with_its_mode() {
     let [command] = vm.sent().try_into().unwrap();
     assert!(command.starts_with("d='/etc/my app.conf'; "), "{command}");
     assert!(command.contains("d=\"$d\"/app.conf;"), "{command}");
-    assert!(command.ends_with("chmod 750 \"$d\""), "{command}");
+    assert!(
+        command.contains("; cp -- /mnt/share/.pontoon-cp-"),
+        "{command}"
+    );
+    assert!(command.ends_with("chmod -- 750 \"$d\""), "{command}");
     assert!(vm.share_is_empty());
 }
 
@@ -187,7 +191,7 @@ fn cp_from_a_vm_writes_into_a_host_directory_with_the_guest_mode() {
 
     let [command] = vm.sent().try_into().unwrap();
     assert!(
-        command.starts_with("cp /etc/hosts /mnt/share/.pontoon-cp-"),
+        command.starts_with("cp -- /etc/hosts /mnt/share/.pontoon-cp-"),
         "{command}"
     );
     let out = host.path().join("hosts");
