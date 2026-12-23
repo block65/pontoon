@@ -406,9 +406,10 @@ impl Compose {
     /// directory under `state_dir`. Once placed, a project stays placed.
     ///
     /// # Errors
-    /// A default mount target that is unusable or overlaps another, a volume
-    /// mount with no state directory or reached through a writable mount, or
-    /// a service that sets `PONTOON_PROJECT_DIR` itself.
+    /// A default mount target that is unusable or overlaps another, a scratch
+    /// disk that overlaps a mount, a volume mount with no state directory or
+    /// reached through a writable mount, or a service that sets
+    /// `PONTOON_PROJECT_DIR` itself.
     pub fn place(&mut self, name: &str, state_dir: Result<&Path, &str>) -> Result<()> {
         let dir = format!("/{name}");
         match &self.project_dir {
@@ -417,6 +418,7 @@ impl Compose {
             None => {}
         }
         validate::place_mounts(&mut self.services, name)?;
+        validate::scratch_clear_of_mounts(&self.services)?;
         validate::place_volumes(
             &mut self.services,
             &self.volumes,

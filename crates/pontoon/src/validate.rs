@@ -1239,27 +1239,16 @@ pub fn root(services: &Map) -> Result<()> {
 
 /// A service's `scratch: {size, target}`: a size pontoon formats (`20g`),
 /// held as the text written, and a plain guest directory clear of pontoon's
-/// own, covering none of the service's mounts and inside no read-only one.
+/// own. [`scratch_clear_of_mounts`] checks it against the service's mounts
+/// once each has its target.
 ///
 /// # Errors
-/// A malformed entry, a size out of range, or a target that overlaps.
+/// A malformed entry, a size out of range, or a target that overlaps pontoon's own.
 pub fn scratch(services: &mut Map) -> Result<()> {
     for (vm, svc) in services.iter_mut() {
         let vm = vm.to_text();
         let Some(svc) = svc.as_map_mut() else {
             continue;
-        };
-        // (target, writable) of each mount.
-        let mount_targets: Vec<(String, bool)> = match svc.get("mounts") {
-            Some(Node::Seq(mounts)) => mounts
-                .iter()
-                .filter_map(|mount| {
-                    let mount = mount.as_map()?;
-                    let writable = mount.get("read_only").and_then(Node::as_bool) == Some(false);
-                    Some((mount.get("target")?.as_str()?.to_owned(), writable))
-                })
-                .collect(),
-            _ => Vec::new(),
         };
         let Some(node) = svc.get_mut("scratch") else {
             continue;
@@ -1296,15 +1285,38 @@ pub fn scratch(services: &mut Map) -> Result<()> {
             bail!("{vm}: scratch needs a target, the guest directory it is mounted at");
         };
         guest_dir(target, &format!("{vm}: scratch.target"))?;
-        // The init mounts the disk after the 9p mounts: it may sit inside a
-        // writable one, where its directory can be made, but no mount may
-        // sit inside it, where the disk would hide it.
-        for (mount, writable) in &mount_targets {
-            if Path::new(mount).starts_with(target) {
-                bail!("{vm}: scratch.target {target} would cover the mount at {mount}");
+    }
+    Ok(())
+}
+
+/// Each service's scratch disk covers none of its mounts and sits inside no
+/// read-only one. The init mounts the disk after the mounts: it may sit
+/// inside a writable one, where its directory can be made, but no mount may
+/// sit inside it, where the disk would hide it. The mounts' targets are
+/// those [`place_mounts`] leaves.
+///
+/// # Errors
+/// The first scratch target that overlaps a mount's.
+pub fn scratch_clear_of_mounts(services: &Map) -> Result<()> {
+    for (vm, svc) in services_of(services) {
+        let Some((_, target)) = crate::scratch::of(svc) else {
+            continue;
+        };
+        let Some(Node::Seq(mounts)) = svc.get("mounts") else {
+            continue;
+        };
+        for mount in mounts.iter().filter_map(Node::as_map) {
+            let Some(mount_target) = mount.get("target").and_then(Node::as_str) else {
+                continue;
+            };
+            if Path::new(mount_target).starts_with(target) {
+                bail!("{vm}: scratch.target {target} would cover the mount at {mount_target}");
             }
-            if Path::new(target).starts_with(mount) && !writable {
-                bail!("{vm}: scratch.target {target} is inside the read-only mount at {mount}");
+            let writable = mount.get("read_only").and_then(Node::as_bool) == Some(false);
+            if Path::new(target).starts_with(mount_target) && !writable {
+                bail!(
+                    "{vm}: scratch.target {target} is inside the read-only mount at {mount_target}"
+                );
             }
         }
     }

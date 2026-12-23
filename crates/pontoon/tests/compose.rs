@@ -486,6 +486,42 @@ fn a_volume_must_be_declared_and_named_validly() {
 }
 
 #[test]
+fn a_scratch_disk_hides_no_mount_wherever_the_mount_gets_its_target() {
+    let yml = |mount: &str, target: &str| {
+        format!(
+            "services:\n  vm:\n    layers: [base]\n    mounts: [{{source: /tmp/data, {mount}}}]\n    \
+             scratch: {{size: 1g, target: {target}}}\n"
+        )
+    };
+    for (mount, target, want) in [
+        (
+            "target: /data, read_only: true",
+            "/data/x",
+            "vm: scratch.target /data/x is inside the read-only mount at /data",
+        ),
+        (
+            "target: /data, read_only: false",
+            "/data",
+            "vm: scratch.target /data would cover the mount at /data",
+        ),
+        // The mount's default target, /<project>/data.
+        (
+            "read_only: false",
+            "/p",
+            "vm: scratch.target /p would cover the mount at /p/data",
+        ),
+        (
+            "read_only: true",
+            "/p/data/x",
+            "vm: scratch.target /p/data/x is inside the read-only mount at /p/data",
+        ),
+    ] {
+        let message = placed_error(&yml(mount, target));
+        assert!(message.contains(want), "{mount} {target}: {message}");
+    }
+}
+
+#[test]
 fn a_vm_takes_one_gateway() {
     let yml = "networks:\n  a: {subnet: 10.1.0.0/24}\n  b: {subnet: 10.2.0.0/24}\n\
                services:\n  vm:\n    layers: [base]\n    networks:\n      \

@@ -1030,14 +1030,6 @@ fn a_scratch_disk_is_checked() {
         ),
         ("{size: 1g, target: /svc/x}", "overlaps /svc"),
         (
-            "{size: 1g, target: /data/x}",
-            "vm: scratch.target /data/x is inside the read-only mount at /data",
-        ),
-        (
-            "{size: 1g, target: /data}",
-            "vm: scratch.target /data would cover the mount at /data",
-        ),
-        (
             "{size: 1g, target: /}",
             "must be an absolute guest directory other than /",
         ),
