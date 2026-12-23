@@ -11,6 +11,7 @@ mod fake_agent;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
 use std::os::fd::{AsRawFd as _, FromRawFd as _};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Output, Stdio};
@@ -389,6 +390,12 @@ impl Running {
         Self(Some(command.spawn().unwrap()))
     }
 
+    fn ended(&mut self) -> bool {
+        self.0
+            .as_mut()
+            .is_some_and(|child| child.try_wait().unwrap().is_some())
+    }
+
     fn output(mut self) -> Output {
         self.0.take().unwrap().wait_with_output().unwrap()
     }
@@ -401,6 +408,14 @@ impl Drop for Running {
             let _ = child.wait();
         }
     }
+}
+
+/// The registry's lock, held as a pontoon changing the registry holds it.
+fn hold_registry_lock(host: &HostFixture) -> File {
+    let lock = File::open(host.registry().join(".lock")).unwrap();
+    // SAFETY: flock on a descriptor this function owns.
+    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+    lock
 }
 
 fn address(record: &Value) -> String {
@@ -502,6 +517,48 @@ fn a_consumer_that_died_is_taken_from_its_own_exports_proxy() {
     assert!(commands.contains(&removal), "{removal} not in:\n{commands}");
 }
 
+fn revoking_waits_for_the_registry_and_leaves_its_lock() {
+    let host = HostFixture::new();
+    let [first, ..] = &host.consumers;
+    host.ok("work", &["up"]);
+    let lock_file = host.registry().join(".lock");
+    let inode = |path: &Path| fs::metadata(path).map(|meta| MetadataExt::ino(&meta)).ok();
+    let before = inode(&lock_file);
+
+    let lock = hold_registry_lock(&host);
+    let mut stopping = Running::start(host.command("work", &["stop"], &[]));
+    eventually("the consumer's QEMU stops", || {
+        host.pid(first, "vm").is_none().then_some(())
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!stopping.ended(), "stop did not wait for the registry");
+    assert!(host.registered(first, "one").is_some());
+    drop(lock);
+    finished_ok(&stopping.output(), &["stop"]);
+    assert!(host.registered(first, "one").is_none());
+
+    // Forced, the shared project drops its consumers' records the same way.
+    host.ok("work", &["up"]);
+    let lock = hold_registry_lock(&host);
+    let force = ["-p", &host.provider, "stop", "--force"];
+    let mut stopping = Running::start(host.command("work", &force, &[]));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        !stopping.ended(),
+        "stop --force did not wait for the registry"
+    );
+    assert!(host.registered(first, "one").is_some());
+    drop(lock);
+    finished_ok(&stopping.output(), &force);
+    assert!(host.registered(first, "one").is_none());
+    assert!(before.is_some());
+    assert_eq!(
+        inode(&lock_file),
+        before,
+        "the lock others may hold was replaced"
+    );
+}
+
 const TESTS: &[(&str, fn())] = &[
     (
         "a_vm_attached_twice_to_one_export_gets_two_addresses",
@@ -518,6 +575,10 @@ const TESTS: &[(&str, fn())] = &[
     (
         "a_consumer_that_died_is_taken_from_its_own_exports_proxy",
         a_consumer_that_died_is_taken_from_its_own_exports_proxy,
+    ),
+    (
+        "revoking_waits_for_the_registry_and_leaves_its_lock",
+        revoking_waits_for_the_registry_and_leaves_its_lock,
     ),
 ];
 

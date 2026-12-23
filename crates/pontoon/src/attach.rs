@@ -805,6 +805,25 @@ impl RegistryLock {
             .open(&path)
             .with_context(|| format!("cannot open {}", path.display()))?;
         give_to_owner(&path, owner)?;
+        Self::lock(file, &path)
+    }
+
+    /// Lock a registry that may not have been made, without making it:
+    /// `None` when it has no lock file, and so no record stored under one.
+    fn take_existing(dir: &Path) -> Result<Option<Self>> {
+        let path = dir.join(".lock");
+        match OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&path)
+        {
+            Ok(file) => Self::lock(file, &path).map(Some),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error).with_context(|| format!("cannot open {}", path.display())),
+        }
+    }
+
+    fn lock(file: std::fs::File, path: &Path) -> Result<Self> {
         // SAFETY: flock on a descriptor this function owns.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
             bail!(
@@ -1310,6 +1329,8 @@ fn granted_sources(host: &Host, record: &Record) -> Result<BTreeMap<String, Sour
 /// Revoke the attachments of `vms`, stopped or about to be removed: take each
 /// from its shared project's registry and proxy, and drop its record.
 ///
+/// Each registry is locked while it is changed, so no caller may hold its lock.
+///
 /// # Errors
 /// `status` cannot be written. A shared project that is gone or not running
 /// only has its registry entry removed.
@@ -1326,13 +1347,20 @@ pub fn revoke(project: &Project, vms: &[String], status: &mut dyn Write) -> Resu
                 .and_then(|host| Provider::load(host, &record.provider, &record.export, &env).ok())
                 && let Ok(registry) = provider.registry()
             {
-                let entry = registry.join(format!("{}.json", record.id));
-                if Record::read(&entry).is_ok_and(|held| held == record) {
-                    let _ = std::fs::remove_file(&entry);
-                    provider.reload_switch();
-                    if let Err(error) = provider.unregister(&record) {
-                        writeln!(status, "warning: {vm}: {error:#}")?;
+                match RegistryLock::take_existing(&registry) {
+                    Ok(Some(_lock)) => {
+                        let entry = registry.join(format!("{}.json", record.id));
+                        if Record::read(&entry).is_ok_and(|held| held == record) {
+                            let _ = std::fs::remove_file(&entry);
+                            provider.reload_switch();
+                            if let Err(error) = provider.unregister(&record) {
+                                writeln!(status, "warning: {vm}: {error:#}")?;
+                            }
+                        }
                     }
+                    Ok(None) => {}
+                    // Left in the registry, it is dropped as a dead consumer's by the next attachment.
+                    Err(error) => writeln!(status, "warning: {vm}: {error:#}")?,
                 }
             }
             let _ = std::fs::remove_file(&path);
@@ -1374,7 +1402,8 @@ pub fn live_consumers(project: &Project, vms: &[String]) -> Vec<Record> {
 /// its exports, unless `force`; forced, their registrations are dropped.
 ///
 /// # Errors
-/// Consumers are attached and `force` is not given.
+/// Consumers are attached and `force` is not given, or forced, the registry
+/// cannot be locked or a record cannot be removed.
 pub fn guard_provider(
     project: &Project,
     vms: &[String],
@@ -1404,7 +1433,13 @@ pub fn guard_provider(
         names.join(", ")
     )?;
     if let Ok(run_dir) = project.run_dir() {
-        remove_tree(&run_dir.join(REGISTRY_DIR))?;
+        let registry = run_dir.join(REGISTRY_DIR);
+        // Only the records go: the lock file stays for whoever holds or waits on it.
+        let _lock = RegistryLock::take_existing(&registry)?;
+        for (path, _) in read_registry(&registry) {
+            std::fs::remove_file(&path)
+                .with_context(|| format!("cannot remove {}", path.display()))?;
+        }
     }
     Ok(())
 }
