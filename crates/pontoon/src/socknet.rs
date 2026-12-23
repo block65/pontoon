@@ -242,8 +242,8 @@ impl Project {
     }
 
     /// Start the switch of every switched network one of `vms` is on, unless
-    /// it runs with the ports the configuration gives it; one with other
-    /// ports is replaced.
+    /// it runs as the configuration has it; one that differs
+    /// ([`Options::difference`]) is replaced.
     ///
     /// # Errors
     /// A switch cannot be started, or does not take its pidfile lock.
@@ -274,12 +274,12 @@ impl Project {
             // Held until this launch has started the switch, or found one running.
             let _starting = StartLock::take(&options.files().start_lock)?;
             if let Some(pid) = self.switch_pid(network) {
-                if options.is(&proc_cmdline(pid)) {
+                let Some(difference) = options.difference(&proc_cmdline(pid)) else {
                     continue;
-                }
+                };
                 writeln!(
                     status,
-                    "{verb}: network {network}'s VMs changed; replacing its switch (pid={pid})"
+                    "{verb}: network {network}'s {difference}; replacing its switch (pid={pid})"
                 )?;
                 kill_parallel(&[pid]);
             }

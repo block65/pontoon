@@ -292,10 +292,54 @@ impl Options {
         })
     }
 
-    /// Whether the process with `argv` is this switch, ports and all.
+    /// Why the switch running with `argv` must be replaced by this one, if
+    /// it must: `None` when it forwards between the same ports under the
+    /// same policy, in whatever order its `--allow` destinations stand.
     #[must_use]
-    pub fn is(&self, argv: &[String]) -> bool {
-        argv.get(1..) == Some(self.args().as_slice())
+    pub fn difference(&self, argv: &[String]) -> Option<Difference> {
+        let running = argv
+            .get(2..)
+            .map(|args| args.iter().map(OsString::from).collect::<Vec<_>>())
+            .and_then(|args| Self::parse(&args).ok());
+        let Some(running) = running else {
+            return Some(Difference::Configuration);
+        };
+        if running.ports != self.ports {
+            return Some(Difference::Ports);
+        }
+        let same_allow = running.allow.len() == self.allow.len()
+            && running.allow.iter().all(|allow| self.allow.contains(allow));
+        let rest = Self {
+            allow: self.allow.clone(),
+            ..running
+        };
+        match (rest == *self, same_allow) {
+            (true, true) => None,
+            (true, false) => Some(Difference::Allow),
+            (false, _) => Some(Difference::Configuration),
+        }
+    }
+}
+
+/// How a running switch differs from the one the configuration gives its network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Difference {
+    /// Other VM ports.
+    Ports,
+    /// The same ports, and other `allow` destinations: an entry was edited,
+    /// or a name resolves to other addresses than when the switch started.
+    Allow,
+    /// Anything else it was started with.
+    Configuration,
+}
+
+impl std::fmt::Display for Difference {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Ports => "VMs changed",
+            Self::Allow => "allowed destinations changed",
+            Self::Configuration => "configuration changed",
+        })
     }
 }
 
@@ -1442,7 +1486,7 @@ mod tests {
         assert_eq!(Options::parse(&after).unwrap(), options);
         let mut argv = vec!["/proc/self/exe".to_owned()];
         argv.extend(options.args());
-        assert!(options.is(&argv));
+        assert_eq!(options.difference(&argv), None);
         assert!(is_switch_of(&argv, "demo", "lan"));
         assert!(!is_switch_of(&argv, "demo", "wan"));
         assert!(!is_switch_of(&argv, "other", "lan"));
@@ -1450,12 +1494,53 @@ mod tests {
             ports: vec![PathBuf::from("/a.sock")],
             ..options.clone()
         };
-        assert!(!other.is(&argv));
+        assert_eq!(other.difference(&argv), Some(Difference::Ports));
         let opened = Options {
             internet: true,
             ..options.clone()
         };
-        assert!(!opened.is(&argv), "a changed policy is another switch");
+        assert_eq!(
+            opened.difference(&argv),
+            Some(Difference::Configuration),
+            "a changed policy is another switch"
+        );
+    }
+
+    #[test]
+    fn a_switch_is_replaced_for_other_allowed_destinations_but_not_for_their_order() {
+        let allow = |entries: &[&str]| Options {
+            project: "demo".to_owned(),
+            network: "wan".to_owned(),
+            dir: PathBuf::from("/run/user/1000/pontoon/demo/.net"),
+            egress: Some(cidr("10.30.0.0/24")),
+            allow: entries
+                .iter()
+                .map(|entry| Allow::parse(entry).unwrap())
+                .collect(),
+            internet: true,
+            mtu: None,
+            segment: None,
+            ports: vec![PathBuf::from("/a.sock")],
+        };
+        let mut argv = vec!["/proc/self/exe".to_owned()];
+        argv.extend(allow(&["10.7.0.1:443", "10.7.0.2:443"]).args());
+
+        assert_eq!(
+            allow(&["10.7.0.2:443", "10.7.0.1:443"]).difference(&argv),
+            None
+        );
+        assert_eq!(
+            allow(&["10.7.0.1:443", "10.7.0.3:443"]).difference(&argv),
+            Some(Difference::Allow)
+        );
+        assert_eq!(
+            allow(&["10.7.0.1:443"]).difference(&argv),
+            Some(Difference::Allow)
+        );
+        assert_eq!(
+            allow(&[]).difference(&["/proc/self/exe".to_owned(), "sleep".to_owned()]),
+            Some(Difference::Configuration)
+        );
     }
 
     #[test]
