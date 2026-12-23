@@ -10,11 +10,17 @@
 # Without GH_RUNNER_JIT the VM stays up, for debugging.
 #
 # The runner is glibc-only, so this layer builds on Debian. Other job tooling
-# (compilers and the like) belongs in a project layer of its own; a scratch
-# disk at /home/pontoon gives jobs a hosted runner's disk without the RAM.
+# (compilers and the like) belongs in a project layer of its own.
+#
+# A job's checkout and build are in the runner's _work, under
+# /opt/actions-runner on the VM's root: in RAM, unless the service has
+# `root: disk`, which puts all the VM writes on its scratch disk and so gives
+# jobs a hosted runner's disk without the RAM. A scratch disk at
+# /home/pontoon under a RAM root holds only what jobs write to the pontoon
+# user's home, such as a tool's cache there.
 #
 # As on a hosted runner, the tool cache is /opt/hostedtoolcache, in the image
-# rather than under the runner's _work on the scratch disk, and holds
+# rather than under the runner's _work, and holds
 # Temurin 21, laid out as actions/runner-images' install-java-tools.sh does,
 # so actions/setup-java resolves it there instead of downloading it each job.
 # The pontoon user owns the cache, so a job's setup-* step can still add a
