@@ -523,6 +523,13 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Result<Option<String>> {
     Ok(Some(parts.join(" ")))
 }
 
+/// The directories of the shared volumes a service's init seeds while empty.
+pub fn seeded_volumes(svc: &Map) -> impl Iterator<Item = &str> {
+    mounts(svc)
+        .filter(|mount| mount.volume && !mount.read_only && mount.image.is_none())
+        .map(|mount| mount.source)
+}
+
 /// The kernel arguments naming a service's mounts: its 9p shares as
 /// `mount.9p=TAG:TARGET:ro|rw,...`, the writable volumes the stdlib init
 /// seeds from the image while empty as `mount.seed=TAG,...`, and its disk

@@ -986,8 +986,19 @@ fn launch_tiers(
             continue;
         }
         writeln!(status, "{verb}: launching tier ({})...", tier.join(", "))?;
-        let mut deliveries = BTreeMap::new();
-        for vm in &tier {
+        let mut deliveries: BTreeMap<&str, Delivery> = BTreeMap::new();
+        for (index, vm) in tier.iter().enumerate() {
+            let fillers = still_filling(project, vm, &tier[..index]);
+            if !fillers.is_empty() {
+                writeln!(
+                    status,
+                    "{verb}: {vm} shares an empty volume with {}; waiting for it to be filled...",
+                    fillers.join(", ")
+                )?;
+                wait_ready(project, &fillers, BOOT_TIMEOUT, status, &mut |vm| {
+                    deliveries.remove(vm).map_or(Ok(()), Delivery::finish)
+                })?;
+            }
             // pontoon's copy of each end closes once its QEMU holds its own.
             let ends = links.take(project, vm);
             let mut delivery = prepared.remove(vm);
@@ -1009,6 +1020,52 @@ fn launch_tiers(
         wait_healthy(project, &tier, HEALTH_TIMEOUT, status)?;
     }
     Ok(())
+}
+
+/// Which of `launched`, VMs that may still be booting, have writable a volume
+/// `vm` also has writable and that still awaits its seed. Two inits filling
+/// one volume at once would take away each other's copy, and which of the
+/// images holds something to fill it with is known only in the guests, so
+/// `vm` starts once they have booted.
+fn still_filling(project: &Project, vm: &str, launched: &[String]) -> Vec<String> {
+    let awaiting = |vm: &str| -> Vec<&str> {
+        project
+            .compose
+            .services
+            .get(vm)
+            .and_then(Node::as_map)
+            .into_iter()
+            .flat_map(qemu::seeded_volumes)
+            .filter(|source| awaits_seed(Path::new(source)))
+            .collect()
+    };
+    let wanted = awaiting(vm);
+    launched
+        .iter()
+        .filter(|other| {
+            !wanted.is_empty() && awaiting(other).iter().any(|dir| wanted.contains(dir))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Whether the stdlib init would seed the volume at `dir`, or finish seeding
+/// it: it holds nothing but `lost+found`, or a copy the init has begun.
+fn awaits_seed(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    let mut empty = true;
+    for name in entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name())
+    {
+        if name == ".pontoon-seeding" || name == ".pontoon-seeded" {
+            return true;
+        }
+        empty &= name == "lost+found";
+    }
+    empty
 }
 
 /// Move `path` aside to `<path>.1`, replacing the one there; a missing `path` is fine.

@@ -925,6 +925,35 @@ fn a_vm_renamed_while_running_keeps_its_files_until_down_stops_it() {
     range.ok(&["up"], &[]);
 }
 
+fn vms_sharing_a_volume_boot_one_at_a_time_until_it_is_filled() {
+    let mount = "mounts: [{source: {volume: data}, target: /data, read_only: false}]";
+    let range = Range::new(&format!(
+        "volumes: {{data: {{}}}}\nservices:\n  a: {{layers: [base], {mount}}}\n  \
+         b: {{layers: [base], {mount}}}\n  c: {{layers: [base]}}\n"
+    ));
+    let volume = range.state_dir("volumes").join("data");
+    let waits = "up: b shares an empty volume with a; waiting for it to be filled...";
+
+    let out = range.ok(&["up"], &[]);
+    assert!(
+        index_of(&out, "[a] launched") < index_of(&out, waits)
+            && index_of(&out, "[a] ready (") < index_of(&out, "[b] launched"),
+        "{out}"
+    );
+
+    // One whose filling was cut short is finished by one VM, too.
+    range.ok(&["down"], &[]);
+    fs::write(volume.join("file"), b"").unwrap();
+    fs::create_dir(volume.join(".pontoon-seeded")).unwrap();
+    assert!(range.ok(&["up"], &[]).contains(waits));
+
+    // A filled one is nobody's to wait for.
+    range.ok(&["down"], &[]);
+    fs::remove_dir(volume.join(".pontoon-seeded")).unwrap();
+    let out = range.ok(&["up"], &[]);
+    assert!(!out.contains("shares an empty volume"), "{out}");
+}
+
 fn restart_refused_for_a_held_cid_or_an_orphan_stops_nothing() {
     let topology = |first: &str| {
         format!(
@@ -1241,6 +1270,10 @@ fn a_guest_that_leaves_its_secrets_fails_the_launch_and_they_are_wiped() {
 }
 
 const TESTS: &[(&str, fn())] = &[
+    (
+        "vms_sharing_a_volume_boot_one_at_a_time_until_it_is_filled",
+        vms_sharing_a_volume_boot_one_at_a_time_until_it_is_filled,
+    ),
     (
         "secrets_reach_only_the_vms_asking_for_them_on_every_launch",
         secrets_reach_only_the_vms_asking_for_them_on_every_launch,
