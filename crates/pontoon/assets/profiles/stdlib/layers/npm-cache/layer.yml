@@ -21,6 +21,10 @@
 # Metadata and index files go to a client gzipped if it asks. Both ports
 # speak HTTP/1.1 and, on nginx 1.25.1 or later, cleartext HTTP/2.
 #
+# A request that carries Authorization (a private package, a token check)
+# is passed to the upstream and its response is not kept, so nothing one
+# client's credentials fetched is served to another.
+#
 # Each response carries X-Cache-Status (HIT, MISS, EXPIRED, REVALIDATED,
 # STALE) for checking that clients are served from here.
 #
@@ -109,6 +113,12 @@ start: |
       proxy_cache_revalidate on;
       proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
       proxy_ignore_headers Cache-Control Expires Set-Cookie Vary;
+      proxy_hide_header Set-Cookie;
+      # A request with credentials goes to the upstream and its response to
+      # that client alone: the cache keys on the URL, so it would otherwise
+      # hand a private package to every VM that asks without them.
+      proxy_cache_bypass \$http_authorization;
+      proxy_no_cache \$http_authorization;
       proxy_hide_header Set-Cookie;
       proxy_read_timeout 300s;
       add_header X-Cache-Status \$upstream_cache_status always;
