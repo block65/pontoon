@@ -643,6 +643,43 @@ fn a_request_without_the_sentinel_passes_unmodified_and_every_denial_is_logged()
 }
 
 #[test]
+fn a_request_target_that_is_no_path_is_refused() -> Result<()> {
+    install_provider();
+    let dir = tempfile::tempdir()?;
+    let upstream = Upstream::start(dir.path())?;
+    let proxy = Proxy::start(dir.path(), Some(&upstream.ca_file))?;
+    let port = upstream.port;
+    proxy.register(
+        CONSUMER_A,
+        &registration("star", &json!([])),
+        &BTreeMap::new(),
+    )?;
+    let mut a = tunnel(&proxy, CONSUMER_A, port)?.map_err(|code| anyhow::anyhow!("{code}"))?;
+    // Joined to the destination as a path is, it would become part of the host.
+    write!(a, "OPTIONS * HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n")?;
+    a.flush()?;
+    let (head, body) = read_message(&mut a)?;
+    ensure!(
+        status(&head)? == 400 && body == "request path must start with /",
+        "{head}{body}"
+    );
+    // A query without a path is one on the root.
+    let mut plain = connect_from(CONSUMER_A, proxy.address)?;
+    let echo = TcpListener::bind("127.0.0.1:0")?;
+    write!(
+        plain,
+        "GET http://127.0.0.1:{}?q=1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        echo.local_addr()?.port()
+    )?;
+    let (mut socket, _) = echo.accept()?;
+    socket.set_read_timeout(Some(TIMEOUT))?;
+    let mut line = String::new();
+    BufReader::new(&mut socket).read_line(&mut line)?;
+    ensure!(line == "GET /?q=1 HTTP/1.1\r\n", "forwarded as {line:?}");
+    Ok(())
+}
+
+#[test]
 fn revocation_refuses_the_next_request_on_an_open_tunnel() -> Result<()> {
     install_provider();
     let dir = tempfile::tempdir()?;

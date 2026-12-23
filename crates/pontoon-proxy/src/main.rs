@@ -32,6 +32,7 @@ use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{CONNECTION, HOST, HeaderName};
+use hyper::http::uri::PathAndQuery;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode, Uri, Version};
 use hyper_rustls::HttpsConnectorBuilder;
@@ -636,10 +637,7 @@ impl State {
             scheme: Some(if intercepted { "https" } else { "http" }),
             host: Some(&destination.uri_host()),
             port: Some(destination.port),
-            path: request
-                .uri()
-                .path_and_query()
-                .map(hyper::http::uri::PathAndQuery::as_str),
+            path: request.uri().path_and_query().map(PathAndQuery::as_str),
             headers: flows::headers(request.headers(), held),
             denied: None,
         });
@@ -677,11 +675,20 @@ impl State {
                 "host does not match tunnel",
             ));
         }
-        let path = request
-            .uri()
-            .path_and_query()
-            .map_or("/", |path| path.as_str())
-            .to_owned();
+        let path = match request.uri().path_and_query().map(PathAndQuery::as_str) {
+            None => "/".to_owned(),
+            // An absolute URI with a query and no path.
+            Some(query) if query.starts_with('?') => format!("/{query}"),
+            Some(path) => path.to_owned(),
+        };
+        // It follows the authority in the upstream URI: anything but a path
+        // there (`*`, as OPTIONS may send) would be read as more of the host.
+        if !path.starts_with('/') {
+            return Err(Denial::new(
+                StatusCode::BAD_REQUEST,
+                "request path must start with /",
+            ));
+        }
         let scheme = if intercepted { "https" } else { "http" };
         // The default port stays implicit: over HTTP/2 the URI's authority is
         // :authority, which strict servers (dl.google.com) refuse when it differs from Host.
