@@ -695,6 +695,13 @@ impl<'input> Loader<'input> {
                 merges.extend(merge_sources(value)?);
                 continue;
             }
+                if !merges.is_empty() {
+                    bail!(
+                        "{}:{}: duplicate key '<<'",
+                        span.start.line(),
+                        span.start.col() + 1
+                    );
+                }
             if own.iter().any(|(k, _)| k.same_key(&key)) {
                 bail!(
                     "{}:{}: duplicate key {}",
@@ -838,6 +845,12 @@ mod tests {
     #[test]
     fn repr_quotes_strings_and_spells_out_constants() {
         assert_eq!(repr_str("it's"), "\"it's\"");
+    #[test]
+    fn a_second_merge_key_is_a_duplicate_key() {
+        let err = parse("x: &x {a: 1}\ny: &y {b: 2}\nz:\n  <<: *x\n  <<: *y\n").unwrap_err();
+        assert_eq!(err.to_string(), "5:3: duplicate key '<<'");
+    }
+
         assert_eq!(repr_str("web\n"), "'web\\n'");
         assert_eq!(
             load("{a: [1, 2.0, null, true, x]}").repr(),
