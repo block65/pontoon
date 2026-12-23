@@ -754,9 +754,14 @@ pub fn report(networks: &[Network], uplinks: &[String], status: &mut impl Write)
                 net.bridge
             )?;
         } else {
+            let reached = if net.internet {
+                "public IPv4"
+            } else {
+                "its allowed destinations only"
+            };
             writeln!(
                 status,
-                "network up: egress on {} to public IPv4 via {}",
+                "network up: egress on {} to {reached} via {}",
                 net.bridge,
                 uplinks.join(", ")
             )?;
@@ -981,6 +986,26 @@ mod tests {
                 "-i pbabcd-lan -s 10.9.8.0/24 -d 192.168.4.0/24 -o eth0 -p tcp --dport 443 -j ACCEPT",
                 "-i pbabcd-lan -j DROP",
             ]
+        );
+    }
+
+    #[test]
+    fn the_report_says_an_allow_only_network_reaches_only_what_it_allows() {
+        let mut nets = lan();
+        nets.push(Network {
+            bridge: "pbabcd-dmz".to_owned(),
+            subnet: cidr("10.9.7.0/24"),
+            internet: false,
+            allow: vec![Allow::parse("192.168.4.0/24:443").unwrap()],
+        });
+        let mut status = Vec::new();
+
+        report(&nets, &eth0(), &mut status).unwrap();
+
+        assert_eq!(
+            String::from_utf8(status).unwrap(),
+            "network up: egress on pbabcd-lan to public IPv4 via eth0\n\
+             network up: egress on pbabcd-dmz to its allowed destinations only via eth0\n"
         );
     }
 
