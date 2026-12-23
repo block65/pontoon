@@ -567,7 +567,27 @@ fn tagged_kind(tag: &Tag, text: &str) -> Result<Kind> {
 /// Builds the tree from parser events.
 struct Loader<'input> {
     parser: Parser<'input, saphyr_parser::StrInput<'input>>,
-    anchors: HashMap<usize, Node>,
+/// The most nodes a document's aliases may expand to. Each alias copies its
+/// anchor's tree, so aliases of aliases multiply: a few hundred bytes can
+/// name billions of nodes.
+const MAX_ALIASED_NODES: usize = 100_000;
+
+    /// Each anchor's node and the number of nodes in it.
+    anchors: HashMap<usize, (Node, usize)>,
+    /// The nodes aliases have expanded to so far.
+    aliased: usize,
+}
+
+/// The number of nodes in `node`'s tree, itself included.
+fn count_nodes(node: &Node) -> usize {
+    1 + match node {
+        Node::Scalar(_) => 0,
+        Node::Seq(items) => items.iter().map(count_nodes).sum(),
+        Node::Map(map) => map
+            .iter()
+            .map(|(key, value)| count_nodes(key) + count_nodes(value))
+            .sum(),
+    }
 }
 
 /// What a node's first event says to build.
@@ -611,12 +631,15 @@ impl<'input> Loader<'input> {
                 )
             }
             Event::Alias(id) => {
-                let node = self
+                let (node, nodes) = self
                     .anchors
                     .get(&id)
-                    .cloned()
                     .ok_or_else(|| anyhow!("unknown anchor"))?;
-                Start::Node(node, 0)
+                self.aliased = self.aliased.saturating_add(*nodes);
+                if self.aliased > MAX_ALIASED_NODES {
+                    bail!("aliases expand to more than {MAX_ALIASED_NODES} nodes");
+                }
+                Start::Node(node.clone(), 0)
             }
             Event::SequenceStart(anchor, tag) => {
                 check_collection_tag(tag.as_deref(), "seq")?;
@@ -648,7 +671,8 @@ impl<'input> Loader<'input> {
             Start::Map(anchor) => (Node::Map(self.mapping()?), anchor),
         };
         if anchor != 0 {
-            self.anchors.insert(anchor, node.clone());
+            self.anchors
+                .insert(anchor, (node.clone(), count_nodes(&node)));
         }
         Ok(node)
     }
@@ -731,7 +755,8 @@ fn merge_sources(value: Node) -> Result<Vec<Map>> {
 /// Parse a single YAML document; `None` for a stream with no document.
 ///
 /// # Errors
-/// Malformed YAML, a duplicate key, an unknown tag or alias, or more than one document.
+/// Malformed YAML, a duplicate key, an unknown tag or alias, aliases that
+/// expand past [`MAX_ALIASED_NODES`], or more than one document.
 pub fn parse(text: &str) -> Result<Option<Node>> {
     let mut loader = Loader {
         parser: Parser::new_from_str(text),
@@ -746,6 +771,7 @@ pub fn parse(text: &str) -> Result<Option<Node>> {
             Event::DocumentStart(_) => {
                 if document.is_some() {
                     bail!(
+        aliased: 0,
                         "{}:{}: expected a single document",
                         span.start.line(),
                         span.start.col() + 1
@@ -825,3 +851,25 @@ mod tests {
         assert!(parse("# only a comment\n").unwrap().is_none());
     }
 }
+    #[test]
+    fn aliases_expand_to_a_bounded_number_of_nodes() {
+        let mut text = String::from("x-a0: &a0 [lol, lol, lol, lol, lol, lol, lol, lol, lol]\n");
+        for level in 1..=6 {
+            let aliases = vec![format!("*a{}", level - 1); 9].join(", ");
+            let _ = writeln!(text, "x-a{level}: &a{level} [{aliases}]");
+        }
+        let started = std::time::Instant::now();
+        let err = parse(&text).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("aliases expand to more than {MAX_ALIASED_NODES} nodes")
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        // Under the bound, an anchor is used as often as wanted.
+        let mut shared = String::from("x-svc: &svc {layers: [base], memory: 1g}\nservices:\n");
+        for index in 0..200 {
+            let _ = writeln!(shared, "  vm{index}: *svc");
+        }
+        assert!(parse(&shared).is_ok());
+    }
+
