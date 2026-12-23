@@ -141,6 +141,9 @@ seed_tree() {
         rm -f /run/pontoon-seed-failed
         { tar -C "$2" -cf - . || : > /run/pontoon-seed-failed; } | tar -C "$copying" "$3" - || return 1
         [ ! -e /run/pontoon-seed-failed ] || return 1
+        # On the disk before it is called whole: a VM killed here loses what
+        # its page cache still held, and would keep files with nothing in them.
+        sync || return 1
         mv "$copying" "$copied" || return 1
     fi
     # From the directory itself: busybox tar leaves the mode of the
