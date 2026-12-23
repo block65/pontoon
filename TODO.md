@@ -23,3 +23,27 @@ VM count. Options worth investigating:
 
 - Documenting a QEMU build without `CONFIG_LINUX_IO_URING` as the escape hatch
   for locked-down router deployments, including how to detect such a build.
+
+### `stop` and `rm` do not know a renamed VM's old name
+
+`down OLD-NAME` stops a VM whose service was renamed or removed while it ran;
+`stop` and `rm` refuse the name as unknown.
+
+### A comma in the state directory's path breaks volume mounts
+
+A volume's directory goes unescaped into QEMU's `-fsdev ...,path=`, where a
+comma ends the value. Mounted paths and the runtime directory are checked for
+one; the state directory (`XDG_STATE_HOME`) is not.
+
+### A switch can take a second to notice a new attachment
+
+A `SIGHUP` that arrives just before the switch's loop enters `poll` is acted on
+only when that wait ends, up to a second later.
+
+## Not yet tested
+
+- The end-to-end suite and a real VM boot since the review fixes of 2026-12-23
+  (`5a7d5a3..cab6658`), whose launch and attachment tests use a stand-in QEMU.
+- Replacing the firewall chains (`iptables -E` on a chain in use) under
+  `iptables-legacy`; only `iptables-nft` was tried.
+- Seeding a volume on real 9p and disk mounts, and under `dash`.
