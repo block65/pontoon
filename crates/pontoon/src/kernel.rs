@@ -15,7 +15,7 @@ use anyhow::{Context, Result};
 use crate::assets::{self, KERNEL_CONTEXT};
 use crate::compose::Compose;
 use crate::environ::Environ;
-use crate::initrd::{TempDir, docker_build, local_output};
+use crate::initrd::{BuildLock, TempDir, docker_build, local_output};
 use crate::paths::cache_root;
 use crate::yaml::Node;
 
@@ -97,6 +97,19 @@ pub fn build_kernel(
     status: &mut impl Write,
 ) -> Result<()> {
     let vmlinuz = kernel_path(compose);
+    let dir = vmlinuz
+        .parent()
+        .context("the kernel path has no directory")?;
+    let shared = default_kernel(env).is_ok_and(|default| default == vmlinuz);
+    // The shared kernel's directory is locked while it is built into, so
+    // another pontoon neither builds the same kernel beside this one nor
+    // prunes the directory as an older definition's.
+    let _lock = if shared && (rebuild || !vmlinuz.exists()) {
+        std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+        Some(BuildLock::take(dir, "build-kernel", status)?)
+    } else {
+        None
+    };
     if vmlinuz.exists() && !rebuild {
         writeln!(
             status,
@@ -105,9 +118,6 @@ pub fn build_kernel(
         )?;
         return Ok(());
     }
-    let dir = vmlinuz
-        .parent()
-        .context("the kernel path has no directory")?;
     std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
     writeln!(
         status,
@@ -127,7 +137,7 @@ pub fn build_kernel(
             .with_context(|| format!("cannot move the built {built} to {}", dest.display()))?;
     }
     writeln!(status, "build-kernel: done → {}", vmlinuz.display())?;
-    if default_kernel(env).is_ok_and(|default| default == vmlinuz) {
+    if shared {
         for removed in prune(dir)? {
             writeln!(
                 status,
@@ -140,7 +150,7 @@ pub fn build_kernel(
 }
 
 /// Remove the kernel directories beside `current` but the most recently
-/// built one; the directories removed.
+/// built one and any a build is under way in; the directories removed.
 fn prune(current: &Path) -> Result<Vec<PathBuf>> {
     let Some(cache) = current.parent() else {
         return Ok(Vec::new());
@@ -149,7 +159,7 @@ fn prune(current: &Path) -> Result<Vec<PathBuf>> {
         .with_context(|| format!("cannot list {}", cache.display()))?
         .filter_map(|entry| {
             let path = entry.ok()?.path();
-            if path == current || !path.is_dir() {
+            if path == current || !path.is_dir() || BuildLock::held(&path) {
                 return None;
             }
             let built = std::fs::metadata(path.join("vmlinuz"))

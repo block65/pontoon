@@ -576,6 +576,20 @@ fn building_the_shared_kernel_keeps_one_older_definition_and_removes_the_rest() 
         "the current and the most recently built other"
     );
 
+    // A definition another pontoon is building a kernel for is left to it.
+    let building = cache.join("0000000000000004");
+    fs::create_dir_all(building.join(".build-kernel-0123456789ab")).unwrap();
+    let lock = fs::File::create(building.join("build.lock")).unwrap();
+    // SAFETY: flock on a descriptor this test owns.
+    assert_eq!(
+        unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX) },
+        0
+    );
+    let output = fixture.build(&["build-kernel", "--no-cache"], &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(building.join(".build-kernel-0123456789ab").is_dir());
+    drop(lock);
+
     // A kernel named in defaults.kernel prunes nothing.
     let named = Fixture::new(KERNEL_ONLY);
     let other = named
