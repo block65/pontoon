@@ -14,11 +14,11 @@
 //! `PONTOON_BOOT_FAILED_V1`, on which pontoon fails the launch, as the stdlib
 //! init does.
 
-use std::ffi::{CStr, CString};
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs;
 use std::io;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-use std::path::Path;
+use std::path::{Component, Path};
 use std::process::ExitCode;
 use std::thread::sleep;
 use std::time::Duration;
@@ -37,6 +37,8 @@ const NEWROOT: &str = "/newroot";
 /// service's sight, and the directory the service sees at `scratch.target`.
 const OVERLAY_DIR: &str = "/scratch/.pontoon-root";
 const DATA_DIR: &str = "/scratch/data";
+/// Most symbolic links followed on the way to `scratch.target`, as the kernel allows a path.
+const MAX_LINKS: u32 = 40;
 
 pub fn main() -> ExitCode {
     if let Err(error) = boot() {
@@ -93,11 +95,14 @@ fn boot() -> io::Result<()> {
         mkdir(DATA_DIR)?;
         fs::set_permissions(DATA_DIR, fs::Permissions::from_mode(meta.mode() & 0o7777))?;
         std::os::unix::fs::chown(DATA_DIR, Some(meta.uid()), Some(meta.gid()))?;
-        let inside = format!("{NEWROOT}{target}");
-        fs::create_dir_all(&inside)?;
-        mount(Some(DATA_DIR), &inside, None, libc::MS_BIND, None).map_err(|error| {
-            context(error, &format!("cannot bind the scratch disk at {target}"))
-        })?;
+        resolve_in(Path::new(NEWROOT), Path::new(&target))
+            .and_then(|inside| {
+                fs::create_dir_all(&inside)?;
+                mount(Some(DATA_DIR), &inside, None, libc::MS_BIND, None)
+            })
+            .map_err(|error| {
+                context(error, &format!("cannot bind the scratch disk at {target}"))
+            })?;
     }
 
     // The image's init mounts these itself.
@@ -119,6 +124,54 @@ fn boot() -> io::Result<()> {
         io::Error::last_os_error(),
         "cannot run the image's /init",
     ))
+}
+
+/// Where `target`, a path as the image names it, is under `root`: each
+/// symbolic link on the way is followed inside `root`, as it will be once
+/// `root` is `/`, so a link in the image cannot lead out to the initramfs.
+/// What does not exist yet is kept as named.
+fn resolve_in(root: &Path, target: &Path) -> io::Result<String> {
+    let mut resolved: Vec<OsString> = Vec::new();
+    // What is still to walk, the next component last.
+    let mut pending: Vec<OsString> = Vec::new();
+    let mut links_left = MAX_LINKS;
+    let queue = |pending: &mut Vec<OsString>, path: &Path| {
+        pending.extend(path.iter().rev().map(OsStr::to_owned));
+    };
+    queue(&mut pending, target);
+    while let Some(part) = pending.pop() {
+        match Path::new(&part).components().next() {
+            Some(Component::RootDir) => resolved.clear(),
+            Some(Component::ParentDir) => {
+                resolved.pop();
+            }
+            Some(Component::Normal(_)) => {
+                let mut path = root.to_path_buf();
+                path.extend(&resolved);
+                path.push(&part);
+                match fs::read_link(&path) {
+                    Ok(link) => {
+                        links_left = links_left.checked_sub(1).ok_or_else(|| {
+                            io::Error::other(format!(
+                                "too many symbolic links at {}",
+                                path.display()
+                            ))
+                        })?;
+                        queue(&mut pending, &link);
+                    }
+                    // Not a link, or not there yet.
+                    Err(_) => resolved.push(part),
+                }
+            }
+            Some(Component::CurDir | Component::Prefix(_)) | None => {}
+        }
+    }
+    let mut inside = root.to_path_buf();
+    inside.extend(&resolved);
+    inside
+        .into_os_string()
+        .into_string()
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a path that is not UTF-8"))
 }
 
 /// `/dev/<name>` of the virtio disk whose serial is `serial`. The disks are
@@ -219,5 +272,36 @@ fn failed(error: &io::Error) -> ! {
     }
     loop {
         sleep(Duration::from_secs(3600));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+    use crate::testdir::TestDir;
+
+    #[test]
+    fn a_scratch_target_through_links_in_the_image_stays_inside_the_image() {
+        let dir = TestDir::new();
+        let root = dir.path();
+        let inside = |rel: &str| format!("{}/{rel}", root.display());
+        let resolve = |target: &str| resolve_in(root, Path::new(target));
+        fs::create_dir_all(root.join("usr/var")).unwrap();
+        symlink("/mnt/storage", root.join("data")).unwrap();
+        symlink("../../../../etc", root.join("usr/var/up")).unwrap();
+        symlink("usr/var", root.join("var")).unwrap();
+        symlink("/data/sub", root.join("chain")).unwrap();
+        symlink("loop", root.join("loop")).unwrap();
+
+        assert_eq!(resolve("/srv/new").unwrap(), inside("srv/new"));
+        assert_eq!(resolve("/data").unwrap(), inside("mnt/storage"));
+        assert_eq!(resolve("/var/lib/db").unwrap(), inside("usr/var/lib/db"));
+        assert_eq!(resolve("/var/up/app").unwrap(), inside("etc/app"));
+        assert_eq!(resolve("/chain/x").unwrap(), inside("mnt/storage/sub/x"));
+        assert_eq!(resolve("/a/./b/../c/").unwrap(), inside("a/c"));
+        let error = resolve("/loop/x").unwrap_err().to_string();
+        assert!(error.contains("too many symbolic links"), "{error}");
     }
 }
