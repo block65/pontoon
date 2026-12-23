@@ -14,7 +14,9 @@
 use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use crate::paths::resolve;
 
 /// The QEMU binary pontoon runs.
 pub const QEMU: &str = "qemu-system-x86_64";
@@ -97,6 +99,16 @@ pub fn qemu_name_of(argv: &[String]) -> Option<&str> {
     )
 }
 
+/// The `-pidfile` a QEMU argv was given.
+#[must_use]
+pub fn qemu_pidfile_of(argv: &[String]) -> Option<&Path> {
+    let at = argv
+        .iter()
+        .take(argv.len().saturating_sub(1))
+        .position(|arg| arg == "-pidfile")?;
+    Some(Path::new(&argv[at + 1]))
+}
+
 /// The pid of the QEMU running as `project`'s `vm`: the holder of the lock on
 /// `pidfile`, confirmed by its `-name` in /proc.
 #[must_use]
@@ -129,18 +141,64 @@ pub fn qemu_processes() -> Vec<(i32, Vec<String>)> {
         .collect()
 }
 
-/// pid → VM for every QEMU of `uid` on the host whose `-name` places it in `project`.
+/// A QEMU whose `-name` places it in a project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedQemu {
+    /// Its pid.
+    pub pid: i32,
+    /// The VM its `-name` gives after the project's.
+    pub vm: String,
+    /// The project runtime directory its `-pidfile`, `<run_dir>/<vm>/pid`,
+    /// places it in; `None` when it has no such argument.
+    pub run_dir: Option<PathBuf>,
+}
+
+impl NamedQemu {
+    /// Whether this QEMU was started in `run_dir`, as written or as either resolves.
+    ///
+    /// Two projects of one name in different runtime directories (another
+    /// `XDG_RUNTIME_DIR`) carry the same `-name`; only the pidfile argument
+    /// tells whose QEMU this is, and it stays in argv after the directory has gone.
+    #[must_use]
+    pub fn started_in(&self, run_dir: &Path) -> bool {
+        self.run_dir
+            .as_deref()
+            .is_some_and(|own| own == run_dir || resolve(own) == resolve(run_dir))
+    }
+}
+
+/// The project and VM a QEMU argv's `-name` gives it, when pontoon named it.
+#[must_use]
+pub fn project_vm_of(argv: &[String]) -> Option<(&str, &str)> {
+    qemu_name_of(argv)?
+        .strip_prefix("pontoon.")?
+        .split_once('.')
+}
+
+/// The runtime directory a QEMU argv's `-pidfile` places `vm` in.
+#[must_use]
+pub fn qemu_run_dir_of(argv: &[String], vm: &str) -> Option<PathBuf> {
+    let pidfile = qemu_pidfile_of(argv)?;
+    let vm_dir = pidfile.parent()?;
+    if pidfile.file_name()? != "pid" || vm_dir.file_name()? != vm {
+        return None;
+    }
+    vm_dir.parent().map(Path::to_path_buf)
+}
+
+/// Every QEMU of `uid` on the host whose `-name` places it in a project named `project`.
 ///
 /// Found from /proc alone, so it includes a QEMU whose runtime directory was
 /// removed under it (a session ending removes /run/user/<uid>).
 #[must_use]
-pub fn named_qemus(project: &str, uid: u32) -> Vec<(i32, String)> {
+pub fn named_qemus(project: &str, uid: u32) -> Vec<NamedQemu> {
     let prefix = qemu_name(project, "");
     qemu_processes()
         .into_iter()
         .filter_map(|(pid, argv)| {
             let vm = qemu_name_of(&argv)?.strip_prefix(&prefix)?.to_owned();
-            (proc_uid(pid) == Some(uid)).then_some((pid, vm))
+            let run_dir = qemu_run_dir_of(&argv, &vm);
+            (proc_uid(pid) == Some(uid)).then_some(NamedQemu { pid, vm, run_dir })
         })
         .collect()
 }

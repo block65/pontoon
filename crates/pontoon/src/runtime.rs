@@ -139,6 +139,23 @@ impl Project {
         Ok(running)
     }
 
+    /// vm → pid for every QEMU of user `uid` started in this project's
+    /// runtime directory, sorted. One named as this project's but started in
+    /// another runtime directory, or with no pidfile argument to say where,
+    /// is another's and is left out.
+    fn started_here(&self, uid: u32) -> Vec<(String, i32)> {
+        let Ok(run_dir) = self.run_dir() else {
+            return Vec::new();
+        };
+        let mut here: Vec<(String, i32)> = named_qemus(&self.name, uid)
+            .into_iter()
+            .filter(|qemu| qemu.started_in(run_dir))
+            .map(|qemu| (qemu.vm, qemu.pid))
+            .collect();
+        here.sort();
+        here
+    }
+
     /// vm → pid for this project's QEMUs of user `uid` that hold no pidfile lock in its runtime directory.
     ///
     /// These outlived their runtime directory: a session ending removes
@@ -152,13 +169,20 @@ impl Project {
             .into_iter()
             .map(|(_, pid)| pid)
             .collect();
-        let mut orphans: Vec<(String, i32)> = named_qemus(&self.name, uid)
+        self.started_here(uid)
             .into_iter()
-            .filter(|(pid, vm)| !own.contains(pid) && self.compose.service_index(vm).is_some())
-            .map(|(pid, vm)| (vm, pid))
-            .collect();
-        orphans.sort();
-        orphans
+            .filter(|(vm, pid)| !own.contains(pid) && self.compose.service_index(vm).is_some())
+            .collect()
+    }
+
+    /// vm → pid for this project's QEMUs of user `uid` whose VM the topology
+    /// no longer has: a service renamed or removed while its VM ran.
+    #[must_use]
+    pub fn former_vms(&self, uid: u32) -> Vec<(String, i32)> {
+        self.started_here(uid)
+            .into_iter()
+            .filter(|(vm, _)| self.compose.service_index(vm).is_none())
+            .collect()
     }
 
     /// Every other project of this user with VMs running, found in the runtime root.

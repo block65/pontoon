@@ -25,15 +25,17 @@ struct Holder(Child);
 
 impl Holder {
     fn start(pidfile: &Path, name: Option<&str>) -> Self {
-        Self::spawn(Some(pidfile), name, "sh")
+        Self::spawn(Some(pidfile), name, "sh", None)
     }
 
-    /// A QEMU by its argv only: named, holding no pidfile, as one whose runtime directory was removed.
-    fn orphan(name: &str) -> Self {
-        Self::spawn(None, Some(name), QEMU)
+    /// A QEMU by its argv only: named and started with `pidfile`, which it
+    /// does not hold, as one whose runtime directory was removed.
+    fn orphan(name: &str, pidfile: Option<&Path>) -> Self {
+        Self::spawn(None, Some(name), QEMU, pidfile)
     }
 
-    fn spawn(pidfile: Option<&Path>, name: Option<&str>, argv0: &str) -> Self {
+    /// `lock` is the pidfile it holds; `pidfile` the one its argv names.
+    fn spawn(lock: Option<&Path>, name: Option<&str>, argv0: &str, pidfile: Option<&Path>) -> Self {
         let mut command = Command::new("/bin/sh");
         command
             .arg0(argv0)
@@ -43,7 +45,10 @@ impl Holder {
             command.args(["-name", &format!("guest={name}")]);
         }
         if let Some(pidfile) = pidfile {
-            let path = CString::new(pidfile.as_os_str().as_bytes()).unwrap();
+            command.arg("-pidfile").arg(pidfile);
+        }
+        if let Some(lock) = lock {
+            let path = CString::new(lock.as_os_str().as_bytes()).unwrap();
             // SAFETY: the closure makes only async-signal-safe calls (open, lockf) between fork and exec.
             unsafe {
                 command.pre_exec(move || {
@@ -94,7 +99,7 @@ fn wait_for(mut condition: impl FnMut() -> bool) {
 
 /// A project `name` of VMs `vms` with its runtime and state directories in temporary directories.
 ///
-/// Each test names its own project: orphans are found host-wide by name.
+/// Each test names its own project: QEMUs are found host-wide by name.
 struct Fixture {
     project: Project,
     _run: tempfile::TempDir,
@@ -139,9 +144,20 @@ impl Fixture {
 
     /// Start a QEMU stand-in for `vm`, holding its pidfile under its name.
     fn launch(&self, vm: &str) -> Holder {
-        Holder::start(
-            &self.vm_dir(vm).join("pid"),
+        let pidfile = self.vm_dir(vm).join("pid");
+        Holder::spawn(
+            Some(&pidfile),
             Some(&qemu_name(&self.project.name, vm)),
+            QEMU,
+            Some(&pidfile),
+        )
+    }
+
+    /// Start a QEMU stand-in for `vm` as this runtime directory's, holding no pidfile.
+    fn orphan(&self, vm: &str) -> Holder {
+        Holder::orphan(
+            &qemu_name(&self.project.name, vm),
+            Some(&self.project.pid_file(vm).unwrap()),
         )
     }
 
@@ -256,13 +272,151 @@ fn asking_who_holds_the_lock_does_not_take_it() {
 }
 
 #[test]
-fn named_qemus_finds_this_projects_qemus_by_name() {
-    let ours = Holder::orphan(&qemu_name("st-named", "vm"));
-    let other = Holder::orphan(&qemu_name("st-namedx", "vm"));
+fn named_qemus_finds_this_projects_qemus_by_name_and_where_each_was_started() {
+    let fx = Fixture::new("st-named", &["vm"]);
+    let run_dir = fx.project.run_dir().unwrap();
+    let ours = fx.orphan("vm");
+    let elsewhere = Holder::orphan(
+        &qemu_name("st-named", "vm"),
+        Some(Path::new("/elsewhere/pontoon/st-named/vm/pid")),
+    );
+    let unplaced = Holder::orphan(&qemu_name("st-named", "vm"), None);
+    let other = Holder::orphan(&qemu_name("st-namedx", "vm"), None);
     let found = named_qemus("st-named", getuid());
-    assert!(found.contains(&(ours.pid(), "vm".to_owned())), "{found:?}");
-    assert!(!found.iter().any(|(pid, _)| *pid == other.pid()));
+    let started_here = |holder: &Holder| {
+        let qemu = found.iter().find(|qemu| qemu.pid == holder.pid());
+        qemu.map(|qemu| (qemu.vm.as_str(), qemu.started_in(run_dir)))
+    };
+    assert_eq!(started_here(&ours), Some(("vm", true)), "{found:?}");
+    assert_eq!(started_here(&elsewhere), Some(("vm", false)), "{found:?}");
+    assert_eq!(started_here(&unplaced), Some(("vm", false)), "{found:?}");
+    assert_eq!(started_here(&other), None);
     assert_eq!(named_qemus("st-named", getuid() + 1), []);
+}
+
+#[test]
+fn a_qemu_is_this_runtime_directorys_through_a_link_to_it() {
+    let fx = Fixture::new("st-link", &["vm"]);
+    let run_dir = fx.project.run_dir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let link = dir.path().join("run");
+    std::os::unix::fs::symlink(run_dir.parent().unwrap(), &link).unwrap();
+    let linked = Holder::orphan(
+        &qemu_name("st-link", "vm"),
+        Some(&link.join("st-link/vm/pid")),
+    );
+    let found = named_qemus("st-link", getuid());
+    let qemu = found.iter().find(|qemu| qemu.pid == linked.pid()).unwrap();
+    assert!(qemu.started_in(run_dir), "{qemu:?}");
+    assert_eq!(
+        fx.project.orphaned_vms(getuid()),
+        [("vm".to_owned(), linked.pid())]
+    );
+}
+
+#[test]
+fn down_never_signals_a_qemu_of_the_same_name_started_elsewhere() {
+    let fx = Fixture::new("st-foreign", &["vm"]);
+    // Another runtime directory's project of this name, and one that names no pidfile.
+    let mut elsewhere = Holder::orphan(
+        &qemu_name("st-foreign", "vm"),
+        Some(Path::new("/elsewhere/pontoon/st-foreign/vm/pid")),
+    );
+    let mut unplaced = Holder::orphan(&qemu_name("st-foreign", "gone"), None);
+    assert_eq!(fx.ps(), "status: project st-foreign is down\n");
+    let mut status = Vec::new();
+    lifecycle::down(
+        &fx.project,
+        &[],
+        &lifecycle::DownOptions::default(),
+        getuid(),
+        &mut status,
+    )
+    .unwrap();
+    let status = String::from_utf8(status).unwrap();
+    assert!(!status.contains("stopping"), "{status}");
+    for holder in [&mut elsewhere, &mut unplaced] {
+        assert!(holder.0.try_wait().unwrap().is_none(), "{status}");
+    }
+}
+
+#[test]
+fn ps_lists_and_down_stops_a_vm_the_topology_no_longer_has() {
+    let fx = Fixture::new("st-former", &["vm"]);
+    let pidfile = fx.vm_dir("old").join("pid");
+    let mut former = Holder::spawn(
+        Some(&pidfile),
+        Some(&qemu_name("st-former", "old")),
+        QEMU,
+        Some(&pidfile),
+    );
+    let state = fx.project.state_dir().unwrap();
+    for kept in ["old", "older", "volumes/data"] {
+        fs::create_dir_all(state.join(kept)).unwrap();
+        fs::write(state.join(kept).join("scratch.img"), b"").unwrap();
+    }
+    let out = fx.ps();
+    assert!(
+        out.contains(&format!(
+            "[old] former pid={} (no longer in the topology",
+            former.pid()
+        )),
+        "{out}"
+    );
+    let mut status = Vec::new();
+    lifecycle::down(
+        &fx.project,
+        &[],
+        &lifecycle::DownOptions::default(),
+        getuid(),
+        &mut status,
+    )
+    .unwrap();
+    let status = String::from_utf8(status).unwrap();
+    assert!(status.contains("down: stopping 1 VMs..."), "{status}");
+    former.reap();
+    // Scratch disks of VMs the topology no longer has go; a volume never does.
+    assert!(!state.join("old/scratch.img").exists());
+    assert!(!state.join("older/scratch.img").exists());
+    assert!(state.join("volumes/data/scratch.img").exists());
+}
+
+#[test]
+fn down_of_a_named_former_vm_stops_only_it() {
+    let fx = Fixture::new("st-formerone", &["vm"]);
+    let _vm = fx.launch("vm");
+    let pidfile = fx.vm_dir("old").join("pid");
+    let mut former = Holder::spawn(
+        Some(&pidfile),
+        Some(&qemu_name("st-formerone", "old")),
+        QEMU,
+        Some(&pidfile),
+    );
+    let mut status = Vec::new();
+    lifecycle::down(
+        &fx.project,
+        &names(&["old"]),
+        &lifecycle::DownOptions::default(),
+        getuid(),
+        &mut status,
+    )
+    .unwrap();
+    assert_eq!(
+        String::from_utf8(status).unwrap(),
+        "down: stopping 1 VMs...\ndown: old stopped and removed\n"
+    );
+    former.reap();
+    assert_eq!(fx.running(), ["vm"]);
+    assert_eq!(entries(fx.project.run_dir().unwrap()), ["vm"]);
+    let error = lifecycle::down(
+        &fx.project,
+        &names(&["old"]),
+        &lifecycle::DownOptions::default(),
+        getuid(),
+        &mut Vec::new(),
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), "unknown VM 'old'");
 }
 
 #[test]
@@ -349,7 +503,7 @@ fn log_contains_finds_a_token_straddling_a_chunk_boundary() {
 #[test]
 fn ps_reports_and_down_stops_a_qemu_whose_runtime_directory_is_gone() {
     let fx = Fixture::new("st-orphan", &["vm"]);
-    let mut orphan = Holder::orphan(&qemu_name("st-orphan", "vm"));
+    let mut orphan = fx.orphan("vm");
     let out = fx.ps();
     assert!(
         out.contains(&format!("[vm] orphaned pid={}", orphan.pid())),

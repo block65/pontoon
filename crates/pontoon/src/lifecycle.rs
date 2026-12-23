@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 
+use crate::guest::Guest;
 use crate::project::Project;
 use crate::vmstate::{VmState, process_running};
 
@@ -67,6 +68,36 @@ pub fn sync_guests(
     verb: &str,
     status: &mut impl Write,
 ) {
+    let guests: Vec<Guest> = running
+        .iter()
+        .filter(|(vm, _)| project.compose.writes_mounts(vm))
+        .filter_map(|(vm, _)| Guest::of(project, vm).ok())
+        .collect();
+    sync(&guests, verb, status);
+}
+
+/// [`sync_guests`] for `former`, VMs the topology no longer has, so nothing
+/// says what they mount: each whose agent port is still there is asked.
+fn sync_former_guests(
+    project: &Project,
+    former: &[(String, i32)],
+    verb: &str,
+    status: &mut impl Write,
+) {
+    let guests: Vec<Guest> = former
+        .iter()
+        .filter_map(|(vm, _)| {
+            let guest = Guest {
+                name: vm.clone(),
+                dir: project.vm_dir(vm).ok()?,
+            };
+            guest.agent_sock().exists().then_some(guest)
+        })
+        .collect();
+    sync(&guests, verb, status);
+}
+
+fn sync(guests: &[Guest], verb: &str, status: &mut impl Write) {
     let timeouts = crate::guest::Timeouts {
         lock: Duration::from_secs(2),
         connect: Duration::from_secs(2),
@@ -79,16 +110,13 @@ pub fn sync_guests(
         timeout: Duration::from_secs(20),
     };
     let failed: Vec<String> = std::thread::scope(|scope| {
-        let syncs: Vec<_> = running
+        let syncs: Vec<_> = guests
             .iter()
-            .filter(|(vm, _)| project.compose.writes_mounts(vm))
-            .map(|(vm, _)| {
+            .map(|guest| {
                 let (timeouts, command) = (&timeouts, &command);
                 scope.spawn(move || {
-                    crate::guest::Guest::of(project, vm)
-                        .and_then(|guest| {
-                            guest.exec(command, &mut crate::agent_client::Discard, timeouts)
-                        })
+                    guest
+                        .exec(command, &mut crate::agent_client::Discard, timeouts)
                         .err()
                         .map(|error| format!("{error:#}"))
                 })
@@ -274,8 +302,10 @@ pub struct DownOptions {
 /// remove their runtime files; `purge` also removes logs and captures, and
 /// with no VMs named, the project's volumes.
 ///
-/// With no names the whole runtime directory goes. Naming VMs removes only
-/// theirs, leaving the rest of the project in place.
+/// With no names the whole runtime directory goes, and with it the former
+/// VMs: QEMUs started in it for services the topology no longer has. Naming
+/// VMs, former ones included, removes only theirs, leaving the rest of the
+/// project in place.
 ///
 /// # Errors
 /// An unknown VM, consumers attached to a shared project without `force`, no
@@ -288,7 +318,19 @@ pub fn down(
     status: &mut impl Write,
 ) -> Result<()> {
     let purge = options.purge;
-    let targets = project.resolve_vm_names(vms)?;
+    let mut former = project.former_vms(uid);
+    let targets = if vms.is_empty() {
+        project.resolve_vm_names(&[])?
+    } else {
+        let is_former = |name: &String| former.iter().any(|(vm, _)| vm == name);
+        let known: Vec<String> = vms.iter().filter(|vm| !is_former(vm)).cloned().collect();
+        former.retain(|(vm, _)| vms.contains(vm));
+        if known.is_empty() {
+            known
+        } else {
+            project.resolve_vm_names(&known)?
+        }
+    };
     crate::attach::guard_provider(project, &targets, options.force, "down", status)?;
     let mut to_kill: Vec<(String, i32)> = project
         .orphaned_vms(uid)
@@ -297,23 +339,31 @@ pub fn down(
         .collect();
     let running = project.running_vms(&targets)?;
     sync_guests(project, &running, "down", status);
+    sync_former_guests(project, &former, "down", status);
     to_kill.extend(running);
+    to_kill.extend(former.iter().cloned());
     stop_running(&to_kill, "down", status)?;
     crate::attach::revoke(project, &targets, status)?;
 
     // Scratch disks go with their VMs; the state directory keeps the rest.
-    for vm in &targets {
+    let mut stopped = targets;
+    for (vm, _) in former {
+        if !stopped.contains(&vm) {
+            stopped.push(vm);
+        }
+    }
+    for vm in &stopped {
         crate::scratch::remove(&project.vm_state_dir(vm)?.join(crate::scratch::IMAGE))?;
     }
     if !vms.is_empty() {
         project.stop_idle_switches("down", status)?;
-        for vm in &targets {
+        for vm in &stopped {
             remove_vm_runtime(project, vm)?;
             if purge {
                 remove_tree(&project.vm_state_dir(vm)?)?;
             }
         }
-        writeln!(status, "down: {} stopped and removed", targets.join(", "))?;
+        writeln!(status, "down: {} stopped and removed", stopped.join(", "))?;
         return Ok(());
     }
 
@@ -321,6 +371,7 @@ pub fn down(
     remove_tree(project.run_dir()?)?;
     writeln!(status, "down: all VMs stopped")?;
     let state_dir = project.state_dir()?;
+    remove_left_scratch_disks(state_dir)?;
     if purge {
         remove_tree(state_dir)?;
         writeln!(
@@ -334,6 +385,26 @@ pub fn down(
             "down: logs, captures and volumes kept in {} (`pontoon down --purge` removes them)",
             state_dir.display()
         )?;
+    }
+    Ok(())
+}
+
+/// Remove the scratch disk in each VM's directory under `state_dir`: those of
+/// services the topology no longer has, whose VMs nothing else names. The
+/// project's own entries there, its volumes among them, are not VMs' and are
+/// left alone.
+fn remove_left_scratch_disks(state_dir: &Path) -> Result<()> {
+    let Ok(entries) = std::fs::read_dir(state_dir) else {
+        return Ok(());
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let reserved = entry
+            .file_name()
+            .to_str()
+            .is_none_or(|name| crate::paths::RESERVED_NAMES.contains(&name));
+        if !reserved && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            crate::scratch::remove(&entry.path().join(crate::scratch::IMAGE))?;
+        }
     }
     Ok(())
 }

@@ -28,7 +28,9 @@ use crate::readiness::{BOOT_TIMEOUT, HEALTH_TIMEOUT, wait_healthy, wait_ready};
 use crate::runtime::{CONSOLE_LOG, QEMU_LOG};
 use crate::secret::{Delivery, SHARE_DIR, check_granted};
 use crate::spawn::{RunAs, await_pidfile, spawn};
-use crate::vmstate::{VmState, proc_cmdline, qemu_processes};
+use crate::vmstate::{
+    NamedQemu, VmState, proc_cmdline, project_vm_of, qemu_processes, qemu_run_dir_of,
+};
 use crate::yaml::{Node, repr_str};
 
 /// Who the launch acts for.
@@ -134,6 +136,7 @@ pub fn up(
         let running: Vec<String> = running.iter().map(|(vm, _)| vm.clone()).collect();
         crate::attach::ensure_registered(project, &running, caller, status)?;
     }
+    let no_former = report_former_vms(project, caller.uid, status)?;
     if to_start.is_empty() {
         writeln!(status, "up: all VMs up to date")?;
         return Ok(());
@@ -145,10 +148,13 @@ pub fn up(
             running.len(),
             to_start.len()
         )?;
-    } else if targets.len() == project.compose.services.len() {
-        // Nothing runs, so whatever the runtime directory holds is left over,
-        // but for the registry of consumers attached to its exports, which
-        // the launch gives back to their proxy.
+    } else if targets.len() == project.compose.services.len()
+        && no_former
+        && project.orphaned_vms(caller.uid).is_empty()
+    {
+        // No QEMU started in the runtime directory runs, so whatever it holds
+        // is left over, but for the registry of consumers attached to its
+        // exports, which the launch gives back to their proxy.
         project.stop_all_switches("up", status)?;
         clear_run_dir(project)?;
     }
@@ -156,6 +162,20 @@ pub fn up(
     launch(project, &to_start, "up", caller, prepared, status)?;
     writeln!(status, "up: all VMs ready")?;
     Ok(())
+}
+
+/// Say which QEMUs still run in the project's runtime directory for services
+/// the topology no longer has, whose pidfiles, sockets and switches are in
+/// use. Returns whether there is none.
+fn report_former_vms(project: &Project, uid: u32, status: &mut impl Write) -> Result<bool> {
+    let former = project.former_vms(uid);
+    for (vm, pid) in &former {
+        writeln!(
+            status,
+            "up: {vm} (pid={pid}) still runs but is no longer in the topology; `pontoon down {vm}` stops it"
+        )?;
+    }
+    Ok(former.is_empty())
 }
 
 /// Make the directories pontoon keeps for `vms` to mount: each export's CA
@@ -655,6 +675,7 @@ fn check_cids(project: &Project, vms: &[String], own: &[(String, i32)]) -> Resul
         .collect();
     let mut lines = Vec::new();
     let mut held_by_own = false;
+    let mut all_here = true;
     for vm in vms {
         let vsock = project
             .compose
@@ -672,7 +693,9 @@ fn check_cids(project: &Project, vms: &[String], own: &[(String, i32)]) -> Resul
         if own.iter().any(|(_, own_pid)| own_pid == pid) {
             held_by_own = true;
         } else {
-            lines.push(format!("  {vm}: cid {cid} held by pid {pid}"));
+            let (holder, here) = describe_holder(project, *pid);
+            all_here &= here;
+            lines.push(format!("  {vm}: cid {cid} held by {holder}"));
         }
     }
     if held_by_own {
@@ -715,11 +738,53 @@ fn check_cids(project: &Project, vms: &[String], own: &[(String, i32)]) -> Resul
         0,
         "vsock CIDs already in use by another QEMU on this host:".to_owned(),
     );
-    lines.push(format!(
-        "  set vsock.cid_base in pontoon.yml or {ENV_CID_BASE} (first free block: {})",
-        free_cid_base(&taken, count)
-    ));
+    // Stopping this runtime directory's own QEMUs frees their CIDs; only
+    // another's calls for moving the base.
+    if !all_here {
+        lines.push(format!(
+            "  set vsock.cid_base in pontoon.yml or {ENV_CID_BASE} (first free block: {})",
+            free_cid_base(&taken, count)
+        ));
+    }
     bail!(lines.join("\n"))
+}
+
+/// The QEMU `pid`, which holds a CID this launch needs and is none of the
+/// project's running VMs, in words, and whether it was started in this
+/// project's runtime directory: a VM the topology no longer has, or one left
+/// without its pidfile.
+fn describe_holder(project: &Project, pid: i32) -> (String, bool) {
+    let argv = proc_cmdline(pid);
+    let Some((name, vm)) = project_vm_of(&argv) else {
+        return (format!("pid {pid}"), false);
+    };
+    let qemu = NamedQemu {
+        pid,
+        vm: vm.to_owned(),
+        run_dir: qemu_run_dir_of(&argv, vm),
+    };
+    if name == project.name
+        && project
+            .run_dir()
+            .is_ok_and(|run_dir| qemu.started_in(run_dir))
+    {
+        let why = if project.compose.service_index(vm).is_some() {
+            "runs without its pidfile"
+        } else {
+            "is no longer in the topology"
+        };
+        let holder =
+            format!("this project's {vm} (pid {pid}), which {why}; `pontoon down {vm}` stops it");
+        return (holder, true);
+    }
+    let holder = match &qemu.run_dir {
+        Some(run_dir) => format!(
+            "pid {pid}, {vm} of project {name} in runtime directory {}",
+            run_dir.display()
+        ),
+        None => format!("pid {pid}, {vm} of project {name}"),
+    };
+    (holder, false)
 }
 
 /// Each launching link network's socketpair: the end for its first VM, then its second's.

@@ -51,6 +51,7 @@ fn exit_reason(project: &Project, vm: &str) -> Vec<String> {
 /// # Errors
 /// An unknown VM, no runtime directory, or `out` cannot be written.
 pub fn ps(project: &Project, vms: &[String], uid: u32, out: &mut impl Write) -> Result<()> {
+    let named = !vms.is_empty();
     let vms = project.resolve_vm_names(vms)?;
     let states = vms
         .iter()
@@ -61,11 +62,19 @@ pub fn ps(project: &Project, vms: &[String], uid: u32, out: &mut impl Write) -> 
         .into_iter()
         .filter(|(vm, _)| vms.contains(vm))
         .collect();
+    // Named VMs are the topology's; the former ones show with the whole project.
+    let former = if named {
+        Vec::new()
+    } else {
+        project.former_vms(uid)
+    };
     let others = project.other_projects();
     let compose = &project.compose;
     let run_dir = project.run_dir()?;
 
-    let created = states.iter().any(|state| *state != VmState::NotCreated) || !orphans.is_empty();
+    let created = states.iter().any(|state| *state != VmState::NotCreated)
+        || !orphans.is_empty()
+        || !former.is_empty();
     if !created
         && !compose
             .host_networks()
@@ -128,6 +137,13 @@ pub fn ps(project: &Project, vms: &[String], uid: u32, out: &mut impl Write) -> 
                 writeln!(out, "    {} not created", Colour::Err.paint(&label))?;
             }
         }
+    }
+    for (vm, pid) in &former {
+        writeln!(
+            out,
+            "    {} former pid={pid} (no longer in the topology; `pontoon down` stops it)",
+            Colour::Warn.paint(&format!("[{vm}]"))
+        )?;
     }
     write_other_projects(&others, out)
 }

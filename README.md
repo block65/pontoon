@@ -148,16 +148,19 @@ $XDG_STATE_HOME/pontoon/             ~/.local/state/pontoon unless set
 - **Running:** QEMU holds a POSIX lock on its pidfile for as long as it runs, and the kernel drops it when QEMU dies, however it dies. A VM is running when that lock is held by a process whose `/proc/<pid>/cmdline` carries `-name guest=pontoon.<project>.<vm>`. A pid alone is never trusted.
 - **Exited:** the VM's directory exists and nothing holds the lock, after `stop`, `kill` or a crash. `pontoon ps` shows the last lines QEMU or the guest console wrote.
 - **Not created:** no directory for the VM.
+- **Former:** a QEMU the project started for a service its topology no longer has, because the service was renamed or removed while its VM ran. `pontoon ps` lists it, `up` leaves it and the runtime files it uses in place, and `pontoon down`, alone or with its name, stops it.
 - **Rebuilt:** `up` compares each running VM's `booted` record with its initrd, kernel and environment, and reports, but does not apply, a change: it never stops a running VM, and names the `pontoon restart` that applies it. A VM launched without a `booted` record counts as rebuilt; a record from a pontoon that predates the kernel field leaves its kernel unreported.
 - **Ownership:** the `compose` link names the `pontoon.yml` that owns the project; another file with the same project name is refused while the project has running VMs.
 
-`pontoon down` stops the project's VMs and removes its runtime directory. Logs, captures and volumes stay; `pontoon down --purge` removes them too, as `docker compose down -v` removes volumes.
+`pontoon down` stops the project's VMs, former ones included, and removes its runtime directory and every scratch disk. Logs, captures and volumes stay; `pontoon down --purge` removes them too, as `docker compose down -v` removes volumes.
 
 `XDG_RUNTIME_DIR` counts only when it is an absolute path to a directory the user owns, and `XDG_STATE_HOME` only when it is an absolute path; otherwise pontoon uses `/run/user/<uid>` and `$HOME/.local/state`.
 
 Under `sudo`, the runtime directory is `/run/user/$SUDO_UID` and the state directory is under the invoking user's home, and QEMU runs as that user. Run as root without sudo (a router, for example), pontoon uses `/run/pontoon` and `/var/lib/pontoon`. With no runtime directory (`XDG_RUNTIME_DIR` unset and no `/run/user/<uid>`), commands that run VMs fail with an error rather than fall back to `/tmp`.
 
-logind removes `/run/user/<uid>` when the user's last session ends, unless lingering is enabled (`loginctl enable-linger`), but QEMUs it started keep running. `pontoon ps` finds such QEMUs by name and reports them as orphaned; `pontoon down` stops them.
+logind removes `/run/user/<uid>` when the user's last session ends, unless lingering is enabled (`loginctl enable-linger`), but QEMUs it started keep running. `pontoon ps` finds such QEMUs in `/proc` and reports them as orphaned; `pontoon down` stops them.
+
+A QEMU is the project's when its `-name` is the project's and its `-pidfile` argument, which stays in its command line after the directory has gone, is under the project's runtime directory. The same project name under another runtime directory (another `XDG_RUNTIME_DIR`) is a separate project, whose QEMUs pontoon never signals.
 
 ### Services
 
@@ -682,7 +685,7 @@ Commands follow `docker compose` conventions where applicable. Global options: `
 | Command | Description |
 |---|---|
 | `pontoon up [vm ...]` | Start all or specific VMs, with the VMs they `depends_on`. Reports, but never stops, running VMs whose initrd, kernel or environment changed. |
-| `pontoon down [--purge] [--force] [vm ...]` | Stop all or specific VMs, revoke their attachments, and remove their runtime files. `--purge` also removes their logs and captures, and, without VM names, the project's [volumes](#volumes). Naming VMs leaves the rest of the project's runtime files in place. An export's service with consumers attached is stopped only with `--force`. |
+| `pontoon down [--purge] [--force] [vm ...]` | Stop all or specific VMs, revoke their attachments, and remove their runtime files. `--purge` also removes their logs and captures, and, without VM names, the project's [volumes](#volumes). Naming VMs leaves the rest of the project's runtime files in place. Without names it also stops former VMs, those of services the topology no longer has; one can also be named. An export's service with consumers attached is stopped only with `--force`. |
 | `pontoon restart [vm ...]` | Restart all or specific VMs, in `depends_on` order like `up`. |
 | `pontoon stop [--force] [vm ...]` | Stop VMs, keeping their runtime directories (`ps` shows them exited), and revoke their attachments. An export's service with consumers attached is stopped only with `--force`. |
 | `pontoon start [vm ...]` | Start VMs that are not running, stopped or never created, without the VMs they `depends_on`. |
@@ -700,7 +703,7 @@ Commands follow `docker compose` conventions where applicable. Global options: `
 
 | Command | Description |
 |---|---|
-| `pontoon ps [vm ...]` | Show VM status (running, exited, not created) and other projects with running VMs. |
+| `pontoon ps [vm ...]` | Show VM status (running, exited, not created, orphaned) and other projects with running VMs. Without names it also lists former VMs: those still running for services the topology no longer has. |
 | `pontoon logs [vm ...] [--lines N]` | Print one VM's console log, or stream several interleaved (all VMs and the MCP audit log if none specified). Control characters are shown as `\xNN`. |
 | `pontoon config` | Dump parsed configuration as JSON. |
 | `pontoon doctor` | Check prerequisites, build state, and memory sizing. |

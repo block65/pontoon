@@ -811,7 +811,12 @@ fn boot_windows_are_staged_in_the_share() {
 
 fn a_qemu_left_without_its_pidfile_is_refused_before_launch() {
     let range = Range::new(TOPOLOGY);
-    let orphan = Impostor::start(&["-name", &format!("guest=pontoon.{}.c", range.name)]);
+    let orphan = Impostor::start(&[
+        "-name",
+        &format!("guest=pontoon.{}.c", range.name),
+        "-pidfile",
+        range.run_dir().join("c/pid").to_str().unwrap(),
+    ]);
     std::thread::sleep(Duration::from_millis(100));
     let out = range.fails(&["up", "c"], &[]);
     assert!(
@@ -821,6 +826,60 @@ fn a_qemu_left_without_its_pidfile_is_refused_before_launch() {
         )),
         "{out}"
     );
+}
+
+fn a_qemu_of_the_same_name_in_another_runtime_directory_is_left_alone() {
+    let range = Range::new(TOPOLOGY);
+    // As the same project run under another XDG_RUNTIME_DIR.
+    let mut theirs = Impostor::start(&[
+        "-name",
+        &format!("guest=pontoon.{}.c", range.name),
+        "-pidfile",
+        &format!("/elsewhere/pontoon/{}/c/pid", range.name),
+    ]);
+    std::thread::sleep(Duration::from_millis(100));
+    range.ok(&["up", "c"], &[]);
+    let out = range.ok(&["down"], &[]);
+    assert!(out.contains("down: stopping 1 VMs..."), "{out}");
+    assert!(theirs.0.try_wait().unwrap().is_none(), "{out}");
+}
+
+fn a_vm_renamed_while_running_keeps_its_files_until_down_stops_it() {
+    let topology = |vm: &str| {
+        format!("vsock: {{cid_base: 7100}}\nservices:\n  {vm}: {{layers: [base], vsock: true}}\n")
+    };
+    let range = Range::new(&topology("c"));
+    fs::write(range.dir.path().join("vm/build/initrd-d.gz"), b"").unwrap();
+    range.ok(&["up"], &[]);
+    let pid = range.pid("c").unwrap();
+    fs::write(range.dir.path().join("pontoon.yml"), topology("d")).unwrap();
+
+    let ps = String::from_utf8(range.pontoon(&["ps"], &[]).stdout).unwrap();
+    assert!(ps.contains(&format!("[c] former pid={pid}")), "{ps}");
+    // d takes the place, and so the CID, that c still holds.
+    let out = range.fails(&["up"], &[]);
+    assert!(
+        out.contains(&format!(
+            "up: c (pid={pid}) still runs but is no longer in the topology; `pontoon down c` stops it"
+        )),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!(
+            "d: cid 7100 held by this project's c (pid {pid}), which is no longer in the topology"
+        )),
+        "{out}"
+    );
+    assert!(!out.contains("set vsock.cid_base"), "{out}");
+    assert_eq!(range.pid("c"), Some(pid));
+
+    range.ok(&["down"], &[]);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while pontoon::vmstate::process_running(pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!pontoon::vmstate::process_running(pid));
+    range.ok(&["up"], &[]);
 }
 
 fn missing_kernel_or_initrd_is_built_before_anything_runs() {
@@ -1143,6 +1202,14 @@ const TESTS: &[(&str, fn())] = &[
     (
         "a_qemu_left_without_its_pidfile_is_refused_before_launch",
         a_qemu_left_without_its_pidfile_is_refused_before_launch,
+    ),
+    (
+        "a_qemu_of_the_same_name_in_another_runtime_directory_is_left_alone",
+        a_qemu_of_the_same_name_in_another_runtime_directory_is_left_alone,
+    ),
+    (
+        "a_vm_renamed_while_running_keeps_its_files_until_down_stops_it",
+        a_vm_renamed_while_running_keeps_its_files_until_down_stops_it,
     ),
     (
         "missing_kernel_or_initrd_is_built_before_anything_runs",
