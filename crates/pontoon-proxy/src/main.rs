@@ -13,6 +13,7 @@ mod flows;
 mod registry;
 mod tunnel;
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::env;
@@ -179,8 +180,34 @@ struct Connection {
 
 #[derive(Clone)]
 struct Destination {
+    /// Lowercase, as it is connected to, certified and matched: an IPv6
+    /// address without the brackets a URI puts around it.
     host: String,
     port: u16,
+}
+
+impl Destination {
+    /// The destination `authority` names, on `default_port` when it names none.
+    fn new(authority: &hyper::http::uri::Authority, default_port: u16) -> Self {
+        let host = authority.host();
+        let host = host
+            .strip_prefix('[')
+            .and_then(|address| address.strip_suffix(']'))
+            .unwrap_or(host);
+        Self {
+            host: host.to_ascii_lowercase(),
+            port: authority.port_u16().unwrap_or(default_port),
+        }
+    }
+
+    /// The host as a URI and a Host header write it: an IPv6 address in brackets.
+    fn uri_host(&self) -> Cow<'_, str> {
+        if self.host.contains(':') {
+            Cow::Owned(format!("[{}]", self.host))
+        } else {
+            Cow::Borrowed(&self.host)
+        }
+    }
 }
 
 /// Leaf certificates kept for reuse. Consumers choose the hosts, so the
@@ -365,13 +392,15 @@ impl State {
                 flow_id: None,
                 method: method.as_str(),
                 scheme: None,
-                host: destination.map(|destination| {
-                    if denial.redact_host {
-                        "(redacted: holds a sentinel)"
-                    } else {
-                        destination.host.as_str()
-                    }
-                }),
+                host: destination
+                    .map(|destination| {
+                        if denial.redact_host {
+                            Cow::Borrowed("(redacted: holds a sentinel)")
+                        } else {
+                            destination.uri_host()
+                        }
+                    })
+                    .as_deref(),
                 port: destination.map(|destination| destination.port),
                 path: None,
                 headers: Vec::new(),
@@ -411,10 +440,7 @@ impl State {
             let denial = Denial::new(StatusCode::BAD_REQUEST, "CONNECT requires an authority");
             return self.deny(&connection, &method, None, &denial);
         };
-        let destination = Destination {
-            host: authority.host().to_ascii_lowercase(),
-            port: authority.port_u16().unwrap_or(443),
-        };
+        let destination = Destination::new(authority, 443);
         // Every tunnel is intercepted, whatever its destination: a sentinel may
         // be sent anywhere, and must be seen to be kept from leaving. An
         // attachment without sentinels may name the hosts to intercept, and
@@ -438,9 +464,11 @@ impl State {
             }
             // A sentinel in the tunnel's host would leave in its DNS lookup and SNI.
             Ok(registration)
-                if registration
-                    .sentinels()
-                    .any(|sentinel| destination.host.contains(&sentinel.to_ascii_lowercase())) =>
+                if registration.sentinels().any(|sentinel| {
+                    destination
+                        .uri_host()
+                        .contains(&sentinel.to_ascii_lowercase())
+                }) =>
             {
                 let denial = Denial::sentinel_in_host();
                 return self.deny(&connection, &method, Some(&destination), &denial);
@@ -502,10 +530,7 @@ impl State {
                 let denial = Denial::new(StatusCode::BAD_REQUEST, "HTTP absolute URI required");
                 return self.deny(connection, &method, None, &denial);
             };
-            Destination {
-                host: authority.host().to_ascii_lowercase(),
-                port: authority.port_u16().unwrap_or(80),
-            }
+            Destination::new(authority, 80)
         };
         // Registrations and credentials are small files read for each request.
         let prepared = tokio::task::block_in_place(|| {
@@ -609,7 +634,7 @@ impl State {
             flow_id: Some(flow_id),
             method: request.method().as_str(),
             scheme: Some(if intercepted { "https" } else { "http" }),
-            host: Some(&destination.host),
+            host: Some(&destination.uri_host()),
             port: Some(destination.port),
             path: request
                 .uri()
@@ -636,14 +661,14 @@ impl State {
         intercepted: bool,
     ) -> Result<Vec<(HeaderName, String)>, Denial> {
         let registration = self.registration(connection)?;
-        let host = &destination.host;
+        let host = destination.uri_host();
         if intercepted
             && request
                 .headers()
                 .get(HOST)
                 .and_then(|value| value.to_str().ok())
                 .is_some_and(|header| {
-                    !header.eq_ignore_ascii_case(host)
+                    !header.eq_ignore_ascii_case(&host)
                         && !header.eq_ignore_ascii_case(&format!("{host}:{}", destination.port))
                 })
         {
@@ -662,7 +687,7 @@ impl State {
         // :authority, which strict servers (dl.google.com) refuse when it differs from Host.
         let default_port = if intercepted { 443 } else { 80 };
         let authority = if destination.port == default_port {
-            host.clone()
+            host.to_string()
         } else {
             format!("{host}:{}", destination.port)
         };
@@ -680,7 +705,7 @@ impl State {
         headers.remove(HOST);
         let mut replaced: Vec<(HeaderName, String)> = Vec::new();
         for credential in &registration.credentials {
-            let bound = intercepted && credential.bound_to(host, destination.port);
+            let bound = intercepted && credential.bound_to(&destination.host, destination.port);
             if !bound
                 || headers
                     .get(&credential.header)

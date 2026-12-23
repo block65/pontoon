@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -255,14 +255,19 @@ struct Upstream {
 
 impl Upstream {
     fn start(dir: &Path) -> Result<Self> {
+        Self::start_at(dir, Ipv4Addr::LOCALHOST.into())
+    }
+
+    /// Start it listening on `address`, which its certificate names too.
+    fn start_at(dir: &Path, address: IpAddr) -> Result<Self> {
         let ca_key = KeyPair::generate()?;
         let mut ca_params = CertificateParams::new(Vec::<String>::new())?;
         ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         let ca = ca_params.self_signed(&ca_key)?;
         let issuer = Issuer::new(ca_params, ca_key);
         let leaf_key = KeyPair::generate()?;
-        let leaf =
-            CertificateParams::new(vec!["localhost".to_owned()])?.signed_by(&leaf_key, &issuer)?;
+        let leaf = CertificateParams::new(vec!["localhost".to_owned(), address.to_string()])?
+            .signed_by(&leaf_key, &issuer)?;
         let ca_file = dir.join("upstream-ca.pem");
         std::fs::write(&ca_file, ca.pem())?;
         let config = Arc::new(
@@ -273,7 +278,7 @@ impl Upstream {
                     PrivateKeyDer::from_pem_slice(leaf_key.serialize_pem().as_bytes())?,
                 )?,
         );
-        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let listener = TcpListener::bind((address, 0))?;
         let port = listener.local_addr()?.port();
         std::thread::spawn(move || {
             for socket in listener.incoming() {
@@ -874,8 +879,9 @@ fn a_capture_limit_logs_only_the_first_bytes_and_forwards_them_all() -> Result<(
 }
 
 /// A plain TCP server on 127.0.0.1 that echoes each connection's bytes back.
-fn echo_server() -> Result<u16> {
-    let listener = TcpListener::bind("127.0.0.1:0")?;
+/// A server on `address` that sends back what it is sent; its port.
+fn echo_server(address: IpAddr) -> Result<u16> {
+    let listener = TcpListener::bind((address, 0))?;
     let port = listener.local_addr()?.port();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
@@ -910,7 +916,7 @@ fn an_attachment_naming_its_hosts_has_its_other_tunnels_passed_unread() -> Resul
     let dir = tempfile::tempdir()?;
     let upstream = Upstream::start(dir.path())?;
     let mut proxy = Proxy::start(dir.path(), Some(&upstream.ca_file))?;
-    let echo = echo_server()?;
+    let echo = echo_server(Ipv4Addr::LOCALHOST.into())?;
     let consumer = format!("c-{}", &token()?[..8]);
     let mut scoped = registration(&consumer, &json!([]));
     scoped["intercept"] = json!(["localhost", "*.example.test"]);
@@ -950,12 +956,73 @@ fn an_attachment_naming_its_hosts_has_its_other_tunnels_passed_unread() -> Resul
 }
 
 #[test]
+fn a_tunnel_to_an_ipv6_address_is_intercepted_or_passed_as_any_other() -> Result<()> {
+    install_provider();
+    let dir = tempfile::tempdir()?;
+    let upstream = Upstream::start_at(dir.path(), Ipv6Addr::LOCALHOST.into())?;
+    let mut proxy = Proxy::start(dir.path(), Some(&upstream.ca_file))?;
+    let consumer = format!("six-{}", &token()?[..8]);
+    proxy.register(
+        CONSUMER_A,
+        &registration(&consumer, &json!([])),
+        &BTreeMap::new(),
+    )?;
+
+    // Intercepted: the proxy's certificate is for the address, and the
+    // request reaches the upstream at it.
+    let (code, stream) = connect_raw(&proxy, CONSUMER_A, "[::1]", upstream.port)?;
+    ensure!(code == 200, "CONNECT: {code}");
+    let mut roots = RootCertStore::empty();
+    roots.add(proxy.ca_certificate()?)?;
+    let config = ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let name = ServerName::IpAddress(IpAddr::from(Ipv6Addr::LOCALHOST).into());
+    let mut a = StreamOwned::new(ClientConnection::new(Arc::new(config), name)?, stream);
+    write!(
+        a,
+        "GET /six HTTP/1.1\r\nHost: [::1]:{}\r\nAuthorization: Bearer mine\r\n\r\n",
+        upstream.port
+    )?;
+    a.flush()?;
+    let (head, body) = read_message(&mut a)?;
+    ensure!(
+        status(&head)? == 200 && body == "authorization=Bearer mine",
+        "through the tunnel: {head}{body}"
+    );
+    // Told to clients as a URL writes it.
+    let flows = flow_client(&proxy)?.flows()?;
+    let flow = flows.last().context("no flow")?;
+    ensure!(flow.host.as_deref() == Some("[::1]"), "{flow:?}");
+
+    // Passed unread: connected to the address itself.
+    let echo = echo_server(Ipv6Addr::LOCALHOST.into())?;
+    let mut scoped = registration(&consumer, &json!([]));
+    scoped["intercept"] = json!(["localhost"]);
+    proxy.register(CONSUMER_B, &scoped, &BTreeMap::new())?;
+    let (code, mut stream) = connect_raw(&proxy, CONSUMER_B, "[::1]", echo)?;
+    ensure!(code == 200, "CONNECT outside the scope: {code}");
+    let payload = format!("raw {}\n", token()?);
+    stream.write_all(payload.as_bytes())?;
+    let mut back = vec![0_u8; payload.len()];
+    stream
+        .read_exact(&mut back)
+        .context("nothing came back through the passed tunnel")?;
+    ensure!(back == payload.as_bytes(), "echoed {back:?}");
+    drop(stream);
+    proxy.wait_for(|event| {
+        event["fields"]["message"] == "proxy passed tunnel" && event["fields"]["host"] == "::1"
+    })?;
+    Ok(())
+}
+
+#[test]
 fn an_attachment_with_sentinels_gets_no_unread_tunnel() -> Result<()> {
     install_provider();
     let dir = tempfile::tempdir()?;
     let upstream = Upstream::start(dir.path())?;
     let mut proxy = Proxy::start(dir.path(), Some(&upstream.ca_file))?;
-    let echo = echo_server()?;
+    let echo = echo_server(Ipv4Addr::LOCALHOST.into())?;
     let (sentinel, secret) = (token()?, token()?);
     let consumer = format!("c-{}", &token()?[..8]);
     let mut scoped = registration(&consumer, &json!([bearer(upstream.port, &sentinel)]));
