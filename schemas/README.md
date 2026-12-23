@@ -28,7 +28,7 @@ The runtime reads every field of both schemas. A directory mapping may omit a
 profile when no attachments or secrets are needed. Profiles grant exports and
 bind the exports' credentials to secrets; a credential names the one
 destination and header its secret may go to, not where consumers may connect.
-`http-proxy` is the only export type.
+An export's type is `http-proxy` or `tcp`.
 
 Schema validation checks structure, required fields, enums, ports, and selected
 local constraints. Runtime validation must check references between projects,

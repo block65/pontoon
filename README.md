@@ -73,7 +73,7 @@ services:
       svc.start: nginx
 ```
 
-Top-level keys beginning `x-` are compose's extension fields: pontoon ignores them, so they can hold YAML anchors for services to share, as [`examples/cache-cluster`](examples/cache-cluster/) does. Any other unknown key is refused.
+Top-level keys beginning `x-` are compose's extension fields: pontoon reads no setting from them, so they can hold YAML anchors for services to share, as [`examples/cache-cluster`](examples/cache-cluster/) does. Their values [interpolate](#environment) as the rest of the file does, so a literal `$` there is written `$$`, and an unset variable is warned of even where no service uses the anchor. Any other unknown key is refused.
 
 ### Projects
 
@@ -353,7 +353,7 @@ directories:
 - **Inputs:** a definition declares its `inputs`, each `{type: directory}`; each mapping gives every declared input an absolute directory (or one under `~/`), and no others. `mounts` refer to them as `source: {input: NAME}`, and one without a `target` lands at `/<instance>/NAME`. A `pontoon.yml` cannot declare inputs.
 - **Paths:** relative paths in a definition (`layers/<name>`, `defaults.kernel`, `build.directory`, `env_file`, mount sources, a layer's `binary`) resolve from the directory holding `config.yml`. Without `build.directory`, images build to `$XDG_CACHE_HOME/pontoon/build/<definition>` (`~/.cache/pontoon/...`), named by the definition's key under `projects`, so its instances share them. 
 - **Home:** a `directories` key, an input and a secret's `file` may start with `~/`. `~` is the home the password database gives the configuration's owner (the caller under sudo), never `$HOME`, which sudo can leave as root's. Nothing else is expanded there, `$VAR` included: a mapping grants a profile, and an unset variable would widen what it grants to. `~user`, and any path holding `.` or `..`, are refused.
-- **Interpolation:** values in a definition interpolate from pontoon's own environment only. No `.env` is read: the workspace is the guest's to write.
+- **Interpolation:** values in a definition interpolate from pontoon's own environment only. No `.env` is read: the workspace is the guest's to write. A definition's `exports` and `inputs` are read as written, `$` included: every project that attaches to an export reads it from `config.yml`, whatever its own environment holds.
 - **Refused or not read:** a definition with `name` is refused (the mapping's `instance` names it); any `init.sh` beside `config.yml` is not read: global projects boot the stdlib init.
 
 `pontoon config` shows the `mapping` (the `config.yml`, definition and mapped directory; `null` for a `pontoon.yml`), and `up`, `start`, `restart` and `ps` begin with a line naming them, such as `config: ~/.config/pontoon/config.yml → analysis (mapped from ~/exports/2026)`. A global project is selected through a mapped directory, not by name, with two exceptions: a shared project (below) is selected by `-p NAME` from anywhere, and outside every mapped directory, `pontoon -p INSTANCE ps` and `pontoon -p INSTANCE down` act on the instance a mapping in `config.yml` still names, when `config.yml` owns that instance's runtime directory, so a moved directory's instance can still be stopped.
