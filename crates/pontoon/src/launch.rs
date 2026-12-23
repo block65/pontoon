@@ -492,9 +492,20 @@ pub fn ensure_built(
     Ok(())
 }
 
-/// What launching `vms` needs on the host: the kernel, their initrds, and
-/// their TAPs, unless the launch may make those itself.
+/// What launching `vms` needs on the host: a runtime directory QEMU's options
+/// can name, the kernel, their initrds, and their TAPs, unless the launch may
+/// make those itself.
 fn preflight(project: &Project, vms: &[String]) -> Result<()> {
+    // The sockets, pipes and share under it are written into QEMU's option
+    // strings, where a comma ends a value.
+    let run_dir = project.run_dir()?;
+    if run_dir.as_os_str().as_encoded_bytes().contains(&b',') {
+        bail!(
+            "the runtime directory {} has a comma in its path, which QEMU's options cannot carry; \
+             XDG_RUNTIME_DIR must name a directory without one",
+            run_dir.display()
+        );
+    }
     let kernel = kernel_path(&project.compose);
     if !kernel.is_file() {
         bail!(

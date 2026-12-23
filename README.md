@@ -156,7 +156,7 @@ $XDG_STATE_HOME/pontoon/             ~/.local/state/pontoon unless set
 
 `pontoon down` stops the project's VMs, former ones included, and removes its runtime directory and every scratch disk. Logs, captures and volumes stay; `pontoon down --purge` removes them too, as `docker compose down -v` removes volumes.
 
-`XDG_RUNTIME_DIR` counts only when it is an absolute path to a directory the user owns, and `XDG_STATE_HOME` only when it is an absolute path; otherwise pontoon uses `/run/user/<uid>` and `$HOME/.local/state`.
+`XDG_RUNTIME_DIR` counts only when it is an absolute path to a directory the user owns, and `XDG_STATE_HOME` only when it is an absolute path; otherwise pontoon uses `/run/user/<uid>` and `$HOME/.local/state`. A runtime directory with a comma in its path is refused at launch: QEMU's option strings, which name the sockets under it, end a value at a comma.
 
 Under `sudo`, the runtime directory is `/run/user/$SUDO_UID` and the state directory is under the invoking user's home, and QEMU runs as that user. Run as root without sudo (a router, for example), pontoon uses `/run/pontoon` and `/var/lib/pontoon`. With no runtime directory (`XDG_RUNTIME_DIR` unset and no `/run/user/<uid>`), commands that run VMs fail with an error rather than fall back to `/tmp`.
 

@@ -766,6 +766,23 @@ fn failed_checks_count_only_once_the_start_period_is_over() {
     assert!(begun.elapsed() >= Duration::from_secs(1), "{out}");
 }
 
+fn a_runtime_directory_with_a_comma_in_its_path_is_refused() {
+    let range = Range::new(TOPOLOGY);
+    let run = range.dir.path().join("run,time");
+    fs::create_dir(&run).unwrap();
+    fs::set_permissions(&run, fs::Permissions::from_mode(0o700)).unwrap();
+    let out = range.fails(&["up", "c"], &[("XDG_RUNTIME_DIR", run.to_str().unwrap())]);
+    assert!(
+        out.contains(&format!(
+            "error: the runtime directory {}/pontoon/{} has a comma in its path",
+            run.display(),
+            range.name
+        )),
+        "{out}"
+    );
+    assert!(!run.join("pontoon").join(&range.name).join("c").exists());
+}
+
 fn a_cid_another_qemu_holds_is_refused_before_launch() {
     let topology = "vsock: {cid_base: 7000}\nservices:\n  a: {layers: [base], vsock: true}\n";
     let range = Range::new(topology);
@@ -1347,6 +1364,10 @@ const TESTS: &[(&str, fn())] = &[
     (
         "failed_checks_count_only_once_the_start_period_is_over",
         failed_checks_count_only_once_the_start_period_is_over,
+    ),
+    (
+        "a_runtime_directory_with_a_comma_in_its_path_is_refused",
+        a_runtime_directory_with_a_comma_in_its_path_is_refused,
     ),
     (
         "missing_kernel_or_initrd_is_built_before_anything_runs",
