@@ -18,6 +18,10 @@ use crate::proto::{
 /// After the command exits, how long its pipes may stay silent before they are
 /// closed on whatever it left running in the background.
 const QUIET_AFTER_EXIT: Duration = Duration::from_millis(200);
+/// How long past the command's end, or its deadline if that is later, its
+/// pipes are still read: what it wrote last reaches the host, well within the
+/// time the host waits past the timeout for the report.
+const DRAIN_AFTER_EXIT: Duration = Duration::from_secs(1);
 /// How long the host gets to take the final frames.
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
 /// Pipes are only read while less than this is waiting for the host, which
@@ -179,15 +183,22 @@ fn kill_group(child: &Child) {
 
 /// Run `req`, streaming its output to the port, and end with its EXIT frame.
 pub fn run(port: &Port, req: &ExecRequest) -> Result<(), Hangup> {
-    let mut child = match spawn(req) {
-        Ok(child) => child,
-        Err(message) => {
-            return port.write_all(
-                &exit_frame(EXIT_FAILED, 0, &message),
-                Instant::now() + FLUSH_TIMEOUT,
-            );
-        }
-    };
+    match spawn(req) {
+        Ok(child) => report(
+            port,
+            child,
+            Duration::from_millis(u64::from(req.timeout_ms)),
+        ),
+        Err(message) => port.write_all(
+            &exit_frame(EXIT_FAILED, 0, &message),
+            Instant::now() + FLUSH_TIMEOUT,
+        ),
+    }
+}
+
+/// Stream the output of `child`, which leads its own process group, to the
+/// port, killing the group once `timeout` has passed, and end with its EXIT frame.
+fn report(port: &Port, mut child: Child, timeout: Duration) -> Result<(), Hangup> {
     let mut streams: [Option<OwnedFd>; 2] = [
         child.stdout.take().map(OwnedFd::from),
         child.stderr.take().map(OwnedFd::from),
@@ -197,7 +208,9 @@ pub fn run(port: &Port, req: &ExecRequest) -> Result<(), Hangup> {
     }
     let pidfd = pidfd_open(child.id());
 
-    let deadline = Instant::now() + Duration::from_millis(u64::from(req.timeout_ms));
+    let deadline = Instant::now() + timeout;
+    // When the pipes are closed whatever they still hold.
+    let mut cutoff = deadline;
     let mut pending: Vec<u8> = Vec::with_capacity(PENDING_LIMIT + MAX_CHUNK + 16);
     let mut chunk = vec![0u8; MAX_CHUNK];
     let mut status: Option<ExitStatus> = None;
@@ -211,8 +224,9 @@ pub fn run(port: &Port, req: &ExecRequest) -> Result<(), Hangup> {
             timed_out = true;
             status = child.wait().ok();
             quiet_until = Some(now + QUIET_AFTER_EXIT);
+            cutoff = now + DRAIN_AFTER_EXIT;
         }
-        if quiet_until.is_some_and(|until| now >= until) || (status.is_some() && now >= deadline) {
+        if quiet_until.is_some_and(|until| now >= until) || (status.is_some() && now >= cutoff) {
             streams = [None, None];
         }
         if status.is_some() && streams.iter().all(Option::is_none) {
@@ -250,7 +264,7 @@ pub fn run(port: &Port, req: &ExecRequest) -> Result<(), Hangup> {
         };
         fds[3].events = libc::POLLIN;
 
-        let mut wake = deadline;
+        let mut wake = cutoff;
         if let Some(until) = quiet_until {
             wake = wake.min(until);
         }
@@ -305,7 +319,9 @@ pub fn run(port: &Port, req: &ExecRequest) -> Result<(), Hangup> {
             && let Ok(Some(exited)) = child.try_wait()
         {
             status = Some(exited);
-            quiet_until = Some(Instant::now() + QUIET_AFTER_EXIT);
+            let now = Instant::now();
+            quiet_until = Some(now + QUIET_AFTER_EXIT);
+            cutoff = cutoff.max(now + DRAIN_AFTER_EXIT);
         }
     }
 
@@ -324,4 +340,56 @@ pub fn run(port: &Port, req: &ExecRequest) -> Result<(), Hangup> {
     };
     pending.extend_from_slice(&frame);
     port.write_all(&pending, Instant::now() + FLUSH_TIMEOUT)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read as _;
+    use std::os::unix::net::UnixStream;
+    use std::thread;
+
+    use super::*;
+    use crate::proto::{MAX_REPLY, REPLY_KINDS, take_frame_of};
+
+    #[test]
+    fn what_a_command_wrote_before_its_timeout_still_reaches_the_host() {
+        let (agent_end, mut host_end) = UnixStream::pair().unwrap();
+        agent_end.set_nonblocking(true).unwrap();
+        let port = Port::without_signals(OwnedFd::from(agent_end)).unwrap();
+        // The host takes nothing at first, so stdout fills until the agent
+        // stops reading the pipes, and the marker stays in the stderr pipe.
+        let child = Command::new("/bin/sh")
+            .arg("-c")
+            .arg("head -c 2000000 /dev/zero & sleep 0.3; echo marker >&2; sleep 30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let timeout = Duration::from_millis(1500);
+        let host = thread::spawn(move || {
+            // Only once the command has been killed does the host read.
+            thread::sleep(timeout + Duration::from_millis(100));
+            let mut received = Vec::new();
+            host_end.read_to_end(&mut received).unwrap();
+            received
+        });
+
+        report(&port, child, timeout).unwrap();
+        drop(port);
+
+        let mut received = host.join().unwrap();
+        let mut stderr = Vec::new();
+        let mut exit = None;
+        while let Some(frame) = take_frame_of(&mut received, REPLY_KINDS, MAX_REPLY) {
+            match frame.unwrap() {
+                (STDERR, payload) => stderr.extend(payload),
+                (EXIT, payload) => exit = Some(payload[0]),
+                _ => {}
+            }
+        }
+        assert_eq!(String::from_utf8_lossy(&stderr), "marker\n");
+        assert_eq!(exit, Some(EXIT_TIMEOUT));
+    }
 }
