@@ -4,8 +4,9 @@
 //! A project has three chains, each jumped to from the top of a built-in one:
 //! `PONTOON-FWD-<hash>` from filter FORWARD, `PONTOON-IN-<hash>` from filter
 //! INPUT and `PONTOON-NAT-<hash>` from nat POSTROUTING. `network up` rebuilds
-//! them from the topology; `network down` removes the jumps and the chains and
-//! nothing else. A jump from FORWARD runs before Docker's DROP policy, since
+//! them from the topology, each in a chain named with `-NEW` after it that
+//! takes its place and then its name; `network down` removes the jumps and
+//! the chains, of either name, and nothing else. A jump from FORWARD runs before Docker's DROP policy, since
 //! Docker's own FORWARD rules match only its interfaces, so DOCKER-USER is
 //! left to its owner.
 //!
@@ -302,6 +303,14 @@ impl Hook {
             Self::Nat => "NAT",
         };
         network::chain(project, kind)
+    }
+
+    /// The chain `up` builds to take the place of [`Hook::chain`] while
+    /// that one is in force; it exists only while an `up` runs, or after
+    /// one that was interrupted.
+    #[must_use]
+    pub fn replacement_chain(self, project: &str) -> String {
+        format!("{}-NEW", self.chain(project))
     }
 }
 
@@ -620,10 +629,45 @@ fn change(ipt: &mut dyn Iptables, args: &[String]) -> Result<()> {
     }
 }
 
+/// Whether `chain` exists and `hook`'s built-in chain jumps to it.
+fn hooked(ipt: &mut dyn Iptables, hook: Hook, chain: &str) -> Result<bool> {
+    Ok(ask(ipt, &args(hook, "-S {chain}", chain))?
+        && ask(ipt, &args(hook, "-C {parent} -j {chain}", chain))?)
+}
+
+/// Remove every jump to `chain`, which exists, and the chain.
+fn remove(ipt: &mut dyn Iptables, hook: Hook, chain: &str) -> Result<()> {
+    // A jump inserted twice, by hand or by two racing `up`s, is removed too.
+    while ask(ipt, &args(hook, "-C {parent} -j {chain}", chain))? {
+        change(ipt, &args(hook, "-D {parent} -j {chain}", chain))?;
+    }
+    change(ipt, &args(hook, "-F {chain}", chain))?;
+    change(ipt, &args(hook, "-X {chain}", chain))
+}
+
+/// Append `rules` to `chain`, then put the jump to it first in `hook`'s built-in chain.
+fn fill_and_hook(
+    ipt: &mut dyn Iptables,
+    hook: Hook,
+    chain: &str,
+    rules: Vec<Vec<String>>,
+) -> Result<()> {
+    for rule in rules {
+        let mut append = args(hook, "-A {chain}", chain);
+        append.extend(rule);
+        change(ipt, &append)?;
+    }
+    change(ipt, &args(hook, "-I {parent} 1 -j {chain}", chain))
+}
+
 /// Build the project's chains for `networks` and hook them in, replacing what
 /// they held; with no networks, remove them as [`down`] does.
 ///
-/// Each chain is filled before its jump goes in, so no half-built chain is in force.
+/// A chain is changed only while nothing jumps to it, so no empty or
+/// half-built chain is ever in force. One already hooked in is replaced by
+/// its [`Hook::replacement_chain`]: filled, hooked in ahead of it, and given
+/// its name once it is gone. An `up` that was interrupted leaves one of the
+/// two whole and in force, and the next `up` goes on from there.
 ///
 /// # Errors
 /// iptables is missing or refuses a change.
@@ -640,18 +684,31 @@ pub fn up(
     }
     for hook in Hook::ALL {
         let chain = hook.chain(project);
-        if ask(ipt, &args(hook, "-S {chain}", &chain))? {
-            change(ipt, &args(hook, "-F {chain}", &chain))?;
+        let replacement = hook.replacement_chain(project);
+        let rename = args(hook, &format!("-E {replacement} {{chain}}"), &chain);
+        if hooked(ipt, hook, &replacement)? {
+            // Left hooked in by an interrupted `up`, so whole, and in force
+            // ahead of the chain it was replacing.
+            if ask(ipt, &args(hook, "-S {chain}", &chain))? {
+                remove(ipt, hook, &chain)?;
+            }
+            change(ipt, &rename)?;
+        } else if ask(ipt, &args(hook, "-S {chain}", &replacement))? {
+            remove(ipt, hook, &replacement)?;
+        }
+        let rules = rules(hook, networks, uplinks, deny);
+        if hooked(ipt, hook, &chain)? {
+            change(ipt, &args(hook, "-N {chain}", &replacement))?;
+            fill_and_hook(ipt, hook, &replacement, rules)?;
+            remove(ipt, hook, &chain)?;
+            change(ipt, &rename)?;
         } else {
-            change(ipt, &args(hook, "-N {chain}", &chain))?;
-        }
-        for rule in rules(hook, networks, uplinks, deny) {
-            let mut append = args(hook, "-A {chain}", &chain);
-            append.extend(rule);
-            change(ipt, &append)?;
-        }
-        if !ask(ipt, &args(hook, "-C {parent} -j {chain}", &chain))? {
-            change(ipt, &args(hook, "-I {parent} 1 -j {chain}", &chain))?;
+            if ask(ipt, &args(hook, "-S {chain}", &chain))? {
+                change(ipt, &args(hook, "-F {chain}", &chain))?;
+            } else {
+                change(ipt, &args(hook, "-N {chain}", &chain))?;
+            }
+            fill_and_hook(ipt, hook, &chain, rules)?;
         }
     }
     Ok(())
@@ -665,25 +722,21 @@ pub fn up(
 pub fn down(ipt: &mut dyn Iptables, project: &str) -> Result<Vec<String>> {
     let mut removed = Vec::new();
     for hook in Hook::ALL {
-        let chain = hook.chain(project);
-        let probe = args(hook, "-S {chain}", &chain);
-        let exists = match ipt.run(&probe) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(removed),
-            Err(error) => return Err(not_installed(&error)),
-            Ok(exit) if exit.code == 0 => true,
-            Ok(exit) if exit.code == 1 => false,
-            Ok(exit) => return Err(failed(&probe, &exit)),
-        };
-        if !exists {
-            continue;
+        for chain in [hook.chain(project), hook.replacement_chain(project)] {
+            let probe = args(hook, "-S {chain}", &chain);
+            let exists = match ipt.run(&probe) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(removed),
+                Err(error) => return Err(not_installed(&error)),
+                Ok(exit) if exit.code == 0 => true,
+                Ok(exit) if exit.code == 1 => false,
+                Ok(exit) => return Err(failed(&probe, &exit)),
+            };
+            if !exists {
+                continue;
+            }
+            remove(ipt, hook, &chain)?;
+            removed.push(format!("{} {chain}", hook.table()));
         }
-        // A jump inserted twice, by hand or by two racing `up`s, is removed too.
-        while ask(ipt, &args(hook, "-C {parent} -j {chain}", &chain))? {
-            change(ipt, &args(hook, "-D {parent} -j {chain}", &chain))?;
-        }
-        change(ipt, &args(hook, "-F {chain}", &chain))?;
-        change(ipt, &args(hook, "-X {chain}", &chain))?;
-        removed.push(format!("{} {chain}", hook.table()));
     }
     Ok(removed)
 }
@@ -723,6 +776,8 @@ mod tests {
     struct Fake {
         chains: BTreeMap<(String, String), Vec<String>>,
         calls: Vec<String>,
+        /// The chains as each call left them.
+        history: Vec<BTreeMap<(String, String), Vec<String>>>,
         missing: bool,
     }
 
@@ -768,61 +823,88 @@ mod tests {
                 return Err(io::ErrorKind::NotFound.into());
             }
             self.calls.push(args.join(" "));
+            let exit = self.apply(args);
+            self.history.push(self.chains.clone());
+            Ok(exit)
+        }
+    }
+
+    impl Fake {
+        fn apply(&mut self, args: &[String]) -> Exit {
             let [flag, table, op, chain, rest @ ..] = args else {
-                return Ok(Fake::exit(2));
+                return Fake::exit(2);
             };
             assert_eq!(flag, "-t");
             let key = (table.clone(), chain.clone());
             let exists = self.chains.contains_key(&key);
             match op.as_str() {
-                "-N" if exists => Ok(Fake::exit(1)),
+                "-N" if exists => Fake::exit(1),
                 "-N" => {
                     self.chains.insert(key, Vec::new());
-                    Ok(Fake::exit(0))
+                    Fake::exit(0)
                 }
-                _ if !exists => Ok(Fake::exit(if op == "-S" { 1 } else { 2 })),
-                "-S" => Ok(Fake::exit(0)),
+                _ if !exists => Fake::exit(if op == "-S" { 1 } else { 2 }),
+                "-S" => Fake::exit(0),
                 "-F" => {
                     self.chains.get_mut(&key).unwrap().clear();
-                    Ok(Fake::exit(0))
+                    Fake::exit(0)
                 }
                 "-X" => {
                     let target = format!("-j {chain}");
                     if self.chains.values().flatten().any(|rule| *rule == target)
                         || !self.chains[&key].is_empty()
                     {
-                        return Ok(Fake::exit(4));
+                        return Fake::exit(4);
                     }
                     self.chains.remove(&key);
-                    Ok(Fake::exit(0))
+                    Fake::exit(0)
+                }
+                "-E" => {
+                    let [new] = rest else {
+                        return Fake::exit(2);
+                    };
+                    if self.chains.contains_key(&(table.clone(), new.clone())) {
+                        return Fake::exit(1);
+                    }
+                    let rules = self.chains.remove(&key).unwrap();
+                    self.chains.insert((table.clone(), new.clone()), rules);
+                    let (old_jump, new_jump) = (format!("-j {chain}"), format!("-j {new}"));
+                    for ((in_table, _), rules) in &mut self.chains {
+                        for rule in rules.iter_mut().filter(|rule| **rule == old_jump) {
+                            if in_table == table {
+                                rule.clone_from(&new_jump);
+                            }
+                        }
+                    }
+                    Fake::exit(0)
                 }
                 "-A" => {
                     self.chains.get_mut(&key).unwrap().push(rest.join(" "));
-                    Ok(Fake::exit(0))
+                    Fake::exit(0)
                 }
                 "-I" => {
                     let [position, rule @ ..] = rest else {
-                        return Ok(Fake::exit(2));
+                        return Fake::exit(2);
                     };
                     let index = position.parse::<usize>().unwrap() - 1;
                     self.chains
                         .get_mut(&key)
                         .unwrap()
                         .insert(index, rule.join(" "));
-                    Ok(Fake::exit(0))
+                    Fake::exit(0)
                 }
                 "-C" | "-D" => {
                     let rule = rest.join(" ");
                     let rules = self.chains.get_mut(&key).unwrap();
                     let Some(index) = rules.iter().position(|r| *r == rule) else {
-                        return Ok(Fake::exit(1));
+                        return Fake::exit(1);
                     };
                     if op == "-D" {
                         rules.remove(index);
                     }
-                    Ok(Fake::exit(0))
+                    Fake::exit(0)
                 }
-                _ => Ok(Fake::exit(2)),
+                _ => Fake::exit(2),
             }
         }
     }
@@ -1087,6 +1169,189 @@ pb6034-wan\t00000000\t00000000\t0001\t0\t0\t0\t00000000\t0\t0\t0
             ipt.rules("nat", &Hook::Nat.chain(PROJECT)),
             &["-s 10.9.8.0/24 -o wlan0 -j MASQUERADE"]
         );
+    }
+
+    /// The rules in force on `hook` in `chains`: those of the first of the
+    /// project's chains its parent jumps to.
+    fn in_force(
+        chains: &BTreeMap<(String, String), Vec<String>>,
+        hook: Hook,
+    ) -> Option<&Vec<String>> {
+        let table = hook.table().to_owned();
+        chains[&(table.clone(), hook.parent().to_owned())]
+            .iter()
+            .filter_map(|rule| rule.strip_prefix("-j PONTOON-"))
+            .map(|kind| &chains[&(table.clone(), format!("PONTOON-{kind}"))])
+            .next()
+    }
+
+    fn joined(hook: Hook, networks: &[Network], uplinks: &[String]) -> Vec<String> {
+        rules(hook, networks, uplinks, &[])
+            .iter()
+            .map(|rule| rule.join(" "))
+            .collect()
+    }
+
+    /// Every state `ipt` passed through after its first `seen` calls had
+    /// one of `rulesets` whole in force on each hook.
+    fn assert_whole_rules_stayed_in_force(
+        ipt: &Fake,
+        seen: usize,
+        rulesets: &[(&[Network], &[String])],
+    ) {
+        for (step, chains) in ipt.history.iter().enumerate().skip(seen) {
+            for hook in Hook::ALL {
+                let rules = in_force(chains, hook);
+                assert!(
+                    rulesets
+                        .iter()
+                        .any(|(networks, uplinks)| rules == Some(&joined(hook, networks, uplinks))),
+                    "after `{}`, {hook:?} had {rules:?} in force",
+                    ipt.calls[step]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn up_again_keeps_whole_rules_in_force_at_every_step() {
+        let mut ipt = Fake::new();
+        up(&mut ipt, PROJECT, &lan(), &eth0(), &[]).unwrap();
+        let seen = ipt.history.len();
+        let wlan = vec!["wlan0".to_owned()];
+
+        up(&mut ipt, PROJECT, &lan(), &wlan, &[]).unwrap();
+
+        assert_whole_rules_stayed_in_force(&ipt, seen, &[(&lan(), &eth0()), (&lan(), &wlan)]);
+    }
+
+    /// `up` for `networks`, ended by the failure of its call `stop` (from 0).
+    fn interrupted_up(ipt: &mut Fake, networks: &[Network], uplinks: &[String], stop: usize) {
+        struct Until<'a> {
+            ipt: &'a mut Fake,
+            left: usize,
+        }
+        impl Iptables for Until<'_> {
+            fn run(&mut self, args: &[String]) -> io::Result<Exit> {
+                if self.left == 0 {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                self.left -= 1;
+                self.ipt.run(args)
+            }
+        }
+        let mut until = Until { ipt, left: stop };
+        up(&mut until, PROJECT, networks, uplinks, &[]).unwrap_err();
+    }
+
+    #[test]
+    fn up_after_an_up_interrupted_at_any_call_keeps_whole_rules_in_force_and_leaves_one_chain() {
+        let wlan = vec!["wlan0".to_owned()];
+        let mut whole = Fake::new();
+        up(&mut whole, PROJECT, &lan(), &eth0(), &[]).unwrap();
+        let first = whole.calls.len();
+        up(&mut whole, PROJECT, &lan(), &wlan, &[]).unwrap();
+        let mut both = lan();
+        both.push(Network {
+            bridge: "pbabcd-dmz".to_owned(),
+            subnet: cidr("10.9.7.0/24"),
+            internet: false,
+            allow: Vec::new(),
+        });
+        let rulesets: [(&[Network], &[String]); 3] =
+            [(&lan(), &eth0()), (&lan(), &wlan), (&both, &eth0())];
+
+        for stop in 0..whole.calls.len() - first {
+            let mut ipt = Fake::new();
+            up(&mut ipt, PROJECT, &lan(), &eth0(), &[]).unwrap();
+            let seen = ipt.history.len();
+            interrupted_up(&mut ipt, &lan(), &wlan, stop);
+
+            up(&mut ipt, PROJECT, &both, &eth0(), &[]).unwrap();
+
+            assert_whole_rules_stayed_in_force(&ipt, seen, &rulesets);
+            let ours: Vec<&str> = ipt
+                .chains
+                .keys()
+                .map(|(_, chain)| chain.as_str())
+                .filter(|chain| chain.starts_with("PONTOON-"))
+                .collect();
+            assert_eq!(
+                ours,
+                [
+                    Hook::Forward.chain(PROJECT),
+                    Hook::Input.chain(PROJECT),
+                    Hook::Nat.chain(PROJECT)
+                ],
+                "interrupted at call {stop}"
+            );
+            for hook in Hook::ALL {
+                assert_eq!(
+                    in_force(&ipt.chains, hook),
+                    Some(&joined(hook, &both, &eth0())),
+                    "interrupted at call {stop}"
+                );
+                let jumps = ipt
+                    .rules(hook.table(), hook.parent())
+                    .iter()
+                    .filter(|rule| rule.starts_with("-j PONTOON-"))
+                    .count();
+                assert_eq!(jumps, 1, "interrupted at call {stop}");
+            }
+        }
+    }
+
+    #[test]
+    fn up_after_a_first_up_interrupted_at_any_call_hooks_whole_chains_in_once() {
+        let mut whole = Fake::new();
+        up(&mut whole, PROJECT, &lan(), &eth0(), &[]).unwrap();
+
+        for stop in 0..whole.calls.len() {
+            let mut ipt = Fake::new();
+            interrupted_up(&mut ipt, &lan(), &eth0(), stop);
+            let seen = ipt.history.len();
+
+            up(&mut ipt, PROJECT, &lan(), &eth0(), &[]).unwrap();
+
+            assert_eq!(ipt.chains, whole.chains, "interrupted at call {stop}");
+            for chains in &ipt.history[seen..] {
+                for hook in Hook::ALL {
+                    let rules = in_force(chains, hook);
+                    assert!(
+                        rules.is_none_or(|rules| *rules == joined(hook, &lan(), &eth0())),
+                        "interrupted at call {stop}, {hook:?} had {rules:?} in force"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn down_removes_what_an_interrupted_up_left() {
+        let mut whole = Fake::new();
+        up(&mut whole, PROJECT, &lan(), &eth0(), &[]).unwrap();
+        let first = whole.calls.len();
+        up(&mut whole, PROJECT, &lan(), &eth0(), &[]).unwrap();
+
+        for stop in 0..whole.calls.len() - first {
+            let mut ipt = Fake::new();
+            up(&mut ipt, PROJECT, &lan(), &eth0(), &[]).unwrap();
+            interrupted_up(&mut ipt, &lan(), &eth0(), stop);
+
+            down(&mut ipt, PROJECT).unwrap();
+
+            assert_eq!(ipt.chains, Fake::new().chains, "interrupted at call {stop}");
+        }
+    }
+
+    #[test]
+    fn every_chain_name_fits_iptables() {
+        // xt_table's chain names: under 29 bytes.
+        for hook in Hook::ALL {
+            for chain in [hook.chain(PROJECT), hook.replacement_chain(PROJECT)] {
+                assert!(chain.len() <= 28, "{chain}");
+            }
+        }
     }
 
     #[test]
