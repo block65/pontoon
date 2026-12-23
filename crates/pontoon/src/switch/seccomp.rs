@@ -140,6 +140,11 @@ const ALLOWED: &[libc::c_long] = &[
     // megabytes toward a slow VM, or a thousand connections, come to.
     libc::SYS_mremap,
     libc::SYS_madvise,
+    // Code. musl's allocator, for its bookkeeping where brk gives it no
+    // room: it reserves address space without access and opens it a page
+    // at a time (mallocng's alloc_meta). Any protection passes, as with
+    // mmap: the filter reads no argument.
+    libc::SYS_mprotect,
     // Code. The loop's wait and the status of a file where the libc has
     // only the newer call, or tries it first: aarch64, and std's fallback
     // from statx.
@@ -572,6 +577,38 @@ mod tests {
         });
         assert!(libc::WIFSIGNALED(unlisted), "{unlisted}");
         assert_eq!(libc::WTERMSIG(unlisted), libc::SIGSYS);
+    }
+
+    #[test]
+    fn the_switch_s_list_lets_the_allocator_open_a_reserved_page() {
+        if !available() {
+            println!("skipped: no seccomp filter with KILL_PROCESS on this kernel");
+            return;
+        }
+        let status = status_of(|| {
+            if confine(Mode::Enforce).is_err() {
+                return 2;
+            }
+            // As musl's malloc does for its bookkeeping where brk gives it
+            // nothing: reserve without access, then open a page at a time.
+            // SAFETY: a new anonymous mapping, and a change to that mapping alone.
+            unsafe {
+                let page = libc::mmap(
+                    std::ptr::null_mut(),
+                    4096,
+                    libc::PROT_NONE,
+                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                    -1,
+                    0,
+                );
+                if page == libc::MAP_FAILED {
+                    return 3;
+                }
+                libc::mprotect(page, 4096, libc::PROT_READ | libc::PROT_WRITE)
+            }
+        });
+        assert!(libc::WIFEXITED(status), "{status}");
+        assert_eq!(libc::WEXITSTATUS(status), 0);
     }
 
     #[test]
