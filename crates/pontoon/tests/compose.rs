@@ -245,6 +245,17 @@ fn a_service_without_layers_is_rejected() {
             "{bad}"
         );
     }
+    for bad in ["'a b'", "\"tab\\there\"", "' base'"] {
+        assert!(
+            error(&format!("services:\n  vm: {{layers: [base, {bad}]}}\n"))
+                .ends_with("holds whitespace, which a layer directory name may not"),
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        error("services:\n  vm: {layers: [base, ssh, base]}\n"),
+        "vm: layer base is listed twice; a VM takes each of its layers once"
+    );
 }
 
 #[test]

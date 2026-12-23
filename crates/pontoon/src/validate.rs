@@ -981,10 +981,11 @@ pub fn shapes(networks: &mut Map, services: &mut Map) -> Result<()> {
     Ok(())
 }
 
-/// Every service names the layers its initrd is built from: a non-empty list of layer directory names.
+/// Every service names the layers its initrd is built from: a non-empty list of layer directory names,
+/// each once and none with whitespace, which ends a path in a Dockerfile line.
 ///
 /// # Errors
-/// A service with no layers, or a layer that is not a plain directory name.
+/// A service with no layers, a layer that is not a plain directory name, or one listed twice.
 pub fn layers(services: &Map) -> Result<()> {
     for (vm, svc) in services_of(services) {
         let layers = match svc.get("layers") {
@@ -998,11 +999,24 @@ pub fn layers(services: &Map) -> Result<()> {
                 other.repr()
             ),
         };
+        let mut seen = std::collections::BTreeSet::new();
         for layer in layers {
-            match layer.as_str() {
+            let name = match layer.as_str() {
                 Some(name)
-                    if !name.is_empty() && !name.contains('/') && name != "." && name != ".." => {}
+                    if !name.is_empty() && !name.contains('/') && name != "." && name != ".." =>
+                {
+                    name
+                }
                 _ => bail!("{vm}: layer {} is not a layer directory name", layer.repr()),
+            };
+            if name.chars().any(char::is_whitespace) {
+                bail!(
+                    "{vm}: layer {} holds whitespace, which a layer directory name may not",
+                    layer.repr()
+                );
+            }
+            if !seen.insert(name) {
+                bail!("{vm}: layer {name} is listed twice; a VM takes each of its layers once");
             }
         }
     }
