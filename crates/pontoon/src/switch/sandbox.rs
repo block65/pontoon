@@ -320,7 +320,7 @@ mod tests {
             connect: vec![inside.path().to_owned(), PathBuf::from("/nonexistent")],
             read: vec![read_only.path().to_owned()],
         };
-        let host_addresses = super::super::host_addresses();
+        let host_addresses = super::super::host_addresses().unwrap();
         let (inside, read_only, outside) = (inside.path(), read_only.path(), outside.path());
         std::thread::scope(|scope| {
             scope
@@ -364,7 +364,7 @@ mod tests {
                     }
 
                     assert_eq!(
-                        super::super::host_addresses(),
+                        super::super::host_addresses().unwrap(),
                         host_addresses,
                         "the host's addresses, which the policy denies, are still listed"
                     );

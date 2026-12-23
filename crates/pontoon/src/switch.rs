@@ -751,8 +751,66 @@ pub fn main(args: &[OsString]) -> ExitCode {
 }
 
 /// The gateway's policy for `subnet` as the host's addresses stand now.
-fn policy(options: &Options, subnet: Cidr) -> Policy {
-    Policy::new(subnet, &host_addresses()).opening(options.allow.clone(), options.internet)
+///
+/// # Errors
+/// The host's addresses cannot be listed: a policy made without them
+/// would let `allow` open the host itself.
+fn policy(options: &Options, subnet: Cidr) -> Result<Policy> {
+    Ok(Policy::new(subnet, &host_addresses()?).opening(options.allow.clone(), options.internet))
+}
+
+/// An egress switch's rereading of the host's addresses, which it denies.
+struct Refresh {
+    /// When it last reread them.
+    at: Instant,
+    /// Whether it could not, that time.
+    failing: bool,
+}
+
+impl Refresh {
+    /// As a switch starts, its policy just made.
+    fn starting() -> Self {
+        Self {
+            at: Instant::now(),
+            failing: false,
+        }
+    }
+
+    /// Once [`REFRESH`] has passed, give `gateway` the policy for the
+    /// host's addresses as they stand now.
+    fn when_due(&mut self, options: &Options, subnet: Cidr, gateway: &mut Gateway) {
+        if self.at.elapsed() < REFRESH {
+            return;
+        }
+        if let Some(policy) = self.accept(policy(options, subnet), &mut io::stderr()) {
+            // Flows open to a destination that is now the host's are ended.
+            gateway.set_policy(policy);
+        }
+        self.at = Instant::now();
+    }
+
+    /// The policy a refresh gives the gateway: `fresh`, or none when it
+    /// could not be made, and the gateway keeps the one it has. A run of
+    /// failures is said in `log` once.
+    fn accept(&mut self, fresh: Result<Policy>, log: &mut impl io::Write) -> Option<Policy> {
+        match fresh {
+            Ok(policy) => {
+                if std::mem::replace(&mut self.failing, false) {
+                    let _ = writeln!(log, "switch: the host's addresses are read again");
+                }
+                Some(policy)
+            }
+            Err(error) => {
+                if !std::mem::replace(&mut self.failing, true) {
+                    let _ = writeln!(
+                        log,
+                        "switch: warning: the gateway keeps the policy it has: {error:#}"
+                    );
+                }
+                None
+            }
+        }
+    }
 }
 
 fn run(args: &[OsString]) -> Result<()> {
@@ -779,7 +837,7 @@ fn run(args: &[OsString]) -> Result<()> {
     let mut gateway = options
         .egress
         .map(|subnet| {
-            let policy = policy(&options, subnet);
+            let policy = policy(&options, subnet)?;
             Gateway::start(subnet, ports.len(), policy, options.mtu).map(Box::new)
         })
         .transpose()?;
@@ -818,7 +876,7 @@ fn run(args: &[OsString]) -> Result<()> {
     } else {
         BATCH
     };
-    let mut refreshed = Instant::now();
+    let mut refresh = Refresh::starting();
     let mut buffer = vec![0_u8; FRAME_MAX];
     let mut drops = Drops::default();
     let mut reports = Reports::default();
@@ -858,12 +916,8 @@ fn run(args: &[OsString]) -> Result<()> {
                 return Ok(());
             }
         }
-        if let (Some(subnet), Some(gateway)) = (options.egress, gateway.as_deref_mut())
-            && refreshed.elapsed() >= REFRESH
-        {
-            // Flows open to a destination that is now the host's are ended.
-            gateway.set_policy(policy(&options, subnet));
-            refreshed = Instant::now();
+        if let (Some(subnet), Some(gateway)) = (options.egress, gateway.as_deref_mut()) {
+            refresh.when_due(&options, subnet, gateway);
         }
     }
 }
@@ -1039,12 +1093,10 @@ fn forward(
     }
 }
 
-/// The host's IPv4 addresses, denied to egress; none when netlink cannot list them.
-fn host_addresses() -> Vec<(String, Cidr)> {
-    Netlink::open()
-        .ok()
-        .and_then(|mut netlink| hostnet::host_addresses(&mut netlink).ok())
-        .unwrap_or_default()
+/// The host's IPv4 addresses, denied to egress.
+fn host_addresses() -> Result<Vec<(String, Cidr)>> {
+    let mut netlink = Netlink::open().context("cannot open a netlink socket")?;
+    hostnet::host_addresses(&mut netlink)
 }
 
 /// Frames the switch could not deliver, by why, reported as they change.
@@ -1512,6 +1564,32 @@ mod tests {
             opened.difference(&argv),
             Some(Difference::Configuration),
             "a changed policy is another switch"
+        );
+    }
+
+    #[test]
+    fn a_refresh_that_cannot_read_the_host_s_addresses_keeps_the_policy_and_says_so_once() {
+        let policy = Policy::new(cidr("10.30.0.0/24"), &[]);
+        let mut refresh = Refresh::starting();
+        let mut log = Vec::new();
+
+        for _ in 0..3 {
+            let kept = refresh.accept(Err(anyhow!("no netlink")), &mut log);
+            assert_eq!(kept, None, "the gateway is given no other policy");
+        }
+        let log_of_failures = String::from_utf8(std::mem::take(&mut log)).unwrap();
+        let read_again = refresh.accept(Ok(policy.clone()), &mut log);
+        refresh.accept(Err(anyhow!("no netlink")), &mut log);
+
+        assert_eq!(
+            log_of_failures,
+            "switch: warning: the gateway keeps the policy it has: no netlink\n"
+        );
+        assert_eq!(read_again, Some(policy));
+        assert_eq!(
+            String::from_utf8(log).unwrap(),
+            "switch: the host's addresses are read again\n\
+             switch: warning: the gateway keeps the policy it has: no netlink\n"
         );
     }
 
