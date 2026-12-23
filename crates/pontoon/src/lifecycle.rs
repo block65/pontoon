@@ -3,6 +3,7 @@
 //! Status lines go to `status` (stderr in the CLI); nothing here writes data.
 
 use std::io::Write;
+use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd, RawFd};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -20,10 +21,67 @@ fn send(pid: i32, signal: i32) {
     unsafe { libc::kill(pid, signal) };
 }
 
-fn wait_gone(alive: &mut Vec<i32>, timeout: Duration, poll: Duration) {
+/// A process to stop, held by a pidfd where the kernel gives one: a signal
+/// sent through it reaches that process or nothing, never a process that
+/// took its pid after it exited.
+struct Stopping {
+    pid: i32,
+    /// `None` when the kernel refused a pidfd; the pid alone then names the process.
+    pidfd: Option<OwnedFd>,
+}
+
+impl Stopping {
+    /// Hold `pid`, or `None` when no such process exists.
+    fn hold(pid: i32) -> Option<Self> {
+        // SAFETY: pidfd_open takes a pid and flags, and returns a new descriptor or -1.
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+        match RawFd::try_from(fd) {
+            // SAFETY: pidfd_open returned a new descriptor owned here alone.
+            Ok(fd) if fd >= 0 => Some(Self {
+                pid,
+                pidfd: Some(unsafe { OwnedFd::from_raw_fd(fd) }),
+            }),
+            _ if std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) => None,
+            _ => Some(Self { pid, pidfd: None }),
+        }
+    }
+
+    fn send(&self, signal: i32) {
+        match &self.pidfd {
+            // SAFETY: pidfd_send_signal on a pidfd this value owns, with no siginfo.
+            Some(pidfd) => unsafe {
+                libc::syscall(
+                    libc::SYS_pidfd_send_signal,
+                    pidfd.as_raw_fd(),
+                    signal,
+                    std::ptr::null::<libc::siginfo_t>(),
+                    0,
+                );
+            },
+            None => send(self.pid, signal),
+        }
+    }
+
+    /// Whether the process has not exited; a zombie awaiting its parent has.
+    fn running(&self) -> bool {
+        let Some(pidfd) = &self.pidfd else {
+            return process_running(self.pid);
+        };
+        let mut poll = libc::pollfd {
+            fd: pidfd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // A pidfd reads as ready once its process has exited.
+        // SAFETY: poll on one valid pollfd, without waiting.
+        unsafe { libc::poll(&raw mut poll, 1, 0) == 0 }
+    }
+}
+
+fn wait_gone(alive: &mut Vec<Stopping>, timeout: Duration, poll: Duration) {
     let deadline = Instant::now() + timeout;
     loop {
-        alive.retain(|&pid| process_running(pid));
+        alive.retain(Stopping::running);
         if alive.is_empty() || Instant::now() >= deadline {
             return;
         }
@@ -33,13 +91,13 @@ fn wait_gone(alive: &mut Vec<i32>, timeout: Duration, poll: Duration) {
 
 /// SIGTERM every pid, wait for them to exit, then SIGKILL the stragglers and wait again.
 pub fn kill_parallel(pids: &[i32]) {
-    for &pid in pids {
-        send(pid, libc::SIGTERM);
+    let mut alive: Vec<Stopping> = pids.iter().filter_map(|&pid| Stopping::hold(pid)).collect();
+    for process in &alive {
+        process.send(libc::SIGTERM);
     }
-    let mut alive = pids.to_vec();
     wait_gone(&mut alive, KILL_TIMEOUT, Duration::from_millis(100));
-    for &pid in &alive {
-        send(pid, libc::SIGKILL);
+    for process in &alive {
+        process.send(libc::SIGKILL);
     }
     wait_gone(&mut alive, KILL_TIMEOUT, Duration::from_millis(50));
 }
@@ -410,4 +468,29 @@ fn remove_left_scratch_disks(state_dir: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_signal_to_a_held_process_that_exited_reaches_no_other() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = i32::try_from(child.id()).unwrap();
+        let held = Stopping::hold(pid).unwrap();
+        assert!(held.pidfd.is_some() && held.running());
+        child.kill().unwrap();
+        // Reaped, its pid is free for another process to take.
+        child.wait().unwrap();
+        assert!(!held.running());
+        held.send(libc::SIGKILL);
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
+        );
+    }
 }
