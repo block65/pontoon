@@ -703,10 +703,23 @@ fn count_files(dir: &Path) -> usize {
     })
 }
 
+/// The context `vm`'s initrd was built from, kept to tell when a build
+/// would make another.
+fn context_dir(build_dir: &Path, vm: &str) -> PathBuf {
+    build_dir.join(format!("ctx-{vm}"))
+}
+
+/// The context a build of `vm` under way works from. It takes
+/// [`context_dir`]'s place only once the initrd built from it is in place,
+/// so while it is there the initrd is not known to match either.
+fn building_dir(build_dir: &Path, vm: &str) -> PathBuf {
+    build_dir.join(format!("ctx-{vm}.building"))
+}
+
 /// Of `vms`, those whose initrd is missing, or was built from a context
 /// other than the one a build would make now: a layer, `boot:` or
-/// pontoon's own init changed since. An initrd whose context is gone is
-/// taken as current.
+/// pontoon's own init changed since, or a build of it never finished. An
+/// initrd whose context is gone is taken as current.
 ///
 /// # Errors
 /// A VM's context cannot be planned.
@@ -715,7 +728,7 @@ pub fn unbuilt(compose: &Compose, vms: &[String], env: &Environ) -> Result<Vec<S
     let agent = build_dir.join("pontoon-agent");
     let mut unbuilt = Vec::new();
     for vm in vms {
-        let context = build_dir.join(format!("ctx-{vm}"));
+        let context = context_dir(&build_dir, vm);
         // A disk-root VM's image is beside its boot initrd; a RAM-root VM has none.
         let disk = compose
             .services
@@ -726,6 +739,7 @@ pub fn unbuilt(compose: &Compose, vms: &[String], env: &Environ) -> Result<Vec<S
         let stale = !initrd.is_file()
             || !is_padded(&initrd)
             || crate::diskroot::image_path(compose, vm).is_file() != disk
+            || building_dir(&build_dir, vm).exists()
             || (context.is_dir() && plan(compose, vm, env, &agent)?.differs_from(&context));
         if stale {
             unbuilt.push(vm.clone());
@@ -1048,7 +1062,7 @@ pub fn build(
             .and_then(Node::as_map)
             .map_or_else(Vec::new, layer_names);
         writeln!(status, "build: [{vm}] layers {}", names.join(", "))?;
-        let ctx_dir = build_dir.join(format!("ctx-{vm}"));
+        let ctx_dir = building_dir(&build_dir, vm);
         context.write(&ctx_dir)?;
         // A tar, not a local export: that drops every owner, and adds the
         // image's files without pruning a dropped layer's.
@@ -1077,6 +1091,13 @@ pub fn build(
         };
         let previous = Record::read(&build_dir, vm).and_then(|record| record.packages);
         record.write(&build_dir, vm)?;
+        // Last, and the old context first: a build that stops anywhere
+        // before the rename leaves the context being built, on which the
+        // VM is out of date.
+        let built_from = context_dir(&build_dir, vm);
+        remove_dir(&built_from)?;
+        std::fs::rename(&ctx_dir, &built_from)
+            .with_context(|| format!("cannot move {} into place", ctx_dir.display()))?;
         let shown = if disk { &root_image } else { &initrd };
         let size_kb = std::fs::metadata(shown).map_or(0, |meta| meta.len() / 1024);
         let packages = match (&previous, &record.packages) {

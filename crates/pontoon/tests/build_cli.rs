@@ -79,13 +79,14 @@ impl Fixture {
         fs::write(path, text).unwrap();
     }
 
-    fn pontoon(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
+    fn command(&self, args: &[&str], env: &[(&str, &str)]) -> Command {
         let path = format!(
             "{}:{}",
             self.dir.path().join("fakebin").display(),
             std::env::var("PATH").unwrap_or_default()
         );
-        Command::new(env!("CARGO_BIN_EXE_pontoon"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pontoon"));
+        command
             .args(["-p", "demo"])
             .args(args)
             .current_dir(self.dir.path())
@@ -98,9 +99,29 @@ impl Fixture {
             .env("XDG_STATE_HOME", self.dir.path().join("state"))
             .env("XDG_CONFIG_HOME", self.dir.path().join("config"))
             .env("XDG_CACHE_HOME", self.dir.path().join("cache"))
-            .envs(env.iter().copied())
-            .output()
-            .unwrap()
+            .envs(env.iter().copied());
+        command
+    }
+
+    fn pontoon(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
+        self.command(args, env).output().unwrap()
+    }
+
+    /// The VMs of `vms` whose initrd `up` would build first.
+    fn unbuilt(&self, vms: &[&str]) -> Vec<String> {
+        let mut env = pontoon::environ::Environ::default();
+        env.set(
+            "XDG_CACHE_HOME",
+            self.dir.path().join("cache").display().to_string(),
+        );
+        let compose = pontoon::compose::Compose::load(
+            &self.project().join("pontoon.yml"),
+            &env,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        let vms: Vec<String> = vms.iter().map(|&vm| vm.to_owned()).collect();
+        pontoon::initrd::unbuilt(&compose, &vms, &env).unwrap()
     }
 
     fn build(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
@@ -888,20 +909,7 @@ fn an_initrd_is_out_of_date_once_its_context_changes() {
     let fixture = one_vm();
     let output = fixture.build(&["build"], &[]);
     assert!(output.status.success(), "{}", stderr(&output));
-    let unbuilt = || {
-        let mut env = pontoon::environ::Environ::default();
-        env.set(
-            "XDG_CACHE_HOME",
-            fixture.dir.path().join("cache").display().to_string(),
-        );
-        let compose = pontoon::compose::Compose::load(
-            &fixture.project().join("pontoon.yml"),
-            &env,
-            &mut Vec::new(),
-        )
-        .unwrap();
-        pontoon::initrd::unbuilt(&compose, &["vm".to_owned()], &env).unwrap()
-    };
+    let unbuilt = || fixture.unbuilt(&["vm"]);
     assert_eq!(unbuilt(), Vec::<String>::new());
 
     fixture.file("layers/app/etc/app.conf", "setting=2\n");
@@ -992,4 +1000,52 @@ fn an_unresolvable_base_builds_unpinned_but_fails_a_refresh() {
         "{}",
         stderr(&output)
     );
+}
+
+/// A build that fails after its context is written leaves the VM out of
+/// date, so the next `up` builds it rather than boot the initrd of the
+/// layers as they were.
+#[test]
+fn a_failed_build_leaves_its_initrd_out_of_date() {
+    let fixture = one_vm();
+    let output = fixture.build(&["build"], &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let initrd = fs::read(fixture.build_dir().join("initrd-vm.gz")).unwrap();
+
+    fixture.file("layers/app/etc/app.conf", "setting=2\n");
+    write_exec(
+        &fixture.dir.path().join("fakebin/gzip"),
+        "#!/bin/sh\ncat >/dev/null\nexit 3\n",
+    );
+    let output = fixture.build(&["build"], &[]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert_eq!(
+        fs::read(fixture.build_dir().join("initrd-vm.gz")).unwrap(),
+        initrd
+    );
+    assert_eq!(fixture.unbuilt(&["vm"]), ["vm"]);
+
+    fs::remove_file(fixture.dir.path().join("fakebin/gzip")).unwrap();
+    let output = fixture.build(&["build"], &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(fixture.unbuilt(&["vm"]), Vec::<String>::new());
+    assert_eq!(
+        fs::read_to_string(fixture.build_dir().join("ctx-vm/configs/app/etc/app.conf")).unwrap(),
+        "setting=2\n"
+    );
+}
+
+/// A build cut short after the initrd is in place but before its context
+/// is leaves the VM out of date: the context being built is still there.
+#[test]
+fn an_initrd_whose_build_never_finished_is_out_of_date() {
+    let fixture = one_vm();
+    let output = fixture.build(&["build"], &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    fs::create_dir(fixture.build_dir().join("ctx-vm.building")).unwrap();
+    assert_eq!(fixture.unbuilt(&["vm"]), ["vm"]);
+    let output = fixture.build(&["build"], &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!fixture.build_dir().join("ctx-vm.building").exists());
+    assert_eq!(fixture.unbuilt(&["vm"]), Vec::<String>::new());
 }
