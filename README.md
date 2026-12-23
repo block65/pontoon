@@ -113,7 +113,7 @@ vsock:
   cid_base: 100
 ```
 
-or `PONTOON_CID_BASE=100`, which takes precedence.
+or `PONTOON_CID_BASE=100`, which takes precedence. A base is a whole number from 3, low enough that the last service's CID is at most 4294967294, the largest a guest may take.
 
 #### Where VM state lives
 
