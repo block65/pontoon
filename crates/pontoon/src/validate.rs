@@ -70,7 +70,7 @@ const VIRTIO_TRANSPORTS: usize = 31;
 /// Transports every VM takes: the virtio-serial device, the 9p share and the balloon.
 const FIXED_TRANSPORTS: usize = 3;
 /// Kernel command-line keys pontoon writes; the rest are the user's.
-const RESERVED_KERNEL_ARGS: [&str; 26] = [
+pub const RESERVED_KERNEL_ARGS: [&str; 26] = [
     "console",
     "net.ifnames",
     "rdinit",

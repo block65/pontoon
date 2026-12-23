@@ -56,6 +56,8 @@ The schemas' `$schema` names astru's meta-schema, which is JSON Schema 2020-12
 plus one requirement: every place a value may be written carries an `astru`
 rule, or describes what it holds. An editor that follows `$schema` marks a
 setting added without one, and `cargo test` (`tests/schemas.rs`) fails on it.
+The same tests check every example and golden `pontoon.yml` against
+`project.schema.json`, and its reserved names against the ones pontoon refuses.
 
 - `astru check --schema schemas/project.schema.json pontoon.yml` lists the
   settings of a `pontoon.yml` that are new or changed since you approved

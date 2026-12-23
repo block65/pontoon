@@ -118,7 +118,8 @@
         "not": {
           "enum": [
             "compose",
-            "volumes"
+            "volumes",
+            "exports"
           ]
         }
       },
@@ -512,52 +513,67 @@
       }
     },
     "network": {
-      "type": "object",
-      "properties": {
-        "subnet": {
-          "type": "string",
-          "minLength": 1
+      "oneOf": [
+        {
+          "type": "null"
         },
-        "internal": {
-          "type": "boolean"
-        },
-        "link": {
-          "type": "boolean"
-        },
-        "egress": {
-          "type": "boolean"
-        },
-        "host": {
-          "type": "boolean",
-          "description": "Whether the network uses a bridge on the host. A host bridge requires CAP_NET_ADMIN."
-        },
-        "mtu": {
-          "type": "integer",
-          "minimum": 1280,
-          "maximum": 65535,
-          "description": "The largest IP packet the network carries, 1500 if unset. Its VMs' interfaces take it from their devices. Not on a link or host network."
-        }
-      },
-      "required": [],
-      "additionalProperties": false,
-      "not": {
-        "properties": {
-          "link": {
-            "const": true
+        {
+          "type": "object",
+          "properties": {
+            "subnet": {
+              "type": "string",
+              "minLength": 1
+            },
+            "internal": {
+              "type": "boolean"
+            },
+            "link": {
+              "type": "boolean"
+            },
+            "egress": {
+              "type": "boolean"
+            },
+            "host": {
+              "type": "boolean",
+              "description": "Whether the network uses a bridge on the host. A host bridge requires CAP_NET_ADMIN."
+            },
+            "mtu": {
+              "type": "integer",
+              "minimum": 1280,
+              "maximum": 65535,
+              "description": "The largest IP packet the network carries, 1500 if unset. Its VMs' interfaces take it from their devices. Not on a link or host network."
+            },
+            "allow": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[^\\s:]+:[0-9]{1,5}$"
+              },
+              "description": "TCP destinations the network's VMs reach though egress would deny them, private ones included: ADDRESS:PORT, ADDRESS/PREFIX:PORT or NAME:PORT, a name resolved on this machine. Needs a subnet; not on an internal or link network."
+            }
           },
-          "host": {
-            "const": true
+          "required": [],
+          "additionalProperties": false,
+          "not": {
+            "properties": {
+              "link": {
+                "const": true
+              },
+              "host": {
+                "const": true
+              }
+            },
+            "required": [
+              "link",
+              "host"
+            ]
           }
-        },
-        "required": [
-          "link",
-          "host"
-        ]
-      },
+        }
+      ],
       "astru": {
         "class": "network",
         "does": "create the network \"{name}\" on this machine",
-        "means": "With host, egress or a subnet, pontoon adds bridges and firewall rules to this machine and may turn on packet forwarding for all of it.",
+        "means": "With host, pontoon adds a bridge and firewall rules to this machine and may turn on packet forwarding for all of it. With egress its VMs reach the internet, and with allow the destinations listed, which may be on this machine's own network.",
         "without": "services that name this network cannot start."
       }
     },
@@ -645,8 +661,17 @@
           }
         },
         "memory": {
-          "type": "string",
-          "minLength": 1,
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9]+[mMgG]?$"
+            },
+            {
+              "type": "integer",
+              "minimum": 1
+            }
+          ],
+          "description": "RAM as 256m or 1g; a bare number is megabytes. Defaults to 256m.",
           "astru": {
             "class": "cosmetic"
           }
@@ -751,7 +776,7 @@
               },
               {
                 "type": "string",
-                "pattern": "^((\\[[0-9A-Fa-f:.]+\\]|[0-9.]+):)?([0-9]{1,5}:)?[0-9]{1,5}$"
+                "pattern": "^(((\\[[0-9A-Fa-f:.]+\\]|[0-9.]+):)?[0-9]{1,5}:)?[0-9]{1,5}$"
               },
               {
                 "type": "object",
@@ -798,14 +823,29 @@
                 "console",
                 "net.ifnames",
                 "rdinit",
+                "root",
+                "init",
+                "ro",
+                "rw",
+                "rootflags",
+                "root.scratch",
+                "rootfstype",
+                "initramfs_options",
+                "page_reporting.page_reporting_order",
+                "reboot",
+                "virtio_mmio.device",
+                "net.dns",
                 "net.hostname",
+                "net.hosts",
                 "net.ip",
                 "net.gw",
                 "mount.9p",
                 "mount.seed",
+                "mount.disk",
                 "pontoon.ports",
                 "console.user",
-                "console.dir"
+                "console.dir",
+                "mount.scratch"
               ]
             }
           },
@@ -869,18 +909,20 @@
                 "pattern": "^[a-z0-9][a-z0-9_-]*$"
               },
               "additionalProperties": {
-                "type": "object",
+                "type": [
+                  "object",
+                  "null"
+                ],
                 "properties": {
                   "condition": {
                     "enum": [
                       "service_started",
                       "service_healthy"
-                    ]
+                    ],
+                    "description": "Defaults to service_started."
                   }
                 },
-                "required": [
-                  "condition"
-                ],
+                "required": [],
                 "additionalProperties": false
               }
             }
