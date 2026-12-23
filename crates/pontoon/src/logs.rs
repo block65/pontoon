@@ -3,7 +3,7 @@
 //! Guest output reaches the host's terminal only through [`printable`].
 
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek as _, Write};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -136,13 +136,32 @@ impl Followed {
             };
             let read = file.read(&mut chunk)?;
             if read == 0 {
+                if self.rewind_if_emptied(out)? {
+                    continue;
+                }
                 return self.reopen_if_replaced(out);
             }
             self.take_output(&chunk[..read], out)?;
         }
     }
 
-    /// A relaunch moves the log aside and starts a new one: follow that.
+    /// A log that cannot be moved aside is emptied where it is and written
+    /// from its start: when the log is shorter than what was read of it,
+    /// read it from its start again. Whether it was.
+    fn rewind_if_emptied(&mut self, out: &mut impl Write) -> Result<bool> {
+        let Some(file) = self.file.as_mut() else {
+            return Ok(false);
+        };
+        if file.metadata()?.len() >= file.stream_position()? {
+            return Ok(false);
+        }
+        file.rewind()?;
+        self.flush_pending(out)?;
+        Ok(true)
+    }
+
+    /// A relaunch moves the log aside and starts a new one: follow that, after
+    /// what the old one gained before it was moved.
     fn reopen_if_replaced(&mut self, out: &mut impl Write) -> Result<()> {
         let replaced = match (
             std::fs::metadata(&self.path),
@@ -151,9 +170,15 @@ impl Followed {
             (Ok(now), Some(Ok(open))) => now.ino() != open.ino() || now.dev() != open.dev(),
             _ => false,
         };
-        if replaced && let Ok(file) = File::open(&self.path) {
+        if replaced && let Ok(replacement) = File::open(&self.path) {
+            // Nothing writes the old log once its replacement exists, so this reads its last.
+            let mut rest = Vec::new();
+            if let Some(file) = self.file.as_mut() {
+                file.read_to_end(&mut rest)?;
+            }
+            self.take_output(&rest, out)?;
             self.flush_pending(out)?;
-            self.file = Some(file);
+            self.file = Some(replacement);
         }
         Ok(())
     }
@@ -183,5 +208,80 @@ impl Followed {
             self.write_line(&line, out)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::{self, OpenOptions};
+
+    use super::*;
+
+    /// A log being followed, already read to its end, and what following it has shown.
+    struct Following {
+        _dir: tempfile::TempDir,
+        log: Followed,
+        shown: Vec<u8>,
+    }
+
+    impl Following {
+        fn of(text: &str) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("console.log");
+            fs::write(&path, text).unwrap();
+            let mut following = Self {
+                _dir: dir,
+                log: Followed::new("vm", path),
+                shown: Vec::new(),
+            };
+            following.poll();
+            following
+        }
+
+        fn poll(&mut self) {
+            self.log.poll(10, &mut self.shown).unwrap();
+        }
+
+        fn append(&self, text: &str) {
+            let mut file = OpenOptions::new()
+                .append(true)
+                .open(&self.log.path)
+                .unwrap();
+            file.write_all(text.as_bytes()).unwrap();
+        }
+
+        fn shown(&self) -> String {
+            String::from_utf8(self.shown.clone()).unwrap()
+        }
+    }
+
+    #[test]
+    fn following_shows_what_a_log_gained_just_before_it_was_replaced() {
+        let mut following = Following::of("one\n");
+        // Between the read that found the old log's end and the look for a
+        // replacement, the old log gains a line and is moved aside.
+        following.append("two\nthr");
+        fs::rename(
+            &following.log.path,
+            following.log.path.with_extension("log.1"),
+        )
+        .unwrap();
+        fs::write(&following.log.path, "four\n").unwrap();
+        following
+            .log
+            .reopen_if_replaced(&mut following.shown)
+            .unwrap();
+        following.poll();
+        assert_eq!(following.shown(), " one\n two\n thr\n four\n");
+    }
+
+    #[test]
+    fn following_starts_again_when_the_log_is_emptied_in_place() {
+        let mut following = Following::of("one\ntwo\nthree\n");
+        fs::write(&following.log.path, "new\n").unwrap();
+        following.poll();
+        following.append("more\n");
+        following.poll();
+        assert_eq!(following.shown(), " one\n two\n three\n new\n more\n");
     }
 }
