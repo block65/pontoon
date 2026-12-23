@@ -3,8 +3,10 @@
 //! A VM's log holds its console output for as long as it has run, so nothing
 //! here holds more than a fixed window of it, however much the guest printed.
 
-use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write as _};
+use std::os::fd::AsRawFd as _;
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
 /// Most a log tail request reads.
@@ -86,6 +88,45 @@ pub fn aside(path: &Path) -> PathBuf {
     let mut aside = path.as_os_str().to_owned();
     aside.push(".1");
     PathBuf::from(aside)
+}
+
+/// Append `entry` to the log at `path`, which only its user can read, first
+/// moving the log to its [`aside`], replacing what was there, once it holds
+/// `max` bytes. So the two take at most twice `max` and an entry on disk.
+///
+/// Any number of processes may append to one log: each holds an exclusive
+/// lock on the file while it writes or moves it, and one that waited on a
+/// file moved meanwhile starts over on the new one. So no entry is written
+/// to a log already moved aside, and no log is moved aside twice.
+///
+/// # Errors
+/// The log cannot be opened, locked, moved or written.
+pub fn append_rotating(path: &Path, entry: &[u8], max: u64) -> io::Result<()> {
+    loop {
+        let mut file = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .mode(0o600)
+            .open(path)?;
+        // SAFETY: flock on a descriptor this function owns.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        let open = file.metadata()?;
+        let current = std::fs::metadata(path)
+            .is_ok_and(|named| named.ino() == open.ino() && named.dev() == open.dev());
+        if !current {
+            continue;
+        }
+        if open.len() < max {
+            return file.write_all(entry);
+        }
+        std::fs::rename(path, aside(path))?;
+    }
 }
 
 /// The last `count` lines of the log at `path`, as [`Tail::text`] gives them.

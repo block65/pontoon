@@ -135,7 +135,7 @@ $XDG_RUNTIME_DIR/pontoon/            /run/user/<uid>/pontoon unless set
       publish.pid                    the published ports' relay, locked while it runs
 $XDG_STATE_HOME/pontoon/             ~/.local/state/pontoon unless set
   <project>/
-    mcp-audit.log
+    mcp-audit.log                    the MCP tools' calls; moves to .1 at 16 MiB
     volumes/<volume>/                a volume, 0700, from the first launch that mounts it
     volumes/<volume>.img             a disk volume's image, 0600, formatted by the first launch that mounts it
     <vm>/
@@ -751,7 +751,7 @@ MCP tools:
 | `proxy_flows` | The most recent requests through the project's proxy, oldest first, as JSON, optionally one consumer's; needs the proxy's [flow protocol](#shared-projects-and-attachments) served (`PROXY_FLOWS_LISTEN`, published with `ports`). |
 | `proxy_flow` | One of those requests by id: its headers, and with `body` one of its bodies, which the proxy holds while `PROXY_CAPTURE_BODIES` is set. |
 
-All VM-targeting tools accept a VM name or IPv4 address. Each call and its result are appended to `mcp-audit.log` in the project's state directory, one line each, which `pontoon logs` follows alongside the VMs.
+All VM-targeting tools accept a VM name or IPv4 address. Each call and its result are appended to `mcp-audit.log` in the project's state directory, one line each, which `pontoon logs` follows alongside the VMs. At 16 MiB the log moves to `mcp-audit.log.1`, replacing what is there, so the two hold at most 32 MiB and the newest entry.
 
 An MCP client has root in every guest: it chooses the user `vm_exec` runs as, and `vm_cp` writes as root. pontoon does not restrict what it runs inside a VM.
 

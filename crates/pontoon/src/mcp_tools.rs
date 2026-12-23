@@ -4,9 +4,6 @@
 //! the next call. A tool that fails reports its error as the call's result.
 
 use std::fmt::Write as _;
-use std::fs::OpenOptions;
-use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -22,7 +19,7 @@ use crate::guest::{
     Command, EXEC_OUTPUT_HEAD_BYTES, EXEC_OUTPUT_TAIL_BYTES, EXEC_TIMEOUT_S, Guest, Timeouts,
 };
 use crate::launch::Caller;
-use crate::logfile::read_log_tail;
+use crate::logfile::{append_rotating, read_log_tail};
 use crate::mcp::{INVALID_PARAMS, RpcError};
 use crate::paths::{owner_uid, sudo_ids};
 use crate::project::Project;
@@ -54,6 +51,8 @@ const FLOW_BODY_BYTES: u64 = 64 * 1024;
 /// [`EXEC_OUTPUT_HEAD_BYTES`] + [`EXEC_OUTPUT_TAIL_BYTES`] of output.
 pub const BULK_WORKERS: usize = 8;
 const LOG_LINES: u64 = 50;
+/// The most the audit log grows to before it is moved aside, as a VM's console log.
+const AUDIT_LOG_MAX_BYTES: u64 = crate::consolelog::MAX_BYTES;
 
 type Args = Map<String, Value>;
 
@@ -583,14 +582,7 @@ fn audit(project: &Project, entry: &str) {
     let written = path
         .parent()
         .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| {
-            OpenOptions::new()
-                .append(true)
-                .create(true)
-                .mode(0o600)
-                .open(&path)
-        })
-        .and_then(|mut file| file.write_all(line.as_bytes()));
+        .and_then(|()| append_rotating(&path, line.as_bytes(), AUDIT_LOG_MAX_BYTES));
     if let Err(error) = written {
         eprintln!("warning: cannot write {}: {error}", path.display());
     }

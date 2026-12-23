@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use pontoon::logfile::{LOG_TAIL_MAX_BYTES, read_log_tail, split_lines};
+use pontoon::logfile::{LOG_TAIL_MAX_BYTES, append_rotating, read_log_tail, split_lines};
 use pontoon::term::{printable, printable_bytes};
 
 #[test]
@@ -75,4 +75,47 @@ fn a_tail_short_of_lines_after_a_rotation_continues_into_the_earlier_log() {
     // A log that does not start with the note, as after a relaunch, stands alone.
     fs::write(&path, "four\n").unwrap();
     assert_eq!(read_log_tail(&path, 4).unwrap(), "four\n");
+}
+
+#[test]
+fn entries_appended_from_many_writers_at_once_all_survive_a_rotation() {
+    const WRITERS: usize = 8;
+    const ENTRIES: usize = 200;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("audit.log");
+    let entry = |writer: usize, at: usize| format!("writer {writer} entry {at:04}\n");
+    let total = WRITERS * ENTRIES * entry(0, 0).len();
+    // Past half of everything, so the log is moved aside exactly once: a
+    // second move would replace the first and lose its entries.
+    let max = u64::try_from(total * 6 / 10).unwrap();
+    std::thread::scope(|scope| {
+        for writer in 0..WRITERS {
+            let path = &path;
+            scope.spawn(move || {
+                for at in 0..ENTRIES {
+                    append_rotating(path, entry(writer, at).as_bytes(), max).unwrap();
+                }
+            });
+        }
+    });
+    let earlier = fs::read_to_string(dir.path().join("audit.log.1")).unwrap();
+    let current = fs::read_to_string(&path).unwrap();
+    assert!(
+        u64::try_from(earlier.len()).unwrap() >= max,
+        "{}",
+        earlier.len()
+    );
+    let mut kept: Vec<&str> = earlier.lines().chain(current.lines()).collect();
+    kept.sort_unstable();
+    let mut sent: Vec<String> = (0..WRITERS)
+        .flat_map(|writer| (0..ENTRIES).map(move |at| entry(writer, at)))
+        .collect();
+    sent.sort_unstable();
+    assert_eq!(kept.join("\n") + "\n", sent.concat());
+    // Each writer's entries are in the order it wrote them.
+    for writer in 0..WRITERS {
+        let own = |line: &&str| line.starts_with(&format!("writer {writer} "));
+        let seen: Vec<&str> = earlier.lines().chain(current.lines()).filter(own).collect();
+        assert!(seen.is_sorted(), "writer {writer}");
+    }
 }
