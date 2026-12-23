@@ -160,10 +160,11 @@ pub(crate) fn known_keys(map: &Map, known: &[&str], place: &str, what: &str) -> 
 /// Refuse a key pontoon does not read in any section, rather than ignore it.
 /// Mappings whose keys are the user's own (`environment`, `kernel_args`,
 /// `build.env`) are not checked; sections of the wrong shape are left to the
-/// checks on their shape.
+/// checks on their shape, but for `build`, whose shape is checked here.
 ///
 /// # Errors
-/// The first unknown key, with where it is.
+/// The first unknown key, with where it is, or a `build` that is not
+/// `{env, directory}` with `env` a mapping of scalars.
 pub fn section_keys(
     defaults: &Map,
     networks: &Map,
@@ -172,13 +173,21 @@ pub fn section_keys(
     vsock: &Node,
 ) -> Result<()> {
     known_keys(defaults, &DEFAULTS_KEYS, "defaults", "defaults")?;
-    if let Some(build) = build.as_map() {
-        known_keys(build, &BUILD_KEYS, "build", "build")?;
-        if let Some(directory) = build.get("directory")
-            && directory.as_str().is_none_or(str::is_empty)
-        {
-            bail!("build.directory must be a nonempty path string");
+    match build {
+        Node::Map(build) => {
+            known_keys(build, &BUILD_KEYS, "build", "build")?;
+            if let Some(directory) = build.get("directory")
+                && directory.as_str().is_none_or(str::is_empty)
+            {
+                bail!("build.directory must be a nonempty path string");
+            }
+            build_env(build.get("env"))?;
         }
+        build if build.is_null() => {}
+        other => bail!(
+            "build must be a mapping of env and directory, got {}",
+            other.repr()
+        ),
     }
     if let Some(vsock) = vsock.as_map() {
         known_keys(vsock, &VSOCK_KEYS, "vsock", "vsock")?;
@@ -212,6 +221,30 @@ pub fn section_keys(
                     known_keys(dep_cfg, &DEPENDENCY_KEYS, &place, "a dependency")?;
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+/// `build.env`, when given, is a mapping of names to scalar values, which
+/// layers' `binary` paths interpolate from.
+fn build_env(env: Option<&Node>) -> Result<()> {
+    let vars = match env {
+        None => return Ok(()),
+        Some(env) if env.is_null() => return Ok(()),
+        Some(Node::Map(vars)) => vars,
+        Some(other) => bail!(
+            "build.env must be a mapping of names to values, got {}",
+            other.repr()
+        ),
+    };
+    for (name, value) in vars.iter() {
+        if !matches!(value, Node::Scalar(_)) {
+            bail!(
+                "build.env.{} must be a string, number or boolean, got {}",
+                name.to_text(),
+                value.repr()
+            );
         }
     }
     Ok(())

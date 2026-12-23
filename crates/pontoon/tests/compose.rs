@@ -324,6 +324,37 @@ fn shares_are_refused_for_mounts() {
 fn mounts_validate_read_only_and_reject_unknown_options() -> anyhow::Result<()> {
     let source = tempfile::tempdir()?;
     let config = |options: &str| {
+#[test]
+fn build_is_a_mapping_and_its_env_a_mapping_of_values() {
+    let svc = "services:\n  vm: {layers: [base]}\n";
+    for (build, want) in [
+        (
+            "[1]",
+            "build must be a mapping of env and directory, got [1]",
+        ),
+        (
+            "vm/out",
+            "build must be a mapping of env and directory, got 'vm/out'",
+        ),
+        (
+            "{env: [A=b]}",
+            "build.env must be a mapping of names to values, got ['A=b']",
+        ),
+        (
+            "{env: {A: [b]}}",
+            "build.env.A must be a string, number or boolean, got ['b']",
+        ),
+    ] {
+        let message = error(&format!("build: {build}\n{svc}"));
+        assert_eq!(message, want, "{build}");
+    }
+    for build in ["", "{}", "{env: }", "{env: {A: b, N: 1}}"] {
+        if let Err(error) = load(&format!("build: {build}\n{svc}")) {
+            panic!("{build}: {error:#}");
+        }
+    }
+}
+
         format!(
             "services:\n  vm:\n    layers: [base]\n    mounts:\n      - {{source: '{}', target: /data, {options}}}\n",
             source.path().display()
