@@ -126,18 +126,41 @@ impl Port {
         Ok(Self { fd, sigio })
     }
 
+    /// A port over `fd`, which must be non-blocking, that raises no SIGIO: a
+    /// test's threads do not block the signal, and it would end the process.
+    #[cfg(test)]
+    pub fn without_signals(fd: OwnedFd) -> io::Result<Self> {
+        // SAFETY: a zeroed sigset_t is valid input to sigemptyset, which
+        // initialises it; signalfd reads the mask and returns a new fd or -1.
+        let sig_raw = unsafe {
+            let mut mask: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut mask);
+            libc::signalfd(-1, &mask, libc::SFD_CLOEXEC | libc::SFD_NONBLOCK)
+        };
+        if sig_raw < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: sig_raw is a freshly created fd nothing else owns.
+        let sigio = unsafe { OwnedFd::from_raw_fd(sig_raw) };
+        Ok(Self { fd, sigio })
+    }
+
     pub fn raw(&self) -> RawFd {
         self.fd.as_raw_fd()
     }
 
-    /// Block until a host is connected. A port with no host polls as hung up,
-    /// so this sleeps on SIGIO; the timeout only covers a signal the port never sent.
-    pub fn wait_for_host(&self) -> io::Result<()> {
+    /// Block until a host is connected, and say whether one had to be waited
+    /// for: the host before it has then gone. A port with no host polls as
+    /// hung up, so this sleeps on SIGIO; the timeout only covers a signal the
+    /// port never sent.
+    pub fn wait_for_host(&self) -> io::Result<bool> {
+        let mut waited = false;
         loop {
             let revents = poll_one(self.raw(), libc::POLLIN, 0)?;
             if revents & libc::POLLHUP == 0 {
-                return Ok(());
+                return Ok(waited);
             }
+            waited = true;
             poll_one(self.sigio.as_raw_fd(), libc::POLLIN, 1000)?;
             let mut drain = [0u8; 256];
             while let Some(n) = read_fd(self.sigio.as_raw_fd(), &mut drain)? {
@@ -179,5 +202,51 @@ impl Port {
             io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => Ok(0),
             _ => Err(Hangup),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::{File, OpenOptions};
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    use std::thread;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::testdir::TestDir;
+
+    #[test]
+    fn waiting_for_a_host_says_when_the_one_before_it_has_gone() {
+        // A FIFO's read end polls as a port does: hung up once its writer
+        // closes, and not once another opens it.
+        let dir = TestDir::new();
+        let path = dir.path().join("port");
+        let c_path = CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        let read_end = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&path)
+            .unwrap();
+        let port = Port::without_signals(OwnedFd::from(read_end)).unwrap();
+        let open_host = || OpenOptions::new().write(true).open(&path).unwrap();
+
+        let mut first = open_host();
+        assert!(!port.wait_for_host().unwrap());
+        first.write_all(b"half a frame").unwrap();
+        drop(first);
+
+        let second = thread::scope(|scope| {
+            let host = scope.spawn(|| {
+                thread::sleep(Duration::from_millis(50));
+                open_host()
+            });
+            assert!(port.wait_for_host().unwrap());
+            host.join().unwrap()
+        });
+        assert!(!port.wait_for_host().unwrap());
+        drop::<File>(second);
     }
 }

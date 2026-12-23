@@ -14,6 +14,8 @@ mod port;
 mod proto;
 mod root;
 mod session;
+#[cfg(test)]
+mod testdir;
 mod vsock;
 
 use std::process::ExitCode;
@@ -31,7 +33,12 @@ fn serve(port: &Port) -> std::io::Result<()> {
     // EXEC is only taken from a host that has said HELLO on this connection.
     let mut greeted = false;
     loop {
-        port.wait_for_host()?;
+        if port.wait_for_host()? {
+            // The host that sent what is held, or said HELLO, has gone; the
+            // one connected now starts over.
+            inbuf.clear();
+            greeted = false;
+        }
         let revents = poll_one(port.raw(), libc::POLLIN, -1)?;
         if revents & (libc::POLLHUP | libc::POLLERR) != 0 {
             // Whatever is still queued was sent by a host that has gone.
