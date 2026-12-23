@@ -119,25 +119,36 @@ fn escape(data: &[u8]) -> String {
 }
 
 const ESC: u8 = 0x1b;
+/// The first byte of every C1 control's UTF-8 form.
+const C1_LEAD: u8 = 0xc2;
+/// The second byte of ST's UTF-8 form.
+const C1_ST: u8 = 0x9c;
+/// The second bytes of the UTF-8 forms of DCS, SOS, OSC, PM and APC.
+const C1_STRING_OPENERS: [u8; 5] = [0x90, 0x98, 0x9d, 0x9e, 0x9f];
 
 /// Where [`ConsoleFilter`] is in the stream.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum ConsoleState {
     #[default]
     Text,
+    /// After a [`C1_LEAD`] in text, held back until the next byte tells what it starts.
+    TextLead,
     AfterEsc,
     String,
     StringEsc,
+    /// After a [`C1_LEAD`] in a string.
+    StringLead,
 }
 
 /// Drops control strings from an interactive console's output, across reads.
 ///
 /// OSC, DCS, SOS, PM and APC strings set the title or clipboard, query the
-/// terminal, or pass through it, so none reaches the host's terminal. A
-/// string ends at BEL, ST (ESC \\), CAN or SUB, or at an ESC that starts
-/// another escape. CSI sequences and other escapes pass, so line editing,
-/// colours, cursor position reports (ESC [ 6 n) and full-screen programs in
-/// the guest still work.
+/// terminal, or pass through it, so none reaches the host's terminal, opened
+/// by ESC and a letter or by the one C1 character a UTF-8 terminal takes for
+/// the pair. A string ends at BEL, ST (ESC \\ or its C1 character), CAN or
+/// SUB, or at an ESC that starts another escape. CSI sequences and other
+/// escapes pass, so line editing, colours, cursor position reports
+/// (ESC [ 6 n) and full-screen programs in the guest still work.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ConsoleFilter {
     state: ConsoleState,
@@ -147,37 +158,62 @@ impl ConsoleFilter {
     /// `data` with control strings removed, keeping state for the next read.
     #[must_use]
     pub fn feed(&mut self, data: &[u8]) -> Vec<u8> {
-        if self.state == ConsoleState::Text && !data.contains(&ESC) {
+        if self.state == ConsoleState::Text && !data.iter().any(|b| matches!(*b, ESC | C1_LEAD)) {
             return data.to_vec();
         }
-        let mut out = Vec::with_capacity(data.len());
+        let mut out = Vec::with_capacity(data.len() + 1);
         for &byte in data {
-            if self.state == ConsoleState::StringEsc {
-                if byte == b'\\' {
+            // The byte after an ESC or a C1 lead inside a string, or after a
+            // C1 lead in text, first settles what that one was.
+            match self.state {
+                ConsoleState::StringEsc if byte == b'\\' => {
                     self.state = ConsoleState::Text;
                     continue;
                 }
                 // Any other byte after the ESC starts a new escape.
-                self.state = ConsoleState::AfterEsc;
+                ConsoleState::StringEsc => self.state = ConsoleState::AfterEsc,
+                ConsoleState::StringLead if byte == C1_ST => {
+                    self.state = ConsoleState::Text;
+                    continue;
+                }
+                ConsoleState::StringLead => self.state = ConsoleState::String,
+                ConsoleState::TextLead if C1_STRING_OPENERS.contains(&byte) => {
+                    self.state = ConsoleState::String;
+                    continue;
+                }
+                ConsoleState::TextLead => {
+                    out.push(C1_LEAD);
+                    self.state = ConsoleState::Text;
+                }
+                _ => {}
             }
             match self.state {
                 ConsoleState::Text if byte == ESC => self.state = ConsoleState::AfterEsc,
+                ConsoleState::Text if byte == C1_LEAD => self.state = ConsoleState::TextLead,
                 ConsoleState::Text => out.push(byte),
                 // OSC, DCS, SOS, PM and APC.
                 ConsoleState::AfterEsc if b"]PX^_".contains(&byte) => {
                     self.state = ConsoleState::String;
                 }
                 ConsoleState::AfterEsc if byte == ESC => out.push(ESC),
+                ConsoleState::AfterEsc if byte == C1_LEAD => {
+                    out.push(ESC);
+                    self.state = ConsoleState::TextLead;
+                }
                 ConsoleState::AfterEsc => {
                     out.extend_from_slice(&[ESC, byte]);
                     self.state = ConsoleState::Text;
                 }
                 ConsoleState::String if byte == ESC => self.state = ConsoleState::StringEsc,
+                ConsoleState::String if byte == C1_LEAD => self.state = ConsoleState::StringLead,
                 // BEL ends an OSC; CAN and SUB abort any string.
                 ConsoleState::String if matches!(byte, 0x07 | 0x18 | 0x1a) => {
                     self.state = ConsoleState::Text;
                 }
-                ConsoleState::String | ConsoleState::StringEsc => {}
+                ConsoleState::String
+                | ConsoleState::StringEsc
+                | ConsoleState::StringLead
+                | ConsoleState::TextLead => {}
             }
         }
         out
@@ -330,6 +366,33 @@ mod tests {
         assert_eq!(filter.feed(b"a\x1b]0;tit"), b"a");
         assert_eq!(filter.feed(b"le\r\nmore"), b"");
         assert_eq!(filter.feed(b"\x07z"), b"z");
+    }
+
+    #[test]
+    fn console_drops_strings_opened_by_a_c1_character() {
+        for opener in ['\u{90}', '\u{98}', '\u{9d}', '\u{9e}', '\u{9f}'] {
+            for end in ["\u{9c}", "\x1b\\", "\x18"] {
+                let text = format!("a{opener}52;c;cGF3bmVk{end}b");
+                assert_eq!(console(text.as_bytes()), b"ab", "{text:?}");
+            }
+        }
+        assert_eq!(console("a\u{9d}0;title\x07b".as_bytes()), b"ab");
+        assert_eq!(console("a\x1b]0;title\u{9c}b".as_bytes()), b"ab");
+        assert_eq!(console("a\u{9d}0;t\x1b[6nb".as_bytes()), b"a\x1b[6nb");
+        assert_eq!(console("a\u{9d}0;é©\u{9d}t\u{9c}b".as_bytes()), b"ab");
+    }
+
+    #[test]
+    fn console_passes_text_and_other_controls_that_share_the_c1_lead_byte() {
+        for text in [
+            "caf\u{e9} \u{a9} \u{a0}\u{bf} \u{9b}31m \u{9c} ok",
+            "\x1b\u{a9}\x1b[0m",
+            "\u{a9}\x1b[0m\u{a9}\u{a9}",
+        ] {
+            assert_eq!(console(text.as_bytes()), text.as_bytes(), "{text:?}");
+        }
+        assert_eq!(console(b"a\xc2\xc2\x9d0;t\x07b\xc2z"), b"a\xc2b\xc2z");
+        assert_eq!(console("\x1b\u{9d}0;t\x07x".as_bytes()), b"\x1bx");
     }
 
     #[test]
