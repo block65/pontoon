@@ -631,8 +631,14 @@ fn registry_modified(segment: &Segment) -> Option<SystemTime> {
 }
 
 /// Read an export segment's consumers from its registry: replace the ports
-/// after the first `fixed` with theirs, and return how frames may pass.
-fn load_segment(segment: &Segment, ports: &mut Vec<Port>, fixed: usize) -> Isolation {
+/// after the first `fixed` with theirs, on a network of `mtu`, and return
+/// how frames may pass.
+fn load_segment(
+    segment: &Segment,
+    mtu: Option<u16>,
+    ports: &mut Vec<Port>,
+    fixed: usize,
+) -> Isolation {
     let mut consumers = Vec::new();
     ports.truncate(fixed);
     for (_, record) in crate::attach::read_registry(&segment.registry) {
@@ -643,7 +649,7 @@ fn load_segment(segment: &Segment, ports: &mut Vec<Port>, fixed: usize) -> Isola
         else {
             continue;
         };
-        ports.push(Port::new(address));
+        ports.push(Port::new(address, mtu));
         consumers.push((mac, record.address));
     }
     Isolation::new(segment, consumers)
@@ -768,7 +774,7 @@ fn run(args: &[OsString]) -> Result<()> {
     let mut ports: Vec<Port> = options
         .ports
         .iter()
-        .map(|port| Address::new(port).map(Port::new))
+        .map(|port| Address::new(port).map(|address| Port::new(address, options.mtu)))
         .collect::<Result<_>>()?;
     let mut gateway = options
         .egress
@@ -793,7 +799,7 @@ fn run(args: &[OsString]) -> Result<()> {
     if let Some(segment) = &options.segment {
         on_hangup()?;
         modified = registry_modified(segment);
-        isolation = Some(load_segment(segment, &mut ports, fixed));
+        isolation = Some(load_segment(segment, options.mtu, &mut ports, fixed));
     }
     eprintln!(
         "switch: network {} of project {} up with {} ports",
@@ -838,7 +844,7 @@ fn run(args: &[OsString]) -> Result<()> {
             && (RELOAD.swap(false, Ordering::SeqCst) || registry_modified(segment) != modified)
         {
             modified = registry_modified(segment);
-            isolation = Some(load_segment(segment, &mut ports, fixed));
+            isolation = Some(load_segment(segment, options.mtu, &mut ports, fixed));
             eprintln!("switch: {} attachments", ports.len() - fixed);
         }
         match std::fs::symlink_metadata(&files.socket) {

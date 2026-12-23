@@ -52,6 +52,8 @@ pub const QUEUE_MAX: usize = 8 << 20;
 pub const STALL: Duration = Duration::from_secs(1);
 /// Bytes a flow may send each round when the port is busy: one frame.
 const QUANTUM: usize = 1514;
+/// An Ethernet header's length.
+const ETHERNET_HEADER: usize = 14;
 /// How long a port whose peer is not running waits before connecting again.
 const RECONNECT: Duration = Duration::from_millis(200);
 /// The gateway's stream data queued here at which the gateway is asked for
@@ -110,6 +112,8 @@ enum Sent {
 
 pub struct Port {
     pub address: Address,
+    /// The largest frame the network carries: its MTU and an Ethernet header.
+    frame_max: usize,
     socket: Option<OwnedFd>,
     tried: Option<Instant>,
     flows: HashMap<(Origin, Flow), Queue>,
@@ -128,9 +132,11 @@ pub struct Port {
 }
 
 impl Port {
-    pub fn new(address: Address) -> Self {
+    /// A port at `address` on a network of `mtu` ([`super::gateway::MTU`] if none).
+    pub fn new(address: Address, mtu: Option<u16>) -> Self {
         Self {
             address,
+            frame_max: usize::from(mtu.unwrap_or(super::gateway::MTU)) + ETHERNET_HEADER,
             socket: None,
             tried: None,
             flows: HashMap::new(),
@@ -204,13 +210,14 @@ impl Port {
     }
 
     /// Whether the built-in gateway may send a frame of `gate`'s kind: the
-    /// port takes frames, has room for one, and holds less of the
+    /// port takes frames, has room for the largest the network carries (so
+    /// [`Port::push_from_gateway`] takes whichever comes), and holds less of the
     /// gateway's own than the gate allows, none of its TCP for
     /// [`GATE_AGE`]. Frames from other VMs do not count against a gate:
     /// they cannot be held back, so counting them would stop a VM's
     /// downloads while another VM fills its queue.
     pub fn gate_open(&self, gate: Origin, now: Instant) -> bool {
-        if self.stuck || self.bytes + QUANTUM > QUEUE_MAX {
+        if self.stuck || self.bytes + self.frame_max > QUEUE_MAX {
             return false;
         }
         match gate {
@@ -439,13 +446,52 @@ mod tests {
 
     use super::*;
 
+    /// An IPv4 frame of `length` bytes and `protocol`, to port `flow`.
+    fn frame(protocol: u8, flow: u16, length: usize) -> Vec<u8> {
+        let mut frame = vec![0_u8; length];
+        frame[12..14].copy_from_slice(&[0x08, 0x00]);
+        frame[14] = 0x45;
+        frame[23] = protocol;
+        frame[36..38].copy_from_slice(&flow.to_be_bytes());
+        frame
+    }
+
+    /// A port whose VM's socket, also returned, exists and is never read.
+    fn unread_port(dir: &std::path::Path, mtu: Option<u16>) -> (Port, UnixDatagram) {
+        let path = dir.join("vm.sock");
+        let socket = UnixDatagram::bind(&path).unwrap();
+        (Port::new(Address::new(&path).unwrap(), mtu), socket)
+    }
+
+    #[test]
+    fn a_gate_is_shut_once_the_queue_has_no_room_for_the_networks_largest_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let mtu = 65520;
+        let (mut port, _socket) = unread_port(dir.path(), Some(mtu));
+        let largest = frame(super::super::UDP, 53, usize::from(mtu) + 14);
+        let (now, mut drops) = (Instant::now(), Drops::default());
+        let filler = frame(super::super::UDP, 9, 1514);
+        while port.bytes + largest.len() <= QUEUE_MAX {
+            port.push(&filler, now, &mut drops);
+        }
+        assert!(
+            port.bytes + filler.len() <= QUEUE_MAX,
+            "room for a small frame"
+        );
+
+        let open = port.gate_open(Origin::Switched, now);
+
+        assert!(!port.push_from_gateway(&largest, now, &mut drops));
+        assert!(!open, "the gate was open for a frame the port then refused");
+    }
+
     #[test]
     fn a_vm_found_started_again_is_reported_gone_though_no_frame_was_lost() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("vm.sock");
         let frame = [0x5a_u8; 64];
         let mut drops = Drops::default();
-        let mut port = Port::new(Address::new(&path).unwrap());
+        let mut port = Port::new(Address::new(&path).unwrap(), None);
 
         let first = UnixDatagram::bind(&path).unwrap();
         port.push(&frame, Instant::now(), &mut drops);
