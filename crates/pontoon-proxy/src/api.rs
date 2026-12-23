@@ -21,7 +21,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tracing::warn;
 
-use crate::flows::Flows;
+use crate::flows::{Flows, Subscription};
 
 /// Most of a body sent in one frame.
 const BODY_CHUNK: usize = 256 * 1024;
@@ -52,7 +52,7 @@ struct Session {
     stream: OwnedWriteHalf,
     greeted: bool,
     /// The client's subscription, once it asked for one.
-    events: Option<mpsc::Receiver<Bytes>>,
+    events: Option<Subscription>,
 }
 
 impl Session {
@@ -184,9 +184,9 @@ impl Session {
     }
 
     /// The subscription's next frame; never, without a subscription.
-    async fn event(events: &mut Option<mpsc::Receiver<Bytes>>) -> Option<Bytes> {
+    async fn event(events: &mut Option<Subscription>) -> Option<Bytes> {
         match events {
-            Some(events) => events.recv().await,
+            Some(events) => events.next().await,
             None => std::future::pending().await,
         }
     }

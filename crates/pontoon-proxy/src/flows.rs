@@ -5,7 +5,8 @@
 //! request is never held: its header is recorded as a note naming the binding.
 
 use std::collections::VecDeque;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hyper::HeaderMap;
@@ -15,6 +16,7 @@ use pontoon_proxy_proto::{
     Body, Direction, Flow, Header, Outcome, Progress, ServerMessage, Trimmed, VERSION, Welcome,
     encode, event,
 };
+use prost::Message as _;
 use tokio::sync::mpsc;
 use tracing::warn;
 
@@ -43,6 +45,8 @@ fn bounded(text: &str, sent: usize) -> String {
 }
 /// Events a subscriber may fall behind by before its subscription ends.
 const SUBSCRIBER_BACKLOG: usize = 1024;
+/// Bytes of events a subscriber may fall behind by before its subscription ends.
+const SUBSCRIBER_BACKLOG_BYTES: usize = 4 * 1024 * 1024;
 
 /// `map` as clients see it. Each header in `held` carries a credential the
 /// proxy put there: it is shown as a note naming its binding, never its value.
@@ -94,24 +98,23 @@ struct Held {
     flow: Flow,
     request: Vec<u8>,
     response: Vec<u8>,
-    /// Bytes of headers and bodies held, counted against the budget.
+    /// Bytes held, counted against the budget: [`Self::size`] when last changed.
     cost: usize,
 }
 
 impl Held {
+    /// The bytes this flow holds: itself as it is sent, which counts every
+    /// text in it, the room it takes here, and what is held of its bodies.
+    fn size(&self) -> usize {
+        size_of::<Self>() + self.flow.encoded_len() + self.request.len() + self.response.len()
+    }
+
     fn data_mut(&mut self, direction: Direction) -> (&mut Body, &mut Vec<u8>) {
         match direction {
             Direction::Request => (&mut self.flow.request, &mut self.request),
             Direction::Response => (&mut self.flow.response, &mut self.response),
         }
     }
-}
-
-fn headers_cost(headers: &[Header]) -> usize {
-    headers
-        .iter()
-        .map(|header| header.name.len() + header.value.len())
-        .sum()
 }
 
 fn now_ms() -> u64 {
@@ -128,8 +131,41 @@ struct Store {
     next_id: u64,
     revision: u64,
     cost: usize,
-    /// Each subscriber's queue of frames.
-    subscribers: Vec<mpsc::Sender<Bytes>>,
+    subscribers: Vec<Subscriber>,
+}
+
+/// One subscriber's queue of frames, as the store fills it.
+struct Subscriber {
+    frames: mpsc::Sender<Bytes>,
+    /// Bytes of frames in the queue.
+    queued: Arc<AtomicUsize>,
+}
+
+impl Subscriber {
+    /// Queue `frame`; `false` when the subscriber has gone or fallen too far behind.
+    fn send(&self, frame: &Bytes) -> bool {
+        if self.queued.load(Ordering::Relaxed) + frame.len() > SUBSCRIBER_BACKLOG_BYTES {
+            return false;
+        }
+        // Counted before it is queued, where the subscriber may take it at once.
+        self.queued.fetch_add(frame.len(), Ordering::Relaxed);
+        self.frames.try_send(frame.clone()).is_ok()
+    }
+}
+
+/// Every event from when it was asked for, each a frame ready to send.
+pub struct Subscription {
+    frames: mpsc::Receiver<Bytes>,
+    queued: Arc<AtomicUsize>,
+}
+
+impl Subscription {
+    /// The next frame; `None` once the subscriber fell too far behind.
+    pub async fn next(&mut self) -> Option<Bytes> {
+        let frame = self.frames.recv().await?;
+        self.queued.fetch_sub(frame.len(), Ordering::Relaxed);
+        Some(frame)
+    }
 }
 
 impl Store {
@@ -142,8 +178,8 @@ impl Store {
     }
 
     /// Send `kind` to every subscriber. One that has gone, or fallen
-    /// [`SUBSCRIBER_BACKLOG`] behind, is dropped: its queue closes, and its
-    /// connection tells it that it lagged.
+    /// [`SUBSCRIBER_BACKLOG`] events or [`SUBSCRIBER_BACKLOG_BYTES`] behind,
+    /// is dropped: its queue closes, and its connection tells it that it lagged.
     fn publish(&mut self, kind: impl FnOnce() -> event::Kind) {
         if self.subscribers.is_empty() {
             return;
@@ -152,7 +188,7 @@ impl Store {
             Ok(frame) => {
                 let frame = Bytes::from(frame);
                 self.subscribers
-                    .retain(|subscriber| subscriber.try_send(frame.clone()).is_ok());
+                    .retain(|subscriber| subscriber.send(&frame));
             }
             Err(error) => warn!(%error, "a flow event does not fit a frame"),
         }
@@ -166,6 +202,7 @@ impl Store {
         let before = held.cost;
         change(held);
         held.flow.revision = revision;
+        held.cost = held.size();
         let (after, flow) = (held.cost, held.flow.clone());
         self.cost = self.cost - before + after;
         self.publish(|| event::Kind::Flow(Box::new(flow)));
@@ -235,7 +272,6 @@ impl Flows {
         store.revision += 1;
         let id = store.next_id;
         store.next_id += 1;
-        let cost = headers_cost(&record.headers);
         let flow = Flow {
             id,
             revision: store.revision,
@@ -259,13 +295,15 @@ impl Flows {
             response: Body::default(),
         };
         let announced = flow.clone();
-        store.cost += cost;
-        store.flows.push_back(Held {
+        let mut held = Held {
             flow,
             request: Vec::new(),
             response: Vec::new(),
-            cost,
-        });
+            cost: 0,
+        };
+        held.cost = held.size();
+        store.cost += held.cost;
+        store.flows.push_back(held);
         store.publish(|| event::Kind::Flow(Box::new(announced)));
         store.trim(self.budget);
         id
@@ -275,7 +313,6 @@ impl Flows {
     pub fn responded(&self, id: u64, status: u16, headers: Vec<Header>, elapsed_ms: u64) {
         let mut store = self.store();
         store.update(id, |held| {
-            held.cost += headers_cost(&headers);
             held.flow.status = Some(u32::from(status));
             held.flow.response_headers = headers;
             held.flow.elapsed_ms = Some(elapsed_ms);
@@ -285,10 +322,12 @@ impl Flows {
 
     /// Flow `id` got no answer from upstream.
     pub fn failed(&self, id: u64, error: &str) {
-        self.store().update(id, |held| {
+        let mut store = self.store();
+        store.update(id, |held| {
             held.flow.error = Some(bounded(error, error.len()));
             held.flow.ended_ms = Some(now_ms());
         });
+        store.trim(self.budget);
     }
 
     /// More of one of flow `id`'s bodies passed through.
@@ -350,13 +389,20 @@ impl Flows {
         Some(Bytes::copy_from_slice(held.data_mut(direction).1))
     }
 
-    /// Every event from now on, each a frame ready to send. The queue closes
-    /// when the subscriber falls too far behind.
+    /// Every event from now on. The subscription ends when the subscriber
+    /// falls too far behind.
     #[must_use]
-    pub fn subscribe(&self) -> mpsc::Receiver<Bytes> {
+    pub fn subscribe(&self) -> Subscription {
         let (sender, receiver) = mpsc::channel(SUBSCRIBER_BACKLOG);
-        self.store().subscribers.push(sender);
-        receiver
+        let queued = Arc::new(AtomicUsize::new(0));
+        self.store().subscribers.push(Subscriber {
+            frames: sender,
+            queued: Arc::clone(&queued),
+        });
+        Subscription {
+            frames: receiver,
+            queued,
+        }
     }
 }
 
@@ -400,7 +446,8 @@ mod tests {
     fn the_oldest_flows_go_when_the_budget_is_spent() {
         let flows = Flows::new(BUDGET_MIN, true);
         let ident = Ident::default();
-        let chunk = vec![0_u8; BODY_MAX];
+        // A flow with this body, and all else it holds, is a quarter of the budget.
+        let chunk = vec![0_u8; BODY_MAX - 1024];
         let ids: Vec<u64> = (0..6)
             .map(|_| {
                 let id = flows.open(record(&ident));
@@ -414,6 +461,48 @@ mod tests {
             assert!(flows.body(*id, Direction::Request).is_some(), "flow {id}");
         }
         assert!(flows.store().cost <= BUDGET_MIN);
+    }
+
+    #[test]
+    fn long_paths_and_errors_are_counted_against_the_budget() {
+        let flows = Flows::new(BUDGET_MIN, false);
+        let ident = Ident::default();
+        let long = "p".repeat(TEXT_MAX);
+        // Twice the budget, in what is not a header or a body.
+        for _ in 0..BUDGET_MIN / TEXT_MAX {
+            let id = flows.open(Record {
+                path: Some(&long),
+                ..record(&ident)
+            });
+            flows.failed(id, &long);
+        }
+        let held: usize = flows.list().iter().map(Flow::encoded_len).sum();
+        assert!(held <= BUDGET_MIN, "{held} bytes held");
+        assert!(flows.store().cost >= held);
+    }
+
+    #[test]
+    fn a_subscriber_is_dropped_before_its_unread_events_outgrow_their_bytes() {
+        let flows = Flows::new(BUDGET_MIN, false);
+        let ident = Ident::default();
+        let mut subscription = flows.subscribe();
+        let long = "p".repeat(TEXT_MAX);
+        // Fewer events than a subscriber may fall behind by, of more bytes.
+        let events = SUBSCRIBER_BACKLOG / 2;
+        assert!(events * TEXT_MAX > SUBSCRIBER_BACKLOG_BYTES);
+        for _ in 0..events {
+            flows.open(Record {
+                path: Some(&long),
+                ..record(&ident)
+            });
+        }
+        let mut queued = 0;
+        while let Ok(frame) = subscription.frames.try_recv() {
+            queued += frame.len();
+        }
+        assert!(queued <= SUBSCRIBER_BACKLOG_BYTES, "{queued} bytes queued");
+        assert!(queued > SUBSCRIBER_BACKLOG_BYTES - 2 * TEXT_MAX);
+        assert!(subscription.frames.is_closed(), "the subscriber was kept");
     }
 
     #[test]
