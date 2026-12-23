@@ -87,12 +87,19 @@ impl FakeSys {
         let dir = self.path().join(name);
         fs::create_dir(&dir).unwrap();
         fs::write(dir.join("ifalias"), format!("{alias}\n")).unwrap();
+        fs::write(dir.join("flags"), "0x1003\n").unwrap();
         if let Some(master) = master {
             std::os::unix::fs::symlink(format!("../{master}"), dir.join("master")).unwrap();
         }
         if is_bridge {
             fs::create_dir(dir.join("bridge")).unwrap();
         }
+        self
+    }
+
+    /// Take interface `name` down, as one made and never brought up is.
+    fn set_down(&self, name: &str) -> &Self {
+        fs::write(self.path().join(name).join("flags"), "0x1002\n").unwrap();
         self
     }
 }
@@ -216,7 +223,8 @@ fn egress_bridge_and_taps_lose_ipv6_and_keep_254() {
     let ours = topology.project.alias();
     sys.add(&br, &ours, None, true)
         .add(&tap_of(&name, "vm", 0), &ours, Some(&br), false);
-    let again = plan_up(&topology.project, sys.path(), &[], 1000).unwrap();
+    let addresses = [(br.clone(), Cidr::parse("10.9.6.254/24").unwrap())];
+    let again = plan_up(&topology.project, sys.path(), &addresses, 1000).unwrap();
     assert_eq!(
         again,
         [
@@ -290,8 +298,86 @@ fn network_up_moves_an_existing_tap_to_its_bridge() {
         .add("pbxxxx-dmz", &ours, None, true)
         .add(&tap_of(&name, "a", 0), &ours, Some(&br), false)
         .add(&tap_of(&name, "b", 0), &ours, Some("pbxxxx-dmz"), false);
-    let steps = plan_up(&topology.project, sys.path(), &[], 0).unwrap();
+    let addresses = [(br.clone(), Cidr::parse("10.9.5.254/24").unwrap())];
+    let steps = plan_up(&topology.project, sys.path(), &addresses, 0).unwrap();
     assert_eq!(steps, [Step::SetMaster(tap_of(&name, "b", 0), br)]);
+}
+
+#[test]
+fn network_up_finishes_interfaces_an_earlier_run_left_half_made() {
+    let name = random_project();
+    let topology = Topology::new(
+        &name,
+        "\
+networks:
+  lan: {host: true, subnet: 10.9.12.0/24, internal: true}
+  wan: {host: true, subnet: 10.9.13.0/24}
+services:
+  vm:
+    layers: [base]
+    networks: {lan: {}, wan: {}}
+",
+    );
+    let ours = topology.project.alias();
+    let (lan, wan) = (bridge(&name, "lan"), bridge(&name, "wan"));
+    let (first_tap, second_tap) = (tap_of(&name, "vm", 0), tap_of(&name, "vm", 1));
+    let host = Cidr::parse("10.9.13.254/24").unwrap();
+    let sys = FakeSys::new();
+    // Each as a run that died after marking it left it: down, no address, on no bridge.
+    sys.add(&lan, &ours, None, true)
+        .add(&wan, &ours, None, true)
+        .add(&first_tap, &ours, None, false)
+        .add(&second_tap, &ours, Some(&wan), false);
+    for iface in [&lan, &wan, &first_tap, &second_tap] {
+        sys.set_down(iface);
+    }
+    let steps = plan_up(&topology.project, sys.path(), &[], 0).unwrap();
+    assert_eq!(
+        steps,
+        [
+            Step::DisableIpv6(lan.clone()),
+            Step::Up(lan.clone()),
+            Step::Up(wan.clone()),
+            Step::AddAddress(wan.clone(), host),
+            Step::DisableIpv6(first_tap.clone()),
+            Step::SetMaster(first_tap.clone(), lan.clone()),
+            Step::Up(first_tap.clone()),
+            Step::Up(second_tap.clone()),
+        ]
+    );
+
+    // Up but for the address: only the address is added.
+    for iface in [&lan, &wan, &first_tap, &second_tap] {
+        fs::write(sys.path().join(iface).join("flags"), "0x1003\n").unwrap();
+    }
+    fs::remove_file(sys.path().join(&first_tap).join("master")).ok();
+    std::os::unix::fs::symlink(
+        format!("../{lan}"),
+        sys.path().join(&first_tap).join("master"),
+    )
+    .unwrap();
+    assert_eq!(
+        plan_up(&topology.project, sys.path(), &[], 0).unwrap(),
+        [Step::AddAddress(wan.clone(), host)]
+    );
+    // Finished, `network up` changes nothing.
+    assert_eq!(
+        plan_up(&topology.project, sys.path(), &[(wan, host)], 0).unwrap(),
+        []
+    );
+}
+
+#[test]
+fn a_half_made_bridge_is_not_given_a_subnet_routed_elsewhere() {
+    let name = random_project();
+    let topology = Topology::new(&name, TWO_ON_LAN);
+    let sys = FakeSys::new();
+    sys.add(&bridge(&name, "lan"), &topology.project.alias(), None, true);
+    let addresses = [("br-lan".to_owned(), Cidr::parse("10.9.5.1/24").unwrap())];
+    let error = plan_up(&topology.project, sys.path(), &addresses, 0)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("br-lan: 10.9.5.1/24"), "{error}");
 }
 
 #[test]
@@ -705,6 +791,56 @@ dump down
     assert!(!down.values().any(|seen| seen.alias == ours), "{output}");
     assert_eq!(down["pbffff-other"].alias, other_alias, "{output}");
     assert!(down.contains_key("lo"));
+}
+
+#[test]
+fn network_up_for_real_finishes_what_an_earlier_run_left_half_made() {
+    let name = random_project();
+    let topology = Topology::new(&name, &routed("lan: {}, wan: {}"));
+    let ours = topology.project.alias();
+    let (lan, wan) = (bridge(&name, "lan"), bridge(&name, "wan"));
+    let (router_0, router_1) = (tap_of(&name, "router", 0), tap_of(&name, "router", 1));
+    // As a run that died midway leaves them: made and marked, and no more.
+    let script = format!(
+        r#"
+F={compose}; P={name}
+for br in {lan} {wan}; do
+  ip link add "$br" type bridge
+  ip link set dev "$br" alias '{ours}'
+done
+for tap in {router_0} {router_1}; do
+  ip tuntap add dev "$tap" mode tap user 0
+  ip link set dev "$tap" alias '{ours}'
+done
+dump before
+"$PONTOON" -f "$F" -p "$P" network up
+dump after
+"$PONTOON" -f "$F" -p "$P" network up 2>&1 | sed 's/^/again: /'
+"#,
+        compose = topology.compose().display(),
+    );
+    let output = in_netns(&script);
+    let dumps = parse_dump(&output);
+    assert!(!dumps["before"][&wan].up, "{output}");
+    let after = &dumps["after"];
+    for (iface, master, internal) in [
+        (&lan, "", true),
+        (&wan, "", false),
+        (&router_0, lan.as_str(), true),
+        (&router_1, wan.as_str(), false),
+    ] {
+        let seen = &after[iface];
+        assert!(seen.up, "{iface} down\n{output}");
+        assert_eq!(seen.master, master, "{iface}\n{output}");
+        assert_eq!(seen.ipv6_disabled, internal, "{iface}\n{output}");
+    }
+    assert_eq!(after[&wan].addresses, ["10.9.8.254/24"], "{output}");
+    assert!(after[&lan].addresses.is_empty(), "{output}");
+    assert!(!output.contains("again: network up: moved"), "{output}");
+    assert!(
+        output.contains("again: network up: bridges and TAPs ready"),
+        "{output}"
+    );
 }
 
 #[test]

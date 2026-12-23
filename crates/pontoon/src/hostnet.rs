@@ -22,6 +22,11 @@ use crate::yaml::{Node, repr_str};
 /// Where the kernel lists the host's interfaces.
 pub const SYS_CLASS_NET: &str = "/sys/class/net";
 
+/// The bit of an interface's sysfs `flags` set once it has been brought up.
+// REASON: IFF_UP is 1, which fits either sign.
+#[allow(clippy::cast_sign_loss)]
+const IFF_UP: u32 = libc::IFF_UP as u32;
+
 /// An interface as sysfs shows it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Iface {
@@ -33,6 +38,8 @@ pub struct Iface {
     pub master: Option<String>,
     /// Whether it is a bridge.
     pub bridge: bool,
+    /// Whether it has been brought up.
+    pub up: bool,
 }
 
 impl Iface {
@@ -47,11 +54,15 @@ impl Iface {
         let master = std::fs::read_link(dir.join("master"))
             .ok()
             .and_then(|link| Some(link.file_name()?.to_string_lossy().into_owned()));
+        let flags = std::fs::read_to_string(dir.join("flags"))
+            .ok()
+            .and_then(|flags| u32::from_str_radix(flags.trim().trim_start_matches("0x"), 16).ok());
         Some(Self {
             name: name.to_owned(),
             alias: alias.trim_end_matches('\n').to_owned(),
             master,
             bridge: dir.join("bridge").is_dir(),
+            up: flags.is_some_and(|flags| flags & IFF_UP != 0),
         })
     }
 
@@ -337,7 +348,7 @@ pub fn check(project: &Project, vms: &[String], sys: &Path) -> Result<()> {
     if let Some(error) = foreign(project, sys) {
         return Err(error);
     }
-    // TAP names are positional, so reordering services can leave a TAP on another network's bridge.
+    // A TAP's name carries its interface's place in its VM's networks, so reordering them can leave it on another network's bridge.
     let misplaced: Vec<String> = taps
         .iter()
         .filter_map(|tap| {
@@ -375,6 +386,8 @@ pub enum Step {
     Up(String),
     /// Give an interface an address.
     AddAddress(String, Cidr),
+    /// Remove an interface just created that could not be marked as the project's.
+    Remove(String),
 }
 
 impl fmt::Display for Step {
@@ -387,17 +400,22 @@ impl fmt::Display for Step {
             Self::SetMaster(name, master) => write!(f, "attach {name} to {master}"),
             Self::Up(name) => write!(f, "bring {name} up"),
             Self::AddAddress(name, cidr) => write!(f, "add {cidr} to {name}"),
+            Self::Remove(name) => write!(f, "remove {name}"),
         }
     }
 }
 
-/// What `network up` does to the host as `ifaces` and `addresses` show it, TAPs owned by `owner`.
+/// What `network up` does to the host as `sys` and `addresses` show it, TAPs owned by `owner`.
 ///
 /// Every check comes before any change, so a refusal leaves the host untouched.
+/// An interface of the project's that a run which died midway left down, off
+/// its bridge or without its address gets the steps it lacks; a finished one
+/// gets none.
 ///
 /// # Errors
-/// An interface with this project's name belongs to something else, or a new
-/// bridge's subnet is unusable or already routed on the host.
+/// An interface with this project's name belongs to something else, or the
+/// subnet of a bridge without its address is unusable or already routed on
+/// the host.
 pub fn plan_up(
     project: &Project,
     sys: &Path,
@@ -414,23 +432,25 @@ pub fn plan_up(
     // switched off before they come up, so no link-local address appears.
     let bridges = bridges(project);
     for bridge in &bridges {
-        if sys.join(&bridge.name).exists() {
-            // A network given egress after its bridge was made loses IPv6 now.
-            if bridge.egress {
-                steps.push(Step::DisableIpv6(bridge.name.clone()));
-            }
-            continue;
-        }
+        let existing = Iface::read(sys, &bridge.name);
+        let has_address = addresses.iter().any(|(iface, _)| *iface == bridge.name);
         let host_address = match (&bridge.subnet, bridge.internal) {
-            (Some(subnet), false) => Some(host_address(bridge, subnet, addresses)?),
+            (Some(subnet), false) if !has_address => Some(host_address(bridge, subnet, addresses)?),
             _ => None,
         };
-        steps.push(Step::CreateBridge(bridge.name.clone()));
-        steps.push(Step::SetAlias(bridge.name.clone(), alias.clone()));
-        if bridge.no_ipv6() {
+        if existing.is_none() {
+            steps.push(Step::CreateBridge(bridge.name.clone()));
+            steps.push(Step::SetAlias(bridge.name.clone(), alias.clone()));
+        }
+        // An interface that is up had its IPv6 switched off before it came
+        // up; a network given egress after its bridge was made loses IPv6 now.
+        let up = existing.as_ref().is_some_and(|iface| iface.up);
+        if (!up && bridge.no_ipv6()) || (existing.is_some() && bridge.egress) {
             steps.push(Step::DisableIpv6(bridge.name.clone()));
         }
-        steps.push(Step::Up(bridge.name.clone()));
+        if !up {
+            steps.push(Step::Up(bridge.name.clone()));
+        }
         if let Some(cidr) = host_address {
             steps.push(Step::AddAddress(bridge.name.clone(), cidr));
         }
@@ -439,29 +459,28 @@ pub fn plan_up(
         let egress = bridges
             .iter()
             .any(|bridge| bridge.egress && bridge.name == tap.bridge);
-        if egress && sys.join(&tap.name).exists() {
+        let existing = Iface::read(sys, &tap.name);
+        if existing.is_none() {
+            steps.push(Step::CreateTap(tap.name.clone(), owner));
+            steps.push(Step::SetAlias(tap.name.clone(), alias.clone()));
+        }
+        let up = existing.as_ref().is_some_and(|iface| iface.up);
+        if (!up && tap.no_ipv6) || (existing.is_some() && egress) {
             steps.push(Step::DisableIpv6(tap.name.clone()));
         }
-        match Iface::read(sys, &tap.name) {
-            None => {
-                steps.push(Step::CreateTap(tap.name.clone(), owner));
-                steps.push(Step::SetAlias(tap.name.clone(), alias.clone()));
-                if tap.no_ipv6 {
-                    steps.push(Step::DisableIpv6(tap.name.clone()));
-                }
-                steps.push(Step::SetMaster(tap.name.clone(), tap.bridge));
-                steps.push(Step::Up(tap.name));
-            }
-            Some(iface) if iface.master.as_deref() != Some(tap.bridge.as_str()) => {
-                steps.push(Step::SetMaster(tap.name, tap.bridge));
-            }
-            Some(_) => {}
+        let on_bridge =
+            existing.is_some_and(|iface| iface.master.as_deref() == Some(tap.bridge.as_str()));
+        if !on_bridge {
+            steps.push(Step::SetMaster(tap.name.clone(), tap.bridge));
+        }
+        if !up {
+            steps.push(Step::Up(tap.name));
         }
     }
     Ok(steps)
 }
 
-/// The host's address on a new, non-internal bridge, refusing a subnet routed elsewhere on the host.
+/// The host's address on a non-internal bridge that has none, refusing a subnet routed elsewhere on the host.
 fn host_address(bridge: &Bridge, subnet: &str, addresses: &[(String, Cidr)]) -> Result<Cidr> {
     let network = repr_str(&bridge.network);
     let cidr = Cidr::parse(subnet).ok_or_else(|| {
@@ -548,32 +567,28 @@ fn apply(netlink: &mut Netlink, step: &Step) -> io::Result<()> {
             cidr.address,
             cidr.prefix,
         )),
+        Step::Remove(name) => netlink.execute(&Request::delete_link(name)),
     }
 }
 
-/// An error from a change to the host, saying so when the cause is missing privilege.
-fn refused(what: &dyn fmt::Display, error: &io::Error) -> anyhow::Error {
-    if matches!(error.raw_os_error(), Some(libc::EPERM | libc::EACCES)) {
-        anyhow!("cannot {what}: {error} — network setup requires root; run with sudo")
-    } else {
-        anyhow!("cannot {what}: {error}")
-    }
-}
-
-/// `pontoon network up`: create the project's bridges and TAPs, TAPs owned by
-/// `owner`, and move TAPs back to their bridges; with `iptables`, set up
-/// egress as [`crate::egress`] describes. Status goes to `status`.
+/// Make each of `steps` with `apply`, reporting what was created or moved to `status`.
 ///
 /// # Errors
-/// A refusal from [`plan_up`], or the kernel or iptables refusing a change.
-pub fn up(project: &Project, owner: u32, iptables: bool, status: &mut impl Write) -> Result<()> {
-    let sys = Path::new(SYS_CLASS_NET);
-    let mut netlink = Netlink::open().context("cannot open a netlink socket")?;
-    let addresses = host_addresses(&mut netlink)?;
-    let steps = plan_up(project, sys, &addresses, owner)?;
+/// The first step refused. A new interface refused its alias is removed
+/// first: left unmarked, every later run would take it for someone else's.
+fn carry_out(
+    steps: &[Step],
+    apply: &mut dyn FnMut(&Step) -> io::Result<()>,
+    status: &mut impl Write,
+) -> Result<()> {
     let mut created = Vec::new();
-    for step in &steps {
-        apply(&mut netlink, step).map_err(|error| refused(step, &error))?;
+    for step in steps {
+        if let Err(error) = apply(step) {
+            if let Step::SetAlias(name, _) = step {
+                let _ = apply(&Step::Remove(name.clone()));
+            }
+            return Err(refused(step, &error));
+        }
         match step {
             Step::CreateBridge(name) => writeln!(status, "network up: created bridge {name}")?,
             Step::CreateTap(name, _) => {
@@ -586,6 +601,30 @@ pub fn up(project: &Project, owner: u32, iptables: bool, status: &mut impl Write
             _ => {}
         }
     }
+    Ok(())
+}
+
+/// An error from a change to the host, saying so when the cause is missing privilege.
+fn refused(what: &dyn fmt::Display, error: &io::Error) -> anyhow::Error {
+    if matches!(error.raw_os_error(), Some(libc::EPERM | libc::EACCES)) {
+        anyhow!("cannot {what}: {error} — network setup requires root; run with sudo")
+    } else {
+        anyhow!("cannot {what}: {error}")
+    }
+}
+
+/// `pontoon network up`: create the project's bridges and TAPs, TAPs owned by
+/// `owner`, move TAPs back to their bridges and finish any left half-made; with `iptables`, set up
+/// egress as [`crate::egress`] describes. Status goes to `status`.
+///
+/// # Errors
+/// A refusal from [`plan_up`], or the kernel or iptables refusing a change.
+pub fn up(project: &Project, owner: u32, iptables: bool, status: &mut impl Write) -> Result<()> {
+    let sys = Path::new(SYS_CLASS_NET);
+    let mut netlink = Netlink::open().context("cannot open a netlink socket")?;
+    let addresses = host_addresses(&mut netlink)?;
+    let steps = plan_up(project, sys, &addresses, owner)?;
+    carry_out(&steps, &mut |step| apply(&mut netlink, step), status)?;
     writeln!(status, "network up: bridges and TAPs ready")?;
     if iptables {
         egress_up(project, sys, &addresses, status)?;
@@ -735,6 +774,35 @@ mod tests {
             .into_iter()
             .cloned()
             .collect()
+    }
+
+    #[test]
+    fn an_interface_refused_its_alias_is_removed_and_nothing_follows() {
+        let alias = "pontoon p /x/pontoon.yml".to_owned();
+        let steps = [
+            Step::CreateBridge("pbabcd-lan".to_owned()),
+            Step::SetAlias("pbabcd-lan".to_owned(), alias),
+            Step::Up("pbabcd-lan".to_owned()),
+        ];
+        let mut applied = Vec::new();
+        let error = carry_out(
+            &steps,
+            &mut |step| {
+                applied.push(step.clone());
+                match step {
+                    Step::SetAlias(..) => Err(io::Error::from_raw_os_error(libc::ENOMEM)),
+                    _ => Ok(()),
+                }
+            },
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("set the alias"), "{error}");
+        assert_eq!(
+            applied[2..],
+            [Step::Remove("pbabcd-lan".to_owned())],
+            "{applied:#?}"
+        );
     }
 
     #[test]
