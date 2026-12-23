@@ -26,22 +26,51 @@ pub const BODY_MAX: usize = 2 * 1024 * 1024;
 pub const BUDGET_MIN: usize = 4 * BODY_MAX;
 /// Most flows held, whatever they cost.
 const FLOWS_MAX: usize = 5000;
+/// Most of one method, host, path, error or header value held. With
+/// [`HEADERS_MAX`] it keeps a flow well inside one frame of the protocol.
+const TEXT_MAX: usize = 16 * 1024;
+/// Most of one message's headers held, names and values together.
+const HEADERS_MAX: usize = 64 * 1024;
+
+/// `text` as it is held: whole, or its first [`TEXT_MAX`] bytes and a note of
+/// the `sent` bytes it stands for.
+fn bounded(text: &str, sent: usize) -> String {
+    if text.len() <= TEXT_MAX {
+        return text.to_owned();
+    }
+    let kept = &text[..text.floor_char_boundary(TEXT_MAX)];
+    format!("{kept}… ({sent} bytes, the rest not held)")
+}
 /// Events a subscriber may fall behind by before its subscription ends.
 const SUBSCRIBER_BACKLOG: usize = 1024;
 
 /// `map` as clients see it. Each header in `held` carries a credential the
 /// proxy put there: it is shown as a note naming its binding, never its value.
+/// A value longer than [`TEXT_MAX`] is cut, and the headers past
+/// [`HEADERS_MAX`] are left out, each with a note saying so.
 #[must_use]
 pub fn headers(map: &HeaderMap, held: &[(HeaderName, String)]) -> Vec<Header> {
-    map.iter()
-        .map(|(name, value)| Header {
+    let mut shown = Vec::new();
+    let mut bytes = 0;
+    for (name, value) in map {
+        let value = held.iter().find(|(header, _)| header == name).map_or_else(
+            || bounded(&String::from_utf8_lossy(value.as_bytes()), value.len()),
+            |(_, binding)| format!("(credential {binding}, held by the proxy)"),
+        );
+        bytes += name.as_str().len() + value.len();
+        if bytes > HEADERS_MAX {
+            shown.push(Header {
+                name: "(not held)".to_owned(),
+                value: format!("{} more headers", map.len() - shown.len()),
+            });
+            break;
+        }
+        shown.push(Header {
             name: name.as_str().to_owned(),
-            value: held.iter().find(|(header, _)| header == name).map_or_else(
-                || String::from_utf8_lossy(value.as_bytes()).into_owned(),
-                |(_, binding)| format!("(credential {binding}, held by the proxy)"),
-            ),
-        })
-        .collect()
+            value,
+        });
+    }
+    shown
 }
 
 /// A request as it enters the store: forwarded, or refused with `denied`.
@@ -215,11 +244,11 @@ impl Flows {
             log_flow_id: record.flow_id,
             attachment: record.ident.attachment.clone(),
             consumer: record.ident.consumer.clone(),
-            method: record.method.to_owned(),
+            method: bounded(record.method, record.method.len()),
             scheme: record.scheme.map(str::to_owned),
-            host: record.host.map(str::to_owned),
+            host: record.host.map(|host| bounded(host, host.len())),
             port: record.port.map(u32::from),
-            path: record.path.map(str::to_owned),
+            path: record.path.map(|path| bounded(path, path.len())),
             request_headers: record.headers,
             status: record.denied.map(|(status, _)| u32::from(status)),
             response_headers: Vec::new(),
@@ -255,9 +284,9 @@ impl Flows {
     }
 
     /// Flow `id` got no answer from upstream.
-    pub fn failed(&self, id: u64, error: String) {
+    pub fn failed(&self, id: u64, error: &str) {
         self.store().update(id, |held| {
-            held.flow.error = Some(error);
+            held.flow.error = Some(bounded(error, error.len()));
             held.flow.ended_ms = Some(now_ms());
         });
     }
@@ -333,6 +362,8 @@ impl Flows {
 
 #[cfg(test)]
 mod tests {
+    use pontoon_proxy_proto::FRAME_MAX;
+
     use super::*;
 
     fn record(ident: &Ident) -> Record<'_> {
@@ -394,6 +425,48 @@ mod tests {
         let held = flows.body(id, Direction::Request).map(|body| body.len());
         assert_eq!(held, Some(0));
         assert_eq!(flows.get(id).expect("the flow").request.size, 6);
+    }
+
+    #[test]
+    fn a_flow_longer_than_a_frame_is_held_cut_short_and_says_so() {
+        let flows = Flows::new(BUDGET_MIN, true);
+        let ident = Ident::default();
+        let long = format!("/{}", "é".repeat(FRAME_MAX));
+        let mut map = HeaderMap::new();
+        for index in 0..100 {
+            let value = "v".repeat(TEXT_MAX / 2);
+            map.insert(
+                HeaderName::from_bytes(format!("x-{index}").as_bytes()).expect("name"),
+                value.parse().expect("value"),
+            );
+        }
+        let id = flows.open(Record {
+            method: &long,
+            host: Some(&long),
+            path: Some(&long),
+            headers: headers(&map, &[]),
+            ..record(&ident)
+        });
+        flows.responded(id, 200, headers(&map, &[]), 1);
+        flows.failed(id, &long);
+        let flow = flows.get(id).expect("the flow");
+        let event = ServerMessage::event(event::Kind::Flow(Box::new(flow.clone())));
+        assert!(encode(&event).is_ok(), "the flow does not fit a frame");
+        let note = format!("… ({} bytes, the rest not held)", long.len());
+        for text in [Some(&flow.method), flow.host.as_ref(), flow.path.as_ref()] {
+            let text = text.expect("held");
+            assert!(text.starts_with("/éé") && text.ends_with(&note), "{text}");
+        }
+        assert!(flow.error.expect("the error").ends_with(&note));
+        for shown in [&flow.request_headers, &flow.response_headers] {
+            let last = shown.last().expect("headers");
+            assert_eq!(last.name, "(not held)");
+            assert_eq!(
+                last.value,
+                format!("{} more headers", map.len() + 1 - shown.len())
+            );
+            assert_eq!(shown[0].value, "v".repeat(TEXT_MAX / 2));
+        }
     }
 
     #[test]

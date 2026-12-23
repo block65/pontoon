@@ -1191,6 +1191,86 @@ fn a_long_body_and_many_flows_cross_in_several_frames() -> Result<()> {
 }
 
 #[test]
+fn a_header_too_long_to_tell_is_forwarded_whole_and_told_cut_short() -> Result<()> {
+    install_provider();
+    let dir = tempfile::tempdir()?;
+    let upstream = TcpListener::bind("127.0.0.1:0")?;
+    let upstream_port = upstream.local_addr()?.port();
+    let proxy = Proxy::start(dir.path(), None)?;
+    proxy.register(
+        CONSUMER_A,
+        &registration("wide", &json!([])),
+        &BTreeMap::new(),
+    )?;
+    // Bytes that are not UTF-8, each three bytes long once shown as text:
+    // together more than one frame of the flow protocol carries.
+    let wide = vec![0xff_u8; 380_000];
+    let marker = token()?;
+    let server = std::thread::spawn(move || -> Result<Vec<u8>> {
+        let (mut socket, _) = upstream.accept()?;
+        socket.set_read_timeout(Some(TIMEOUT))?;
+        let mut head = Vec::new();
+        let mut chunk = [0_u8; 4096];
+        while !head.ends_with(b"\r\n\r\n") {
+            let read = socket.read(&mut chunk)?;
+            ensure!(read > 0, "the request ended inside its head");
+            head.extend_from_slice(&chunk[..read]);
+        }
+        socket.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")?;
+        Ok(head)
+    });
+    let mut follower = flow_client(&proxy)?;
+    follower.subscribe()?;
+    let mut client = connect_from(CONSUMER_A, proxy.address)?;
+    write!(
+        client,
+        "GET http://127.0.0.1:{upstream_port}/wide HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Wide: "
+    )?;
+    client.write_all(&wide)?;
+    write!(
+        client,
+        "\r\nX-Marker: {marker}\r\nConnection: close\r\n\r\n"
+    )?;
+    let mut response = String::new();
+    client.read_to_string(&mut response)?;
+    ensure!(response.starts_with("HTTP/1.1 204"), "{response}");
+    let head = server
+        .join()
+        .map_err(|_| anyhow::anyhow!("upstream panicked"))??;
+    ensure!(
+        head.windows(wide.len()).any(|window| window == wide),
+        "the header did not reach the upstream whole"
+    );
+
+    let value = |flow: &Flow, name: &str| {
+        flow.request_headers
+            .iter()
+            .find(|header| header.name == name)
+            .map(|header| header.value.clone())
+    };
+    let live = flow_event(&mut follower, |flow| {
+        flow.path.as_deref() == Some("/wide") && flow.ended_ms.is_some()
+    })?;
+    let mut reader = flow_client(&proxy)?;
+    let flows = reader.flows()?;
+    let flow = flows.last().context("no flow")?;
+    ensure!(*flow == live, "the held flow differs from its last event");
+    ensure!(reader.flow(flow.id)?.as_ref() == Some(flow), "one flow");
+    let told = value(flow, "x-wide").context("the long header is not told")?;
+    ensure!(
+        told.len() < wide.len()
+            && told.ends_with(&format!("({} bytes, the rest not held)", wide.len())),
+        "the long header is not marked as cut: {} bytes",
+        told.len()
+    );
+    ensure!(
+        value(flow, "x-marker").as_deref() == Some(marker.as_str()),
+        "a header after the long one is missing"
+    );
+    Ok(())
+}
+
+#[test]
 fn the_flow_protocol_is_out_of_reach_of_consumers_and_of_other_versions() -> Result<()> {
     install_provider();
     let dir = tempfile::tempdir()?;

@@ -584,7 +584,7 @@ impl State {
                     "upstream request failed"
                 );
                 if let Some((flows, id)) = &shown {
-                    flows.failed(*id, format!("{:#}", anyhow!(error)));
+                    flows.failed(*id, &format!("{:#}", anyhow!(error)));
                 }
                 response(StatusCode::BAD_GATEWAY, "upstream request failed")
             }

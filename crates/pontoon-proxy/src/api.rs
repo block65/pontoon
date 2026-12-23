@@ -25,7 +25,7 @@ use crate::flows::Flows;
 
 /// Most of a body sent in one frame.
 const BODY_CHUNK: usize = 256 * 1024;
-/// About how many bytes of flows are sent in one frame.
+/// Most bytes of flows sent in one frame, unless one flow is longer.
 const BATCH_BYTES: usize = 256 * 1024;
 /// How long a client has to take a frame before its connection is dropped.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -84,14 +84,17 @@ impl Session {
         let mut batch = Vec::new();
         let mut bytes = 0;
         for flow in flows {
-            bytes += flow.encoded_len();
-            batch.push(flow);
-            if bytes >= BATCH_BYTES {
+            let length = flow.encoded_len();
+            // Sent before a flow that would take it past the size, so no
+            // batch is larger than that unless one flow is.
+            if !batch.is_empty() && bytes + length > BATCH_BYTES {
                 let flows = std::mem::take(&mut batch);
                 bytes = 0;
                 self.answer(request_id, Answer::Flows(FlowBatch { flows, last: false }))
                     .await?;
             }
+            bytes += length;
+            batch.push(flow);
         }
         let last = FlowBatch {
             flows: batch,
