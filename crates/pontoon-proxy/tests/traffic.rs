@@ -447,6 +447,57 @@ fn generates_its_ca_once_and_announces_readiness() -> Result<()> {
     Ok(())
 }
 
+/// The key identifier in `certificate`'s extension `oid`, the last byte of
+/// its OID under id-ce: bare for the subject's key (14), in the first field
+/// of a sequence for the authority's (35).
+fn key_identifier(certificate: &[u8], oid: u8) -> Result<&[u8]> {
+    let name = [0x06, 0x03, 0x55, 0x1d, oid];
+    let at = certificate
+        .windows(name.len())
+        .position(|window| window == name)
+        .with_context(|| format!("no extension 2.5.29.{oid}"))?;
+    // An OCTET STRING holds the value: the identifier itself, or a SEQUENCE
+    // whose first field, tagged [0], is the identifier.
+    let value = match certificate.get(at + name.len()..) {
+        Some([0x04, _, 0x04, length, rest @ ..]) if oid == 14 => rest.get(..usize::from(*length)),
+        Some([0x04, _, 0x30, _, 0x80, length, rest @ ..]) if oid == 35 => {
+            rest.get(..usize::from(*length))
+        }
+        _ => None,
+    };
+    value.with_context(|| format!("extension 2.5.29.{oid} holds no key identifier"))
+}
+
+#[test]
+fn an_intercepted_hosts_certificate_names_the_ca_key_that_signed_it() -> Result<()> {
+    install_provider();
+    let dir = tempfile::tempdir()?;
+    let upstream = Upstream::start(dir.path())?;
+    let proxy = Proxy::start(dir.path(), Some(&upstream.ca_file))?;
+    proxy.register(
+        CONSUMER_A,
+        &registration("strict", &json!([])),
+        &BTreeMap::new(),
+    )?;
+    let mut a = tunnel(&proxy, CONSUMER_A, upstream.port)?
+        .map_err(|code| anyhow::anyhow!("CONNECT: {code}"))?;
+    let (code, _) = request(&mut a, upstream.port, "")?;
+    ensure!(code == 200, "through the tunnel: {code}");
+    let leaf = a
+        .conn
+        .peer_certificates()
+        .and_then(<[_]>::first)
+        .context("the proxy served no certificate")?;
+    let ca = proxy.ca_certificate()?;
+    // A verifier in strict mode (Python's default) refuses a certificate
+    // that does not say which key signed it.
+    ensure!(
+        key_identifier(leaf, 35)? == key_identifier(&ca, 14)?,
+        "the leaf's authority key identifier is not the CA's subject key identifier"
+    );
+    Ok(())
+}
+
 #[test]
 fn each_attachment_swaps_only_its_own_sentinel() -> Result<()> {
     install_provider();

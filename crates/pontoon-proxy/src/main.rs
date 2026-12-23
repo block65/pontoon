@@ -256,7 +256,11 @@ impl Authority {
             let issuer = Issuer::from_ca_cert_pem(&certificate, ca_key)
                 .context("invalid proxy CA certificate")?;
             let leaf_key = KeyPair::generate().context("cannot generate leaf key")?;
-            let leaf = CertificateParams::new(vec![host_owned])?
+            let mut params = CertificateParams::new(vec![host_owned])?;
+            // Strict verifiers (Python's default) refuse a certificate that
+            // does not name the key that signed it.
+            params.use_authority_key_identifier_extension = true;
+            let leaf = params
                 .signed_by(&leaf_key, &issuer)
                 .context("cannot sign leaf certificate")?;
             let cert = CertificateDer::from(leaf.der().to_vec());
