@@ -389,8 +389,13 @@ impl Provider {
     }
 
     fn running(&self) -> Result<bool> {
+        self.serving(&self.export)
+    }
+
+    /// Whether the service of `export`, one of the project's, runs.
+    fn serving(&self, export: &Export) -> Result<bool> {
         Ok(matches!(
-            self.project.vm_state(&self.export.service)?,
+            self.project.vm_state(&export.service)?,
             VmState::Running(_)
         ))
     }
@@ -463,7 +468,7 @@ impl Provider {
             } else {
                 // A consumer that went without `down` left it; nothing sends from its port.
                 let _ = std::fs::remove_file(path);
-                let _ = self.unregister(record.address);
+                let _ = self.unregister(record);
             }
         }
         let held = existing
@@ -540,15 +545,25 @@ impl Provider {
         result.and(cleaned)
     }
 
-    /// Take the registration at `address` from the proxy, if it runs.
-    fn unregister(&self, address: Ipv4Addr) -> Result<()> {
-        if self.export.kind == crate::export::Kind::Tcp || !self.running()? {
+    /// Take `record`'s registration from the proxy of its own export, if that runs.
+    ///
+    /// The registry holds every export's records, so the export is the
+    /// record's, which need not be this one.
+    fn unregister(&self, record: &Record) -> Result<()> {
+        let Some(export) = self.project.compose.exports.get(&record.export) else {
+            return Ok(());
+        };
+        if export.kind == crate::export::Kind::Tcp || !self.serving(export)? {
             return Ok(());
         }
-        let guest = Guest::of(&self.project, &self.export.service)?;
+        let guest = Guest::of(&self.project, &export.service)?;
         guest_run(
             &guest,
-            &format!("rm -rf {}/{address}", crate::export::GUEST_ATTACHMENTS),
+            &format!(
+                "rm -rf {}/{}",
+                crate::export::GUEST_ATTACHMENTS,
+                record.address
+            ),
         )
     }
 }
@@ -988,7 +1003,7 @@ fn attach_one(
     if let Err(error) = result {
         let _ = std::fs::remove_file(registry.join(format!("{file_name}.json")));
         provider.reload_switch();
-        let _ = provider.unregister(address);
+        let _ = provider.unregister(&record);
         return Err(error);
     }
     writeln!(
@@ -1262,7 +1277,7 @@ pub fn revoke(project: &Project, vms: &[String], status: &mut dyn Write) -> Resu
                 if Record::read(&entry).is_ok_and(|held| held == record) {
                     let _ = std::fs::remove_file(&entry);
                     provider.reload_switch();
-                    if let Err(error) = provider.unregister(record.address) {
+                    if let Err(error) = provider.unregister(&record) {
                         writeln!(status, "warning: {vm}: {error:#}")?;
                     }
                 }

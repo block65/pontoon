@@ -324,6 +324,16 @@ impl HostFixture {
     fn pid(&self, project: &str, vm: &str) -> Option<i32> {
         lock_holder(&self.run_dir(project).join(vm).join("pid"))
     }
+
+    /// What the stand-in for the shared project's `vm` was told to run.
+    fn commands(&self, vm: &str) -> String {
+        let path = self
+            .dir
+            .path()
+            .join("record")
+            .join(format!("pontoon.{}.{vm}.exec", self.provider));
+        fs::read_to_string(path).unwrap_or_default()
+    }
 }
 
 impl Drop for HostFixture {
@@ -460,6 +470,25 @@ fn a_consumer_still_launching_keeps_its_addresses_and_its_shared_project() {
     }
 }
 
+fn a_consumer_that_died_is_taken_from_its_own_exports_proxy() {
+    let host = HostFixture::new();
+    let [first, ..] = &host.consumers;
+    host.ok("work", &["up"]);
+    let gone = address(&host.registered(first, "one").unwrap());
+    let pid = host.pid(first, "vm").unwrap();
+    // SAFETY: kill has no memory preconditions; the pid is this test's own stand-in.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+    eventually("the consumer's QEMU dies", || {
+        host.pid(first, "vm").is_none().then_some(())
+    });
+    // The next attachment is to the tcp export, whose service has no registrations.
+    host.ok("work3", &["up"]);
+    assert!(host.registered(first, "one").is_none());
+    let removal = format!("rm -rf /run/pontoon-proxy/attachments/{gone}");
+    let commands = host.commands("proxy");
+    assert!(commands.contains(&removal), "{removal} not in:\n{commands}");
+}
+
 const TESTS: &[(&str, fn())] = &[
     (
         "a_vm_attached_twice_to_one_export_gets_two_addresses",
@@ -468,6 +497,10 @@ const TESTS: &[(&str, fn())] = &[
     (
         "a_consumer_still_launching_keeps_its_addresses_and_its_shared_project",
         a_consumer_still_launching_keeps_its_addresses_and_its_shared_project,
+    ),
+    (
+        "a_consumer_that_died_is_taken_from_its_own_exports_proxy",
+        a_consumer_that_died_is_taken_from_its_own_exports_proxy,
     ),
 ];
 
