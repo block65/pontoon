@@ -21,7 +21,7 @@ use crate::lifecycle::kill_parallel;
 use crate::paths::{ensure_dir, give_to_owner};
 use crate::project::Project;
 use crate::spawn::{RunAs, SELF_EXE, await_pidfile, spawn};
-use crate::switch::{Files, Options, Segment, parse_mac};
+use crate::switch::{Files, Options, Segment, is_switch_of, parse_mac};
 use crate::vmstate::{VmState, lock_holder, proc_cmdline};
 use crate::yaml::Node;
 
@@ -224,12 +224,14 @@ impl Project {
             .find(|export| export.network() == network)
     }
 
-    /// The pid of the switch running for `network`, whatever ports it was started with.
+    /// The pid of the switch running for `network`, whatever it was started
+    /// with: read from its pidfile and command line alone, so it is found
+    /// (and can be stopped) when the configuration no longer gives a switch
+    /// its options, as when an `allow` name does not resolve.
     #[must_use]
     pub fn switch_pid(&self, network: &str) -> Option<i32> {
-        let options = self.switch_options(network).ok()?;
-        let pid = lock_holder(&options.files().pid)?;
-        options.same_network(&proc_cmdline(pid)).then_some(pid)
+        let pid = lock_holder(&self.switch_files(network).ok()?.pid)?;
+        is_switch_of(&proc_cmdline(pid), &self.name, network).then_some(pid)
     }
 
     /// The switched socket networks.

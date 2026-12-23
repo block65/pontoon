@@ -297,19 +297,14 @@ impl Options {
     pub fn is(&self, argv: &[String]) -> bool {
         argv.get(1..) == Some(self.args().as_slice())
     }
+}
 
-    /// Whether the process with `argv` is a switch of this project's network, whatever its ports.
-    #[must_use]
-    pub fn same_network(&self, argv: &[String]) -> bool {
-        argv.get(1..4)
-            == Some(
-                &[
-                    COMMAND.to_owned(),
-                    self.project.clone(),
-                    self.network.clone(),
-                ][..],
-            )
-    }
+/// Whether the process with `argv` is a switch of `project`'s `network`,
+/// whatever it was started with.
+#[must_use]
+pub fn is_switch_of(argv: &[String], project: &str, network: &str) -> bool {
+    argv.get(1..4)
+        .is_some_and(|head| head == [COMMAND, project, network])
 }
 
 /// `subnet`'s gateway address, `.254` (validation requires a subnet that has one).
@@ -1448,13 +1443,14 @@ mod tests {
         let mut argv = vec!["/proc/self/exe".to_owned()];
         argv.extend(options.args());
         assert!(options.is(&argv));
-        assert!(options.same_network(&argv));
+        assert!(is_switch_of(&argv, "demo", "lan"));
+        assert!(!is_switch_of(&argv, "demo", "wan"));
+        assert!(!is_switch_of(&argv, "other", "lan"));
         let other = Options {
             ports: vec![PathBuf::from("/a.sock")],
             ..options.clone()
         };
         assert!(!other.is(&argv));
-        assert!(other.same_network(&argv));
         let opened = Options {
             internet: true,
             ..options.clone()

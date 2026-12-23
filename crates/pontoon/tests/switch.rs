@@ -539,3 +539,38 @@ fn a_stuck_port_stalls_no_other_and_its_drops_are_counted() {
     assert!(dropped(&log, "stalled") > 0, "{log}");
     drop(b);
 }
+
+#[test]
+fn a_running_switch_is_found_though_an_allowed_name_no_longer_resolves() {
+    let runtime = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let path = config.path().join("pontoon.yml");
+    std::fs::write(
+        &path,
+        "networks:\n  lan: {subnet: 10.30.0.0/24, allow: ['gone.invalid:443']}\n\
+         services:\n  a:\n    layers: [base]\n    networks: {lan: {}}\n",
+    )
+    .unwrap();
+    let mut env = pontoon::environ::Environ::default();
+    env.set("XDG_RUNTIME_DIR", runtime.path().to_str().unwrap());
+    let compose = pontoon::compose::Compose::load(&path, &env, &mut Vec::new()).unwrap();
+    let project = pontoon::project::Project::new(compose, Some("test"), &env).unwrap();
+    assert!(
+        project.switch_options("lan").is_err(),
+        "the name must not resolve for this test to mean anything"
+    );
+    let dir = project.net_dir().unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut child = start(&dir, &["a.sock"]);
+    let deadline = Instant::now() + WAIT;
+    while std::fs::read_to_string(dir.join("lan.pid")).map_or(true, |text| text.trim().is_empty()) {
+        assert!(Instant::now() < deadline, "the switch never took its lock");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let found = project.switch_pid("lan");
+
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(found, i32::try_from(child.id()).ok());
+}
