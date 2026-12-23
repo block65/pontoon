@@ -1,7 +1,7 @@
 //! `pontoon console`: an interactive session on a VM's serial console, as `docker attach`.
 //!
 //! What is typed goes to the guest; what the guest prints comes back through
-//! [`ConsoleFilter`]. Ctrl-] detaches. On a terminal, stdin is put in raw mode
+//! [`ConsoleFilter`]. On a terminal, Ctrl-] detaches, and stdin is put in raw mode
 //! for the session and restored however it ends: normally, on an error, on
 //! SIGINT, SIGTERM or SIGHUP, or on a panic (release builds abort, so no
 //! destructor runs then). Piped input passes through as it is; once it ends,
@@ -185,13 +185,13 @@ fn attach(guest: &Guest) -> Result<Ended> {
         let resizer = Resizer::start(guest);
         // Nothing is typed for the guest: a tmux there would put it in its
         // focused pane. The resize redraws a tmux; a shell shows itself on the first key.
-        let ended = relay(&console, &signals, resizer.as_ref());
+        let ended = relay(&console, &signals, Input::Typed(resizer.as_ref()));
         restored = screen.is_some();
         drop(screen);
         drop(raw);
         ended
     } else {
-        relay(&console, &signals, None)
+        relay(&console, &signals, Input::Piped)
     };
     let prefix = if interactive && !restored { "\n" } else { "" };
     match ended {
@@ -202,8 +202,17 @@ fn attach(guest: &Guest) -> Result<Ended> {
     ended
 }
 
+/// Where a session's input comes from.
+#[derive(Clone, Copy)]
+enum Input<'a> {
+    /// A terminal, whose size the resizer, when it started, gives the guest: [`DETACH`] ends the session.
+    Typed(Option<&'a Resizer>),
+    /// A pipe or file: every byte is the guest's, [`DETACH`] included.
+    Piped,
+}
+
 /// Copy between the console and stdin/stdout until one side ends.
-fn relay(console: &UnixStream, signals: &SignalPipe, resizer: Option<&Resizer>) -> Result<Ended> {
+fn relay(console: &UnixStream, signals: &SignalPipe, from: Input<'_>) -> Result<Ended> {
     let mut filter = ConsoleFilter::default();
     let mut buf = [0u8; 4096];
     let mut input_open = true;
@@ -238,7 +247,7 @@ fn relay(console: &UnixStream, signals: &SignalPipe, resizer: Option<&Resizer>) 
             if signal != libc::SIGWINCH {
                 return Ok(Ended::Signal(signal));
             }
-            if let Some(resizer) = resizer {
+            if let Input::Typed(Some(resizer)) = from {
                 resizer.resize();
             }
             continue;
@@ -270,7 +279,10 @@ fn relay(console: &UnixStream, signals: &SignalPipe, resizer: Option<&Resizer>) 
                 Err(error) => return Err(error).context("cannot read input"),
             };
             let input = &buf[..read];
-            let detach = input.iter().position(|&byte| byte == DETACH);
+            let detach = match from {
+                Input::Typed(_) => input.iter().position(|&byte| byte == DETACH),
+                Input::Piped => None,
+            };
             let send = detach.map_or(input, |at| &input[..at]);
             (&*console)
                 .write_all(send)

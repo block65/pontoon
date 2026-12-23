@@ -168,7 +168,7 @@ fn stderr(child: &mut Child) -> String {
 }
 
 #[test]
-fn piped_input_reaches_the_guest_and_filtered_output_comes_back_until_ctrl_bracket() {
+fn piped_input_reaches_the_guest_as_it_is_and_filtered_output_comes_back() {
     let fixture = Fixture::new();
     let listener = fixture.listen();
     let mut child = fixture.pontoon(Stdio::piped());
@@ -189,14 +189,15 @@ fn piped_input_reaches_the_guest_and_filtered_output_comes_back_until_ctrl_brack
         .unwrap();
     output.wait_for(b"hi\r\n\x1b[1;31mred\x1b[0m\x1b[6n# ");
 
-    // Bytes before Ctrl-] go; Ctrl-] and what follows it do not.
+    // Only a terminal's Ctrl-] detaches: in piped input the byte is the guest's.
     stdin.write_all(b"ls\x1dreboot\n").unwrap();
-    assert_eq!(rest_until_closed(&mut guest), b"ls");
+    expect_from_pontoon(&mut guest, b"ls\x1dreboot\n");
+    drop(stdin);
+    assert_eq!(rest_until_closed(&mut guest), b"");
     let status = wait(&mut child);
     let messages = stderr(&mut child);
     assert!(status.success(), "{status} {messages}");
     assert!(messages.contains("detached"), "{messages}");
-    drop(stdin);
     assert_eq!(output.rest(), b"");
 }
 
