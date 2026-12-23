@@ -76,7 +76,12 @@ pub fn write(build_dir: &Path, pins: &BTreeMap<String, Pin>) -> Result<()> {
         .collect();
     let path = build_dir.join(LOCK);
     let text = serde_json::to_string_pretty(&Value::Object(bases))? + "\n";
-    std::fs::write(&path, text).with_context(|| format!("cannot write {}", path.display()))
+    // Renamed into place: `up` reads the lock while a build writes it, and
+    // half a lock reads as no pins, on which every VM is out of date.
+    let partial = build_dir.join(format!("{LOCK}.partial"));
+    std::fs::write(&partial, text)
+        .and_then(|()| std::fs::rename(&partial, &path))
+        .with_context(|| format!("cannot write {}", path.display()))
 }
 
 fn valid_digest(digest: &str) -> bool {
