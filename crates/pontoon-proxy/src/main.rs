@@ -40,7 +40,7 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
-use pontoon_proxy_proto::Direction;
+use pontoon_proxy_proto::BodyKind;
 use rcgen::{CertificateParams, Issuer, KeyPair};
 use rustls_pki_types::pem::PemObject as _;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -565,14 +565,14 @@ impl State {
             tunnel.is_some(),
             &held,
         );
-        let tap = |direction| Tap {
+        let tap = |body_kind| Tap {
             ident: Arc::clone(ident),
             flow_id,
-            direction,
+            body_kind,
             limit: capture,
             flows: shown.clone(),
         };
-        let request = request.map(|body| capture_body(body, tap(Direction::Request)));
+        let request = request.map(|body| capture_body(body, tap(BodyKind::Request)));
         match self.client.request(request).await {
             Ok(upstream) => {
                 let status = upstream.status();
@@ -595,7 +595,7 @@ impl State {
                         u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                     );
                 }
-                upstream.map(|body| capture_body(body, tap(Direction::Response)))
+                upstream.map(|body| capture_body(body, tap(BodyKind::Response)))
             }
             Err(error) => {
                 warn!(

@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use pontoon_proxy_proto::{
-    Client, ClientMessage, Direction, Flow, Header, Hello, ListFlows, Outcome, ServerMessage,
+    BodyKind, Client, ClientMessage, Flow, Header, Hello, ListFlows, Outcome, ServerMessage,
     VERSION, client_message, event, read_frame, write_frame,
 };
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
@@ -1176,17 +1176,17 @@ fn a_client_follows_each_flow_with_its_headers_and_bodies_and_never_a_credential
         "{flow:?}"
     );
     ensure!(
-        reader.body(flow.id, Direction::Request)? == sent,
+        reader.body(flow.id, BodyKind::Request)? == sent,
         "the request body changed"
     );
     // The response body here is the upstream echoing the credential, which
     // capture records as sent; the flows hold neither the secret nor the sentinel.
     ensure!(
-        reader.body(flow.id, Direction::Response)? == received.as_bytes(),
+        reader.body(flow.id, BodyKind::Response)? == received.as_bytes(),
         "the response body changed"
     );
     ensure!(
-        reader.body(flow.id + 1000, Direction::Request).is_err(),
+        reader.body(flow.id + 1000, BodyKind::Request).is_err(),
         "a body of a flow not held"
     );
     let told = format!("{flows:?}");
@@ -1288,7 +1288,7 @@ fn a_long_body_and_many_flows_cross_in_several_frames() -> Result<()> {
     let flow = flows.last().context("no flow")?;
     ensure!(flow.request.held == length as u64, "{flow:?}");
     ensure!(
-        reader.body(flow.id, Direction::Request)? == sent,
+        reader.body(flow.id, BodyKind::Request)? == sent,
         "a body sent in several frames changed"
     );
     Ok(())

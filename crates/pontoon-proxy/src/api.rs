@@ -11,7 +11,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use hyper::body::Bytes;
 use pontoon_proxy_proto::{
-    BodyChunk, ClientMessage, Direction, Failure, FailureCode, FlowBatch, Lagged, ServerMessage,
+    BodyChunk, BodyKind, ClientMessage, Failure, FailureCode, FlowBatch, Lagged, ServerMessage,
     Subscribed, VERSION, client_message::Request, decode, encode, event, response::Answer,
 };
 use prost::Message as _;
@@ -161,9 +161,9 @@ impl Session {
                 self.flows(id, flows).await?;
             }
             Request::GetBody(get) => {
-                let body = Direction::try_from(get.direction)
+                let body = BodyKind::try_from(get.body_kind)
                     .ok()
-                    .and_then(|direction| self.flows.body(get.id, direction));
+                    .and_then(|body_kind| self.flows.body(get.id, body_kind));
                 match body {
                     Some(body) => self.body(id, &body).await?,
                     None => {

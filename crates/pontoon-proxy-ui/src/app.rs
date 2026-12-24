@@ -8,7 +8,7 @@ use leptos::task::spawn_local;
 use leptos_meta::{MetaTags, Stylesheet, Title, provide_meta_context};
 
 use crate::api::{get_body, get_flows};
-use crate::model::{BodyInfo, BodyView, Change, Dir, FlowView};
+use crate::model::{BodyInfo, BodyKind, BodyView, Change, FlowView};
 
 /// How often a body that is still arriving is fetched again.
 const BODY_REFRESH: Duration = Duration::from_millis(250);
@@ -75,7 +75,7 @@ struct Ui {
     /// Why the flows could not be loaded, when they could not.
     problem: RwSignal<Option<String>>,
     selected: RwSignal<Option<u64>>,
-    tab: RwSignal<Dir>,
+    tab: RwSignal<BodyKind>,
     mode: RwSignal<Mode>,
     filter: RwSignal<String>,
     consumer: RwSignal<String>,
@@ -97,7 +97,7 @@ impl Ui {
             link: RwSignal::new(Link::Connecting),
             problem: RwSignal::new(None),
             selected: RwSignal::new(None),
-            tab: RwSignal::new(Dir::Request),
+            tab: RwSignal::new(BodyKind::Request),
             mode: RwSignal::new(Mode::Pretty),
             filter: RwSignal::new(String::new()),
             consumer: RwSignal::new(String::new()),
@@ -169,16 +169,16 @@ impl Ui {
             Change::Flow { flow } => self.take(*flow),
             Change::Progress {
                 id,
-                dir,
+                body_kind,
                 size,
                 held,
             } => {
                 let flow = self.flows.with_untracked(|flows| flows.get(&id).cloned());
                 if let Some(flow) = flow {
                     flow.update(|flow| {
-                        let body = match dir {
-                            Dir::Request => &mut flow.request,
-                            Dir::Response => &mut flow.response,
+                        let body = match body_kind {
+                            BodyKind::Request => &mut flow.request,
+                            BodyKind::Response => &mut flow.response,
                         };
                         body.size = size;
                         body.held = held;
@@ -229,7 +229,7 @@ impl Ui {
         self.address();
     }
 
-    fn show(self, tab: Dir) {
+    fn show(self, tab: BodyKind) {
         self.tab.set(tab);
         self.address();
     }
@@ -270,7 +270,7 @@ fn connect(ui: Ui) {
         let mut parts = hash.trim_start_matches('#').split('/');
         ui.named
             .set_value(parts.next().and_then(|id| id.parse().ok()));
-        if let Some(tab) = parts.next().and_then(Dir::from_name) {
+        if let Some(tab) = parts.next().and_then(BodyKind::from_name) {
             ui.tab.set(tab);
         }
     }
@@ -575,7 +575,7 @@ fn facts(flow: &FlowView) -> impl IntoView + use<> {
     .collect_view()
 }
 
-/// The selected flow in full: its facts, and one direction's headers and body.
+/// The selected flow in full: its facts, and one of its bodies with that body's headers.
 #[component]
 fn Detail() -> impl IntoView {
     let ui = expect_context::<Ui>();
@@ -589,9 +589,9 @@ fn Detail() -> impl IntoView {
         let tab = ui.tab.get();
         current.with(|flow| flow.as_ref().map(|flow| flow.body(tab).clone()))
     });
-    // The body shown, for the flow, direction and length it was fetched at.
+    // The body shown, for the flow, body kind and length it was fetched at.
     let body = RwSignal::new(None::<Result<BodyView, String>>);
-    let wanted = StoredValue::new(None::<(u64, Dir, u64)>);
+    let wanted = StoredValue::new(None::<(u64, BodyKind, u64)>);
     let fetching = StoredValue::new(false);
     Effect::new(move |_| {
         let tab = ui.tab.get();
@@ -606,8 +606,10 @@ fn Detail() -> impl IntoView {
             return;
         }
         wanted.set_value(key);
-        // Another flow or direction: what is shown is no longer its body.
-        if key.map(|(id, dir, _)| (id, dir)) != before.map(|(id, dir, _)| (id, dir)) {
+        // Another flow or body kind: what is shown is no longer its body.
+        if key.map(|(id, body_kind, _)| (id, body_kind))
+            != before.map(|(id, body_kind, _)| (id, body_kind))
+        {
             body.set(None);
         }
         if key.is_none() || fetching.get_value() {
@@ -618,14 +620,16 @@ fn Detail() -> impl IntoView {
         set_timeout(
             move || {
                 fetching.set_value(false);
-                let Some((id, dir, _)) = wanted.get_value() else {
+                let Some((id, body_kind, _)) = wanted.get_value() else {
                     return;
                 };
                 spawn_local(async move {
-                    let fetched = get_body(id, dir).await.map_err(|error| error.to_string());
+                    let fetched = get_body(id, body_kind)
+                        .await
+                        .map_err(|error| error.to_string());
                     if wanted
                         .get_value()
-                        .is_some_and(|(now, now_dir, _)| (now, now_dir) == (id, dir))
+                        .is_some_and(|(now, now_kind, _)| (now, now_kind) == (id, body_kind))
                     {
                         body.set(Some(fetched));
                     }
@@ -634,7 +638,7 @@ fn Detail() -> impl IntoView {
             BODY_REFRESH,
         );
     });
-    let pressed = move |tab: Dir| move || (ui.tab.get() == tab).to_string();
+    let pressed = move |tab: BodyKind| move || (ui.tab.get() == tab).to_string();
     let mode_pressed = move |mode: Mode| move || (ui.mode.get() == mode).to_string();
 
     view! {
@@ -651,10 +655,10 @@ fn Detail() -> impl IntoView {
                 <dl>{move || current.with(|flow| flow.as_ref().map(facts))}</dl>
             </div>
             <nav>
-                <button type="button" aria-pressed=pressed(Dir::Request) on:click=move |_| ui.show(Dir::Request)>
+                <button type="button" aria-pressed=pressed(BodyKind::Request) on:click=move |_| ui.show(BodyKind::Request)>
                     "Request"
                 </button>
-                <button type="button" aria-pressed=pressed(Dir::Response) on:click=move |_| ui.show(Dir::Response)>
+                <button type="button" aria-pressed=pressed(BodyKind::Response) on:click=move |_| ui.show(BodyKind::Response)>
                     "Response"
                 </button>
             </nav>
@@ -672,7 +676,7 @@ fn Detail() -> impl IntoView {
                                             if headers.is_empty() {
                                                 let why = if flow.denied.is_some() {
                                                     "Not shown for a refused request."
-                                                } else if tab == Dir::Response {
+                                                } else if tab == BodyKind::Response {
                                                     "No response yet."
                                                 } else {
                                                     "None."

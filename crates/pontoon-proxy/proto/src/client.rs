@@ -7,8 +7,8 @@ use std::net::{TcpStream, ToSocketAddrs};
 use crate::VERSION;
 use crate::framing::{FrameError, read_frame, write_frame};
 use crate::messages::{
-    ClientMessage, Direction, Event, Failure, FailureCode, Flow, GetBody, GetFlow, Hello,
-    ListFlows, ServerMessage, Subscribe, Welcome, client_message::Request, response::Answer,
+    BodyKind, ClientMessage, Event, Failure, FailureCode, Flow, GetBody, GetFlow, Hello, ListFlows,
+    ServerMessage, Subscribe, Welcome, client_message::Request, response::Answer,
     server_message::Message,
 };
 
@@ -158,14 +158,14 @@ impl<S: Read + Write> Client<S> {
         Ok(self.flow_batches(id)?.pop())
     }
 
-    /// What the proxy holds of flow `flow`'s body in `direction`.
+    /// What the proxy holds of flow `flow`'s `body_kind` body.
     ///
     /// # Errors
     /// The connection fails, or the flow is not held.
-    pub fn body(&mut self, flow: u64, direction: Direction) -> Result<Vec<u8>, Error> {
+    pub fn body(&mut self, flow: u64, body_kind: BodyKind) -> Result<Vec<u8>, Error> {
         let id = self.send(Request::GetBody(GetBody {
             id: flow,
-            direction: direction as i32,
+            body_kind: body_kind as i32,
         }))?;
         let mut body = Vec::new();
         loop {

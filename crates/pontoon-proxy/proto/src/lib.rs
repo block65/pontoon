@@ -19,7 +19,7 @@ mod messages;
 pub use client::{Client, Error};
 pub use framing::{FRAME_MAX, FrameError, decode, encode, read_frame, write_frame};
 pub use messages::{
-    Body, BodyChunk, ClientMessage, Direction, Event, Failure, FailureCode, Flow, FlowBatch,
+    Body, BodyChunk, BodyKind, ClientMessage, Event, Failure, FailureCode, Flow, FlowBatch,
     GetBody, GetFlow, Header, Hello, Lagged, ListFlows, Outcome, Progress, Response, ServerMessage,
     Subscribe, Subscribed, Trimmed, Welcome, client_message, event, response, server_message,
 };

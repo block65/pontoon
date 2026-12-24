@@ -17,7 +17,7 @@ mod serve {
     use leptos::prelude::*;
     use leptos_axum::{LeptosRoutes, generate_route_list};
     use pontoon_proxy_ui::app::{App, shell};
-    use pontoon_proxy_ui::model::Dir;
+    use pontoon_proxy_ui::model::BodyKind;
     use pontoon_proxy_ui::server;
     use tokio_stream::wrappers::BroadcastStream;
     use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
@@ -82,17 +82,20 @@ mod serve {
 
     /// One body as the proxy holds it: bytes a consumer or an upstream chose,
     /// saved, never shown as a page.
-    async fn body(Path((id, dir)): Path<(u64, String)>) -> Response {
-        let Some(dir) = Dir::from_name(&dir) else {
+    async fn body(Path((id, body_kind)): Path<(u64, String)>) -> Response {
+        let Some(body_kind) = BodyKind::from_name(&body_kind) else {
             return StatusCode::NOT_FOUND.into_response();
         };
-        match server::blocking(move || server::body(id, dir)).await {
+        match server::blocking(move || server::body(id, body_kind)).await {
             Ok(bytes) => (
                 [
                     (CONTENT_TYPE, "application/octet-stream".to_owned()),
                     (
                         CONTENT_DISPOSITION,
-                        format!("attachment; filename=\"flow-{id}-{}.bin\"", dir.name()),
+                        format!(
+                            "attachment; filename=\"flow-{id}-{}.bin\"",
+                            body_kind.name()
+                        ),
                     ),
                     (CACHE_CONTROL, "no-store".to_owned()),
                 ],
@@ -124,7 +127,7 @@ mod serve {
         let routes = generate_route_list(App);
         let app = Router::new()
             .route("/events", get(events))
-            .route("/body/{id}/{dir}", get(body))
+            .route("/body/{id}/{body_kind}", get(body))
             .leptos_routes(&options, routes, {
                 let options = options.clone();
                 move || shell(options.clone())

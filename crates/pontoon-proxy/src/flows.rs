@@ -13,7 +13,7 @@ use hyper::HeaderMap;
 use hyper::body::Bytes;
 use hyper::header::HeaderName;
 use pontoon_proxy_proto::{
-    Body, Direction, Flow, Header, Outcome, Progress, ServerMessage, Trimmed, VERSION, Welcome,
+    Body, BodyKind, Flow, Header, Outcome, Progress, ServerMessage, Trimmed, VERSION, Welcome,
     encode, event,
 };
 use prost::Message as _;
@@ -109,10 +109,10 @@ impl Held {
         size_of::<Self>() + self.flow.encoded_len() + self.request.len() + self.response.len()
     }
 
-    fn data_mut(&mut self, direction: Direction) -> (&mut Body, &mut Vec<u8>) {
-        match direction {
-            Direction::Request => (&mut self.flow.request, &mut self.request),
-            Direction::Response => (&mut self.flow.response, &mut self.response),
+    fn data_mut(&mut self, body_kind: BodyKind) -> (&mut Body, &mut Vec<u8>) {
+        match body_kind {
+            BodyKind::Request => (&mut self.flow.request, &mut self.request),
+            BodyKind::Response => (&mut self.flow.response, &mut self.response),
         }
     }
 }
@@ -331,10 +331,10 @@ impl Flows {
     }
 
     /// More of one of flow `id`'s bodies passed through.
-    pub fn body_chunk(&self, id: u64, direction: Direction, data: &[u8]) {
+    pub fn body_chunk(&self, id: u64, body_kind: BodyKind, data: &[u8]) {
         let mut store = self.store();
         let Some(held) = store.find(id) else { return };
-        let (body, kept_data) = held.data_mut(direction);
+        let (body, kept_data) = held.data_mut(body_kind);
         body.size += data.len() as u64;
         let kept = if self.keep_bodies {
             data.len().min(BODY_MAX - kept_data.len())
@@ -345,7 +345,7 @@ impl Flows {
         body.held = kept_data.len() as u64;
         let progress = Progress {
             id,
-            direction: direction as i32,
+            body_kind: body_kind as i32,
             size: body.size,
             held: body.held,
         };
@@ -356,10 +356,10 @@ impl Flows {
     }
 
     /// One of flow `id`'s bodies ended.
-    pub fn body_end(&self, id: u64, direction: Direction, outcome: Outcome) {
+    pub fn body_end(&self, id: u64, body_kind: BodyKind, outcome: Outcome) {
         self.store().update(id, |held| {
-            held.data_mut(direction).0.outcome = outcome as i32;
-            if direction == Direction::Response {
+            held.data_mut(body_kind).0.outcome = outcome as i32;
+            if body_kind == BodyKind::Response {
                 held.flow.ended_ms = Some(now_ms());
             }
         });
@@ -383,10 +383,10 @@ impl Flows {
 
     /// What is held of one of flow `id`'s bodies; `None` when the flow is not.
     #[must_use]
-    pub fn body(&self, id: u64, direction: Direction) -> Option<Bytes> {
+    pub fn body(&self, id: u64, body_kind: BodyKind) -> Option<Bytes> {
         let mut store = self.store();
         let held = store.find(id)?;
-        Some(Bytes::copy_from_slice(held.data_mut(direction).1))
+        Some(Bytes::copy_from_slice(held.data_mut(body_kind).1))
     }
 
     /// Every event from now on. The subscription ends when the subscriber
@@ -433,9 +433,9 @@ mod tests {
         let id = flows.open(record(&ident));
         let chunk = vec![7_u8; BODY_MAX / 2 + 1];
         for _ in 0..3 {
-            flows.body_chunk(id, Direction::Response, &chunk);
+            flows.body_chunk(id, BodyKind::Response, &chunk);
         }
-        let held = flows.body(id, Direction::Response).map(|body| body.len());
+        let held = flows.body(id, BodyKind::Response).map(|body| body.len());
         assert_eq!(held, Some(BODY_MAX));
         let body = flows.get(id).expect("the flow").response;
         assert_eq!(body.size, 3 * chunk.len() as u64);
@@ -451,14 +451,14 @@ mod tests {
         let ids: Vec<u64> = (0..6)
             .map(|_| {
                 let id = flows.open(record(&ident));
-                flows.body_chunk(id, Direction::Request, &chunk);
+                flows.body_chunk(id, BodyKind::Request, &chunk);
                 id
             })
             .collect();
-        assert!(flows.body(ids[0], Direction::Request).is_none());
-        assert!(flows.body(ids[1], Direction::Request).is_none());
+        assert!(flows.body(ids[0], BodyKind::Request).is_none());
+        assert!(flows.body(ids[1], BodyKind::Request).is_none());
         for id in &ids[2..] {
-            assert!(flows.body(*id, Direction::Request).is_some(), "flow {id}");
+            assert!(flows.body(*id, BodyKind::Request).is_some(), "flow {id}");
         }
         assert!(flows.store().cost <= BUDGET_MIN);
     }
@@ -510,8 +510,8 @@ mod tests {
         let flows = Flows::new(BUDGET_MIN, false);
         let ident = Ident::default();
         let id = flows.open(record(&ident));
-        flows.body_chunk(id, Direction::Request, b"secret");
-        let held = flows.body(id, Direction::Request).map(|body| body.len());
+        flows.body_chunk(id, BodyKind::Request, b"secret");
+        let held = flows.body(id, BodyKind::Request).map(|body| body.len());
         assert_eq!(held, Some(0));
         assert_eq!(flows.get(id).expect("the flow").request.size, 6);
     }

@@ -8,10 +8,10 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
 use leptos::prelude::ServerFnError;
-use pontoon_proxy_proto::{Client, Direction, Flow, Header, Outcome, event};
+use pontoon_proxy_proto::{self as proto, Client, Flow, Header, Outcome, event};
 use tokio::sync::broadcast;
 
-use crate::model::{BodyInfo, BodyView, Change, Dir, FlowView, Snapshot};
+use crate::model::{BodyInfo, BodyKind, BodyView, Change, FlowView, Snapshot};
 
 /// Changes an open page may fall behind by before it is told to load afresh.
 const BACKLOG: usize = 4096;
@@ -95,7 +95,7 @@ fn change(kind: event::Kind) -> Result<Change> {
         },
         event::Kind::Progress(progress) => Change::Progress {
             id: progress.id,
-            dir: Direction::try_from(progress.direction)
+            body_kind: proto::BodyKind::try_from(progress.body_kind)
                 .context("the proxy reports progress of an unknown body")?
                 .into(),
             size: progress.size,
@@ -108,20 +108,20 @@ fn change(kind: event::Kind) -> Result<Change> {
     })
 }
 
-impl From<Direction> for Dir {
-    fn from(direction: Direction) -> Self {
-        match direction {
-            Direction::Request => Self::Request,
-            Direction::Response => Self::Response,
+impl From<proto::BodyKind> for BodyKind {
+    fn from(body_kind: proto::BodyKind) -> Self {
+        match body_kind {
+            proto::BodyKind::Request => Self::Request,
+            proto::BodyKind::Response => Self::Response,
         }
     }
 }
 
-impl From<Dir> for Direction {
-    fn from(dir: Dir) -> Self {
-        match dir {
-            Dir::Request => Self::Request,
-            Dir::Response => Self::Response,
+impl From<BodyKind> for proto::BodyKind {
+    fn from(body_kind: BodyKind) -> Self {
+        match body_kind {
+            BodyKind::Request => Self::Request,
+            BodyKind::Response => Self::Response,
         }
     }
 }
@@ -133,8 +133,8 @@ fn headers(headers: &[Header]) -> Vec<(String, String)> {
         .collect()
 }
 
-fn body_info(flow: &Flow, direction: Direction) -> BodyInfo {
-    let body = flow.body(direction);
+fn body_info(flow: &Flow, body_kind: proto::BodyKind) -> BodyInfo {
+    let body = flow.body(body_kind);
     BodyInfo {
         size: body.size,
         held: body.held,
@@ -166,8 +166,8 @@ impl From<&Flow> for FlowView {
             elapsed_ms: flow.elapsed_ms,
             error: flow.error.clone(),
             denied: flow.denied.clone(),
-            request: body_info(flow, Direction::Request),
-            response: body_info(flow, Direction::Response),
+            request: body_info(flow, proto::BodyKind::Request),
+            response: body_info(flow, proto::BodyKind::Response),
         }
     }
 }
@@ -191,12 +191,12 @@ pub fn snapshot() -> Result<Snapshot> {
     })
 }
 
-/// What the proxy holds of flow `id`'s body in `dir`, as sent.
+/// What the proxy holds of flow `id`'s `body_kind` body, as sent.
 ///
 /// # Errors
 /// The proxy does not answer, or no longer holds the flow.
-pub fn body(id: u64, dir: Dir) -> Result<Vec<u8>> {
-    Ok(client()?.body(id, dir.into())?)
+pub fn body(id: u64, body_kind: BodyKind) -> Result<Vec<u8>> {
+    Ok(client()?.body(id, body_kind.into())?)
 }
 
 /// `bytes` with the `coding` of a Content-Encoding header undone, as far as
@@ -271,21 +271,21 @@ fn hex(bytes: &[u8]) -> String {
     dump
 }
 
-/// What the proxy holds of flow `id`'s body in `dir`, ready to show.
+/// What the proxy holds of flow `id`'s `body_kind` body, ready to show.
 ///
 /// # Errors
 /// The proxy does not answer, or no longer holds the flow.
-pub fn body_view(id: u64, dir: Dir) -> Result<BodyView> {
+pub fn body_view(id: u64, body_kind: BodyKind) -> Result<BodyView> {
     let mut client = client()?;
     let flow = client
         .flow(id)?
         .ok_or_else(|| anyhow!("the proxy no longer holds flow {id}"))?;
-    let direction = Direction::from(dir);
-    let bytes = client.body(id, direction)?;
-    let info = flow.body(direction);
+    let body_kind = proto::BodyKind::from(body_kind);
+    let bytes = client.body(id, body_kind)?;
+    let info = flow.body(body_kind);
     let partial = info.held < info.size || info.outcome != Outcome::Complete as i32;
     let coding = flow
-        .headers(direction)
+        .headers(body_kind)
         .iter()
         .find(|header| header.name.eq_ignore_ascii_case("content-encoding"))
         .map_or_default(|header| header.value.trim().to_ascii_lowercase());
@@ -326,10 +326,10 @@ mod tests {
 
     #[test]
     fn progress_of_an_unknown_body_is_an_error_and_not_a_request() {
-        let progress = |direction| {
+        let progress = |body_kind| {
             change(event::Kind::Progress(Progress {
                 id: 1,
-                direction,
+                body_kind,
                 size: 2,
                 held: 2,
             }))
@@ -337,7 +337,7 @@ mod tests {
         assert!(matches!(
             progress(1),
             Ok(Change::Progress {
-                dir: Dir::Response,
+                body_kind: BodyKind::Response,
                 ..
             })
         ));

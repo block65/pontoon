@@ -3,12 +3,12 @@
 /// Which of a flow's two bodies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
 #[repr(i32)]
-pub enum Direction {
+pub enum BodyKind {
     Request = 0,
     Response = 1,
 }
 
-impl Direction {
+impl BodyKind {
     /// Its name in commands, logs and URLs.
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -18,7 +18,7 @@ impl Direction {
         }
     }
 
-    /// The direction `name` names.
+    /// The kind `name` names.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
@@ -138,21 +138,21 @@ pub struct Flow {
 }
 
 impl Flow {
-    /// What is known of the body in `direction`.
+    /// What is known of the `body_kind` body.
     #[must_use]
-    pub const fn body(&self, direction: Direction) -> &Body {
-        match direction {
-            Direction::Request => &self.request,
-            Direction::Response => &self.response,
+    pub const fn body(&self, body_kind: BodyKind) -> &Body {
+        match body_kind {
+            BodyKind::Request => &self.request,
+            BodyKind::Response => &self.response,
         }
     }
 
-    /// The headers in `direction`.
+    /// The `body_kind` headers.
     #[must_use]
-    pub fn headers(&self, direction: Direction) -> &[Header] {
-        match direction {
-            Direction::Request => &self.request_headers,
-            Direction::Response => &self.response_headers,
+    pub fn headers(&self, body_kind: BodyKind) -> &[Header] {
+        match body_kind {
+            BodyKind::Request => &self.request_headers,
+            BodyKind::Response => &self.response_headers,
         }
     }
 
@@ -188,8 +188,8 @@ pub struct GetFlow {
 pub struct GetBody {
     #[prost(uint64, tag = "1")]
     pub id: u64,
-    #[prost(enumeration = "Direction", tag = "2")]
-    pub direction: i32,
+    #[prost(enumeration = "BodyKind", tag = "2")]
+    pub body_kind: i32,
 }
 
 /// Every change from now on, as [`Event`]s; answered [`Subscribed`].
@@ -319,8 +319,8 @@ pub mod response {
 pub struct Progress {
     #[prost(uint64, tag = "1")]
     pub id: u64,
-    #[prost(enumeration = "Direction", tag = "2")]
-    pub direction: i32,
+    #[prost(enumeration = "BodyKind", tag = "2")]
+    pub body_kind: i32,
     #[prost(uint64, tag = "3")]
     pub size: u64,
     #[prost(uint64, tag = "4")]

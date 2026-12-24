@@ -5,12 +5,12 @@ use serde::{Deserialize, Serialize};
 /// Which of a flow's two bodies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Dir {
+pub enum BodyKind {
     Request,
     Response,
 }
 
-impl Dir {
+impl BodyKind {
     /// Its name in addresses and labels.
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -20,7 +20,7 @@ impl Dir {
         }
     }
 
-    /// The direction `name` names.
+    /// The kind `name` names.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
@@ -69,21 +69,21 @@ pub struct FlowView {
 }
 
 impl FlowView {
-    /// What is known of the body in `dir`.
+    /// What is known of the `body_kind` body.
     #[must_use]
-    pub const fn body(&self, dir: Dir) -> &BodyInfo {
-        match dir {
-            Dir::Request => &self.request,
-            Dir::Response => &self.response,
+    pub const fn body(&self, body_kind: BodyKind) -> &BodyInfo {
+        match body_kind {
+            BodyKind::Request => &self.request,
+            BodyKind::Response => &self.response,
         }
     }
 
-    /// The headers in `dir`.
+    /// The `body_kind` headers.
     #[must_use]
-    pub fn headers(&self, dir: Dir) -> &[(String, String)] {
-        match dir {
-            Dir::Request => &self.request_headers,
-            Dir::Response => &self.response_headers,
+    pub fn headers(&self, body_kind: BodyKind) -> &[(String, String)] {
+        match body_kind {
+            BodyKind::Request => &self.request_headers,
+            BodyKind::Response => &self.response_headers,
         }
     }
 
@@ -127,7 +127,7 @@ pub enum Change {
     /// More of a body passed.
     Progress {
         id: u64,
-        dir: Dir,
+        body_kind: BodyKind,
         size: u64,
         held: u64,
     },

@@ -5,7 +5,7 @@
 
 use leptos::prelude::*;
 
-use crate::model::{BodyView, Dir, Snapshot};
+use crate::model::{BodyKind, BodyView, Snapshot};
 
 /// Every flow the proxy holds.
 ///
@@ -16,11 +16,11 @@ pub async fn get_flows() -> Result<Snapshot, ServerFnError> {
     crate::server::blocking(crate::server::snapshot).await
 }
 
-/// What the proxy holds of flow `id`'s body in `dir`, ready to show.
+/// What the proxy holds of flow `id`'s `body_kind` body, ready to show.
 ///
 /// # Errors
 /// The proxy does not answer, or no longer holds the flow.
 #[server(endpoint = "body")]
-pub async fn get_body(id: u64, dir: Dir) -> Result<BodyView, ServerFnError> {
-    crate::server::blocking(move || crate::server::body_view(id, dir)).await
+pub async fn get_body(id: u64, body_kind: BodyKind) -> Result<BodyView, ServerFnError> {
+    crate::server::blocking(move || crate::server::body_view(id, body_kind)).await
 }

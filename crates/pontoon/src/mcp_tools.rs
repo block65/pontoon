@@ -313,10 +313,10 @@ fn proxy_flow(project: &Project, args: &Args) -> Result<String> {
         .get("id")
         .and_then(Value::as_u64)
         .ok_or_else(|| anyhow!("id must be a flow's number"))?;
-    let direction = match args.get("body").and_then(Value::as_str) {
+    let body_kind = match args.get("body").and_then(Value::as_str) {
         None => None,
         Some(name) => Some(
-            pontoon_proxy_proto::Direction::from_name(name)
+            pontoon_proxy_proto::BodyKind::from_name(name)
                 .ok_or_else(|| anyhow!("body must be request or response"))?,
         ),
     };
@@ -329,16 +329,16 @@ fn proxy_flow(project: &Project, args: &Args) -> Result<String> {
     let mut text = printable(&serde_json::to_string_pretty(&crate::flows::flow_json(
         &flow,
     ))?);
-    if let Some(direction) = direction {
-        let body = client.body(id, direction)?;
+    if let Some(body_kind) = body_kind {
+        let body = client.body(id, body_kind)?;
         let shown = &body[..body.len().min(max_bytes)];
         let _ = write!(
             text,
             "\n\n{} body, the first {} of {} bytes held ({} passed):\n{}",
-            direction.name(),
+            body_kind.name(),
             shown.len(),
             body.len(),
-            flow.body(direction).size,
+            flow.body(body_kind).size,
             printable_bytes(shown)
         );
     }

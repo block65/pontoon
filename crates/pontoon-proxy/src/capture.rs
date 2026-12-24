@@ -5,7 +5,7 @@ use std::task::{Context, Poll};
 
 use anyhow::{Result, bail};
 use hyper::body::{Body, Bytes, Frame, SizeHint};
-use pontoon_proxy_proto::{Direction, Outcome};
+use pontoon_proxy_proto::{BodyKind, Outcome};
 use tracing::info;
 
 use crate::Ident;
@@ -15,14 +15,14 @@ use crate::flows::Flows;
 pub struct Tap {
     pub ident: Arc<Ident>,
     pub flow_id: u64,
-    pub direction: Direction,
+    pub body_kind: BodyKind,
     /// How much of the body to write to the log.
     pub limit: Limit,
     /// The flow store, and the flow's identifier in it.
     pub flows: Option<(Arc<Flows>, u64)>,
 }
 
-/// How much of each body, per direction, the proxy logs: `PROXY_CAPTURE_BODIES`
+/// How much of each body, request and response, the proxy logs: `PROXY_CAPTURE_BODIES`
 /// unset or empty is off, `-1` is all of it, any other number a byte count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Limit {
@@ -95,7 +95,7 @@ impl<B> CapturedBody<B> {
                 attachment = self.tap.ident.attachment.as_deref(),
                 consumer = self.tap.ident.consumer.as_deref(),
                 flow_id = self.tap.flow_id,
-                direction = self.tap.direction.name(),
+                direction = self.tap.body_kind.name(),
                 chunks = self.sequence,
                 bytes = self.bytes,
                 truncated = self.bytes > self.logged,
@@ -104,13 +104,13 @@ impl<B> CapturedBody<B> {
             );
         }
         if let Some((flows, id)) = &self.tap.flows {
-            flows.body_end(*id, self.tap.direction, outcome);
+            flows.body_end(*id, self.tap.body_kind, outcome);
         }
     }
 
     fn chunk(&mut self, data: &Bytes) {
         if let Some((flows, id)) = &self.tap.flows {
-            flows.body_chunk(*id, self.tap.direction, data);
+            flows.body_chunk(*id, self.tap.body_kind, data);
         }
         self.log(data);
     }
@@ -139,7 +139,7 @@ impl<B> CapturedBody<B> {
             attachment = self.tap.ident.attachment.as_deref(),
             consumer = self.tap.ident.consumer.as_deref(),
             flow_id = self.tap.flow_id,
-            direction = self.tap.direction.name(),
+            direction = self.tap.body_kind.name(),
             sequence = self.sequence,
             body_hex,
             "proxy body chunk"

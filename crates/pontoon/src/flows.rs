@@ -13,7 +13,7 @@ use std::io::{IsTerminal as _, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use pontoon_proxy_proto::{Client, Direction, Flow, Header, Outcome, event};
+use pontoon_proxy_proto::{BodyKind, Client, Flow, Header, Outcome, event};
 use serde_json::{Value, json};
 
 use crate::commands::UsageError;
@@ -30,7 +30,7 @@ struct Options {
     follow: bool,
     json: bool,
     flow: Option<u64>,
-    body: Option<Direction>,
+    body: Option<BodyKind>,
 }
 
 fn parse(args: Vec<OsString>) -> Result<Options, UsageError> {
@@ -50,10 +50,10 @@ fn parse(args: Vec<OsString>) -> Result<Options, UsageError> {
             }
             Value(value) if options.body.is_none() => {
                 let value = value.string()?;
-                let direction = Direction::from_name(&value).ok_or_else(|| {
+                let body_kind = BodyKind::from_name(&value).ok_or_else(|| {
                     UsageError(format!("flows: {value:?} is neither request nor response"))
                 })?;
-                options.body = Some(direction);
+                options.body = Some(body_kind);
             }
             other => return Err(other.unexpected().into()),
         }
@@ -125,8 +125,8 @@ fn headers_json(headers: &[Header]) -> Value {
         .collect()
 }
 
-fn body_json(flow: &Flow, direction: Direction) -> Value {
-    let body = flow.body(direction);
+fn body_json(flow: &Flow, body_kind: BodyKind) -> Value {
+    let body = flow.body(body_kind);
     let outcome = Outcome::try_from(body.outcome).ok().and_then(Outcome::name);
     json!({"size": body.size, "held": body.held, "outcome": outcome})
 }
@@ -149,8 +149,8 @@ pub fn flow_json(flow: &Flow) -> Value {
         "elapsed_ms": flow.elapsed_ms,
         "request_headers": headers_json(&flow.request_headers),
         "response_headers": headers_json(&flow.response_headers),
-        "request": body_json(flow, Direction::Request),
-        "response": body_json(flow, Direction::Response),
+        "request": body_json(flow, BodyKind::Request),
+        "response": body_json(flow, BodyKind::Response),
     })
 }
 
@@ -244,8 +244,8 @@ fn detail(flow: &Flow, out: &mut impl Write) -> Result<()> {
     fact("started", Some(started(flow)))?;
     fact("first byte", flow.elapsed_ms.map(|ms| format!("{ms}ms")))?;
     fact("took", Some(duration(flow)).filter(|took| !took.is_empty()))?;
-    for direction in [Direction::Request, Direction::Response] {
-        let body = flow.body(direction);
+    for body_kind in [BodyKind::Request, BodyKind::Response] {
+        let body = flow.body(body_kind);
         let ended = Outcome::try_from(body.outcome)
             .ok()
             .and_then(Outcome::name)
@@ -253,11 +253,11 @@ fn detail(flow: &Flow, out: &mut impl Write) -> Result<()> {
         writeln!(
             out,
             "\n{} ({} body, {} held, {ended})",
-            direction.name(),
+            body_kind.name(),
             size(body.size),
             size(body.held)
         )?;
-        for header in flow.headers(direction) {
+        for header in flow.headers(body_kind) {
             writeln!(
                 out,
                 "  {}: {}",
@@ -341,7 +341,7 @@ pub fn flows(project: &Project, args: Vec<OsString>, out: &mut impl Write) -> Re
     let flow = client
         .flow(id)?
         .ok_or_else(|| anyhow!("the proxy does not hold flow {id}"))?;
-    let Some(direction) = options.body else {
+    let Some(body_kind) = options.body else {
         if options.json {
             writeln!(out, "{}", serde_json::to_string_pretty(&flow_json(&flow))?)?;
         } else {
@@ -349,13 +349,13 @@ pub fn flows(project: &Project, args: Vec<OsString>, out: &mut impl Write) -> Re
         }
         return Ok(());
     };
-    let body = client.body(id, direction)?;
-    let held = flow.body(direction);
+    let body = client.body(id, body_kind)?;
+    let held = flow.body(body_kind);
     if body.is_empty() && held.size > 0 {
         bail!(
             "the proxy holds none of flow {id}'s {} body; it captures bodies with \
              PROXY_CAPTURE_BODIES set, as -1",
-            direction.name()
+            body_kind.name()
         );
     }
     // Bytes as they were sent, unless a terminal would act on them.
@@ -383,7 +383,7 @@ mod tests {
     fn a_flow_and_its_body_are_named_in_order() {
         let options = parsed(&["12", "response"]).unwrap();
         assert_eq!(options.flow, Some(12));
-        assert_eq!(options.body, Some(Direction::Response));
+        assert_eq!(options.body, Some(BodyKind::Response));
         assert!(parsed(&["--json", "--follow"]).unwrap().follow);
         assert!(parsed(&["response"]).is_err());
         assert!(parsed(&["12", "both"]).is_err());
