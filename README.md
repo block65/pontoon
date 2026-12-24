@@ -604,7 +604,7 @@ On a host network, `egress: true` is host routing instead of the switch's gatewa
 
 ### Packet capture
 
-Set `capture` on a VM's network attachment and every frame that NIC sends or receives goes to a pcap, on every kind of network. QEMU dumps the frames down a pipe to a capture process pontoon runs beside it, as the same user, so neither capturing nor reading needs root. The process restamps each frame with the host's clock as it arrives, so a pcap lines up with logs and with other VMs' captures; QEMU's own stamps are its virtual clock, which stops while the host sleeps.
+Set `capture` on a VM's network attachment and every frame that NIC sends or receives goes to a pcap, on every kind of network. QEMU dumps the frames down a pipe to a capture process pontoon runs beside it, as the same user, so neither capturing nor reading needs root. The process restamps each frame with the host's clock as it arrives, so a pcap lines up with logs and with other VMs' captures; QEMU's own stamps are its virtual clock, which stops while the host sleeps. A slow disk does not hold the VM up: up to 64 MiB of frames per interface wait in memory, and past that frames are left out of the pcap and the VM's log says how many.
 
 ```yaml
 services:

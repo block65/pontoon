@@ -8,9 +8,12 @@
 //! VM's capture. So each captured NIC has a `filter-dump` whose file is a
 //! named pipe the launch makes and holds the reading end of for this process,
 //! which replaces the stamp of each record with the host's wall-clock time as
-//! it arrives and writes the record to the pcap. `filter-dump` writes the
-//! pipe with a blocking `writev`, so a reader that falls behind holds QEMU up
-//! until it catches up, and nothing worse.
+//! it arrives and hands it to a thread that writes the pcap. `filter-dump`
+//! writes the pipe with a blocking `writev` from QEMU's main loop, so a reader
+//! that falls behind stops the VM's network, and its other devices, until it
+//! catches up. A disk can hold a write up for seconds, so the reader never
+//! waits for one: records queue in memory up to [`QUEUE_MAX`], and past that
+//! they are left out of the pcap and counted in the VM's log.
 //!
 //! Not `filter-mirror` down a socket chardev: every chardev QEMU opens is
 //! non-blocking, and when a write gets `EAGAIN` the mirror's coroutine sleeps
@@ -30,6 +33,8 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitCode};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -53,6 +58,13 @@ const OPEN_TIMEOUT: Duration = Duration::from_mins(1);
 /// What the pipe holds before QEMU's writes block: the most an unprivileged
 /// process may ask for (`fs.pipe-max-size`).
 const PIPE_SIZE: libc::c_int = 1 << 20;
+
+/// Most bytes of records that wait for one pcap's disk: about 9 s of a
+/// 200 Mbit/s stream of 1300-byte datagrams at a `snaplen` of 128, in and out.
+/// The writer holds at most as much again while it writes it.
+const QUEUE_MAX: usize = 64 << 20;
+/// What an idle queue keeps allocated.
+const QUEUE_KEPT: usize = 1 << 20;
 
 /// A dumped frame longer than this is not a frame: the stream is out of step.
 const FRAME_MAX: usize = 1 << 20;
@@ -301,11 +313,7 @@ fn run(args: &[OsString]) -> Result<()> {
         }
         for index in closed.into_iter().rev() {
             let stream = streams.swap_remove(index);
-            eprintln!(
-                "capture: {} closed with {} frames",
-                stream.pcap.path.display(),
-                stream.pcap.frames
-            );
+            stream.pcap.close();
         }
     }
     Ok(())
@@ -336,7 +344,7 @@ struct Stream {
     pending: Vec<u8>,
     /// QEMU has opened the pipe and its pcap header has been read.
     opened: bool,
-    pcap: Pcap<File>,
+    pcap: Pcap,
 }
 
 impl Stream {
@@ -413,19 +421,106 @@ fn u32_ne(bytes: &[u8], at: usize) -> u32 {
     u32::from_ne_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
 }
 
-/// A pcap being written: its header is out, and each frame goes out as it comes.
-struct Pcap<W: Write> {
-    out: W,
-    path: PathBuf,
-    snaplen: u32,
+/// The records that wait for a pcap's disk.
+#[derive(Default)]
+struct Waiting {
+    records: Vec<u8>,
     frames: u64,
-    /// Set by the first write that fails: the rest of the frames are dropped
-    /// rather than the pipe, so QEMU is not left reporting every frame.
+    /// Frames left out since the writer last took the queue.
+    dropped: u64,
+    /// No more records come.
+    closed: bool,
+    /// The pcap cannot be written: what comes is discarded.
     failed: bool,
 }
 
-impl<W: Write> Pcap<W> {
-    fn new(mut out: W, path: PathBuf, snaplen: u32) -> Result<Self> {
+impl Waiting {
+    /// Queue `record`, or count it as dropped when that would take the queue
+    /// past `limit` bytes.
+    fn push(&mut self, record: &[u8], limit: usize) {
+        if self.failed {
+            return;
+        }
+        if self.records.len() + record.len() > limit {
+            self.dropped += 1;
+            return;
+        }
+        self.records.extend_from_slice(record);
+        self.frames += 1;
+    }
+}
+
+/// What the thread reading QEMU's pipes shares with a pcap's writer.
+#[derive(Default)]
+struct Queue {
+    waiting: Mutex<Waiting>,
+    ready: Condvar,
+}
+
+impl Queue {
+    fn lock(&self) -> MutexGuard<'_, Waiting> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Write what is queued to `out` until the queue is closed and empty.
+    fn write_to(&self, mut out: impl Write, path: &Path) {
+        let mut records = Vec::new();
+        let (mut written, mut lost) = (0_u64, 0_u64);
+        loop {
+            let mut waiting = self.lock();
+            while waiting.records.is_empty() && waiting.dropped == 0 && !waiting.closed {
+                waiting = self
+                    .ready
+                    .wait(waiting)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+            std::mem::swap(&mut records, &mut waiting.records);
+            let frames = std::mem::take(&mut waiting.frames);
+            let dropped = std::mem::take(&mut waiting.dropped);
+            let closed = waiting.closed;
+            drop(waiting);
+
+            if dropped > 0 {
+                lost += dropped;
+                eprintln!(
+                    "capture: {} is missing {dropped} frames: the disk fell behind",
+                    path.display()
+                );
+            }
+            if let Err(error) = out.write_all(&records) {
+                eprintln!(
+                    "capture: cannot write {}: {error}; its remaining frames are dropped",
+                    path.display()
+                );
+                let mut waiting = self.lock();
+                waiting.failed = true;
+                waiting.records = Vec::new();
+                return;
+            }
+            written += frames;
+            records.clear();
+            records.shrink_to(QUEUE_KEPT);
+            if closed {
+                eprintln!(
+                    "capture: {} closed with {written} frames, {lost} missing",
+                    path.display()
+                );
+                return;
+            }
+        }
+    }
+}
+
+/// A pcap being written, by a thread of its own.
+struct Pcap {
+    path: PathBuf,
+    snaplen: u32,
+    queue: Arc<Queue>,
+    writer: JoinHandle<()>,
+}
+
+impl Pcap {
+    fn new(mut out: impl Write + Send + 'static, path: PathBuf, snaplen: u32) -> Result<Self> {
         let mut header = Vec::with_capacity(DUMP_HEADER);
         header.extend(PCAP_MAGIC.to_le_bytes());
         header.extend(2_u16.to_le_bytes());
@@ -436,44 +531,56 @@ impl<W: Write> Pcap<W> {
         header.extend(LINKTYPE_ETHERNET.to_le_bytes());
         out.write_all(&header)
             .with_context(|| format!("cannot write {}", path.display()))?;
+        let queue = Arc::new(Queue::default());
+        let writer = std::thread::Builder::new()
+            .name("pcap".to_owned())
+            .spawn({
+                let queue = Arc::clone(&queue);
+                let path = path.clone();
+                move || queue.write_to(out, &path)
+            })
+            .with_context(|| format!("cannot start writing {}", path.display()))?;
         Ok(Self {
-            out,
             path,
             snaplen,
-            frames: 0,
-            failed: false,
+            queue,
+            writer,
         })
     }
 
-    /// Write `frame`, the kept part of a frame `length` bytes long, stamped `at`.
-    fn record(&mut self, at: SystemTime, frame: &[u8], length: u32) {
-        if self.failed {
-            return;
-        }
-        let since_epoch = at.duration_since(UNIX_EPOCH).unwrap_or_default();
-        let caplen = u32::try_from(frame.len())
-            .unwrap_or(u32::MAX)
-            .min(self.snaplen);
-        let mut record = Vec::with_capacity(RECORD_HEADER + caplen as usize);
-        record.extend(
-            u32::try_from(since_epoch.as_secs())
-                .unwrap_or(u32::MAX)
-                .to_le_bytes(),
-        );
-        record.extend(since_epoch.subsec_micros().to_le_bytes());
-        record.extend(caplen.to_le_bytes());
-        record.extend(length.to_le_bytes());
-        record.extend(&frame[..caplen as usize]);
-        if let Err(error) = self.out.write_all(&record) {
-            self.failed = true;
-            eprintln!(
-                "capture: cannot write {}: {error}; its remaining frames are dropped",
-                self.path.display()
-            );
-            return;
-        }
-        self.frames += 1;
+    /// Queue `frame`, the kept part of a frame `length` bytes long, stamped `at`.
+    fn record(&self, at: SystemTime, frame: &[u8], length: u32) {
+        let record = pcap_record(at, frame, length, self.snaplen);
+        self.queue.lock().push(&record, QUEUE_MAX);
+        self.queue.ready.notify_one();
     }
+
+    /// Write out what is queued and end the pcap.
+    fn close(self) {
+        self.queue.lock().closed = true;
+        self.queue.ready.notify_one();
+        if self.writer.join().is_err() {
+            eprintln!("capture: the writer of {} panicked", self.path.display());
+        }
+    }
+}
+
+/// A pcap record of `frame`, the kept part of a frame `length` bytes long,
+/// cut to `snaplen` and stamped `at`.
+fn pcap_record(at: SystemTime, frame: &[u8], length: u32, snaplen: u32) -> Vec<u8> {
+    let since_epoch = at.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let caplen = u32::try_from(frame.len()).unwrap_or(u32::MAX).min(snaplen);
+    let mut record = Vec::with_capacity(RECORD_HEADER + caplen as usize);
+    record.extend(
+        u32::try_from(since_epoch.as_secs())
+            .unwrap_or(u32::MAX)
+            .to_le_bytes(),
+    );
+    record.extend(since_epoch.subsec_micros().to_le_bytes());
+    record.extend(caplen.to_le_bytes());
+    record.extend(length.to_le_bytes());
+    record.extend(&frame[..caplen as usize]);
+    record
 }
 
 #[cfg(test)]
@@ -545,11 +652,14 @@ mod tests {
 
     #[test]
     fn frames_are_written_stamped_and_cut_to_the_snaplen() {
-        let mut pcap = Pcap::new(Vec::new(), PathBuf::from("x.pcap"), 4).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.pcap");
+        let pcap = Pcap::new(File::create(&path).unwrap(), path.clone(), 4).unwrap();
         let at = UNIX_EPOCH + Duration::new(1_700_000_000, 250_000_000);
         pcap.record(at, b"abcdef", 6);
         pcap.record(at, b"ab", 2);
-        let out = pcap.out;
+        pcap.close();
+        let out = std::fs::read(&path).unwrap();
         assert_eq!(&out[..4], &[0xd4, 0xc3, 0xb2, 0xa1]);
         assert_eq!(&out[16..20], &4_u32.to_le_bytes());
         assert_eq!(&out[20..24], &1_u32.to_le_bytes());
@@ -563,6 +673,42 @@ mod tests {
         assert_eq!(&second[8..12], &2_u32.to_le_bytes());
         assert_eq!(&second[12..16], &2_u32.to_le_bytes());
         assert_eq!(&second[16..], b"ab");
-        assert_eq!(pcap.frames, 2);
+    }
+
+    #[test]
+    fn a_full_queue_drops_whole_records_and_counts_them() {
+        let mut waiting = Waiting::default();
+        for record in [b"aaaa".as_slice(), b"bbbb", b"cccc", b"dd"] {
+            waiting.push(record, 10);
+        }
+        assert_eq!(waiting.records, b"aaaabbbbdd");
+        assert_eq!((waiting.frames, waiting.dropped), (3, 1));
+    }
+
+    #[test]
+    fn a_pcap_that_cannot_be_written_discards_what_comes() {
+        /// Takes the pcap's header and nothing after it.
+        struct Full(bool);
+        impl Write for Full {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if std::mem::replace(&mut self.0, true) {
+                    return Err(io::ErrorKind::StorageFull.into());
+                }
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let pcap = Pcap::new(Full(false), PathBuf::from("x.pcap"), 64).unwrap();
+        pcap.record(SystemTime::now(), b"one", 3);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !pcap.queue.lock().failed {
+            assert!(Instant::now() < deadline, "the failure was not recorded");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        pcap.record(SystemTime::now(), b"two", 3);
+        assert_eq!(pcap.queue.lock().records, b"");
+        pcap.close();
     }
 }

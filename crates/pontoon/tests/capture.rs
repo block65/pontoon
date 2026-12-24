@@ -5,7 +5,7 @@
 
 use std::ffi::CString;
 use std::fs::{File, OpenOptions};
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::os::fd::AsRawFd as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -172,6 +172,47 @@ fn every_interface_is_read_whatever_the_order_qemu_opens_in() {
     let b = std::fs::read(dir.path().join("b.pcap")).unwrap();
     assert_eq!(&a[40..], b"to a");
     assert_eq!(&b[40..], b"to b");
+}
+
+/// The disk is a pipe nobody reads yet, so writing the pcap blocks.
+#[test]
+fn a_disk_that_takes_nothing_does_not_hold_qemu_up() {
+    const FRAMES: usize = 40_000;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cap0.pipe");
+    let pcap = dir.path().join("lan.pcap");
+    let mut disk = pipe(&pcap);
+    let reader = pipe(&path);
+    let mut child = start(&[(&reader, &pcap, 128)]);
+    drop(reader);
+    let mut qemu = writer(&path);
+    let (sent, done) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        qemu.write_all(&dump_header(128)).unwrap();
+        let record = dumped(&[0x5a; 128], 1342);
+        for _ in 0..FRAMES {
+            qemu.write_all(&record).unwrap();
+        }
+        drop(qemu);
+        sent.send(()).unwrap();
+    });
+    let taken = done.recv_timeout(WAIT);
+    if taken.is_err() {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+    taken.expect("QEMU's writes waited for the disk");
+
+    // Once the disk takes writes again every queued frame reaches it.
+    // SAFETY: fcntl on a descriptor this process holds.
+    assert_eq!(
+        unsafe { libc::fcntl(disk.as_raw_fd(), libc::F_SETFL, 0) },
+        0
+    );
+    let mut data = Vec::new();
+    disk.read_to_end(&mut data).unwrap();
+    assert_eq!(data.len(), 24 + FRAMES * (16 + 128));
+    assert!(exit_status(&mut child).success());
 }
 
 #[test]
