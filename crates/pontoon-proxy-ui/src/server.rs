@@ -78,32 +78,33 @@ fn follow(state: &State) -> Result<()> {
     // Whatever was missed while not connected, the pages load now.
     tell(state, &Change::Reset);
     loop {
-        match client.event()?.kind {
-            Some(event::Kind::Flow(flow)) => tell(
-                state,
-                &Change::Flow {
-                    flow: Box::new(view(&flow)),
-                },
-            ),
-            Some(event::Kind::Progress(progress)) => tell(
-                state,
-                &Change::Progress {
-                    id: progress.id,
-                    dir: dir(Direction::try_from(progress.direction).unwrap_or(Direction::Request)),
-                    size: progress.size,
-                    held: progress.held,
-                },
-            ),
-            Some(event::Kind::Trimmed(trimmed)) => tell(
-                state,
-                &Change::Trimmed {
-                    first: trimmed.first,
-                },
-            ),
-            Some(event::Kind::Lagged(_)) => return Err(anyhow!("fell behind the proxy's changes")),
-            None => {}
+        if let Some(kind) = client.event()?.kind {
+            tell(state, &change(kind)?);
         }
     }
+}
+
+/// What the pages are told of `kind`.
+///
+/// # Errors
+/// This side lagged, or the proxy names a body this side does not know.
+fn change(kind: event::Kind) -> Result<Change> {
+    Ok(match kind {
+        event::Kind::Flow(flow) => Change::Flow {
+            flow: Box::new(view(&flow)),
+        },
+        event::Kind::Progress(progress) => Change::Progress {
+            id: progress.id,
+            dir: dir(Direction::try_from(progress.direction)
+                .context("the proxy reports progress of an unknown body")?),
+            size: progress.size,
+            held: progress.held,
+        },
+        event::Kind::Trimmed(trimmed) => Change::Trimmed {
+            first: trimmed.first,
+        },
+        event::Kind::Lagged(_) => return Err(anyhow!("fell behind the proxy's changes")),
+    })
 }
 
 const fn dir(direction: Direction) -> Dir {
@@ -312,7 +313,29 @@ pub async fn blocking<T: Send + 'static>(
 mod tests {
     use std::io::Write as _;
 
+    use pontoon_proxy_proto::Progress;
+
     use super::*;
+
+    #[test]
+    fn progress_of_an_unknown_body_is_an_error_and_not_a_request() {
+        let progress = |direction| {
+            change(event::Kind::Progress(Progress {
+                id: 1,
+                direction,
+                size: 2,
+                held: 2,
+            }))
+        };
+        assert!(matches!(
+            progress(1),
+            Ok(Change::Progress {
+                dir: Dir::Response,
+                ..
+            })
+        ));
+        assert!(progress(2).is_err());
+    }
 
     #[test]
     fn a_gzip_body_is_decoded_whole_and_as_far_as_it_goes() {
