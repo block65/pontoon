@@ -499,12 +499,15 @@ fn a_stuck_port_stalls_no_other_and_its_drops_are_counted() {
     let dir = tempfile::tempdir().unwrap();
     let child = start_logged(dir.path(), &["a.sock", "b.sock", "c.sock"]);
     let switch = dir.path().join("lan.sock");
-    let (a, b) = pair(dir.path(), &switch);
+    // Before b's hello, which floods to c too: bound after it, c may or may
+    // not be sent it.
     let c = port(dir.path(), "c.sock");
+    let (a, b) = pair(dir.path(), &switch);
     c.send_to(&frame([0xff; 6], MAC_C, b"hello"), &switch)
         .unwrap();
-    while received(&a).is_some() {}
-    while received(&b).is_some() {}
+    for socket in [&a, &b, &c] {
+        while received(socket).is_some() {}
+    }
 
     let reader = std::thread::spawn(move || {
         let mut got = Vec::new();
