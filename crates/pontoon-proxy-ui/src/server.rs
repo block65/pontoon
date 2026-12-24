@@ -91,12 +91,13 @@ fn follow(state: &State) -> Result<()> {
 fn change(kind: event::Kind) -> Result<Change> {
     Ok(match kind {
         event::Kind::Flow(flow) => Change::Flow {
-            flow: Box::new(view(&flow)),
+            flow: Box::new(FlowView::from(&*flow)),
         },
         event::Kind::Progress(progress) => Change::Progress {
             id: progress.id,
-            dir: dir(Direction::try_from(progress.direction)
-                .context("the proxy reports progress of an unknown body")?),
+            dir: Direction::try_from(progress.direction)
+                .context("the proxy reports progress of an unknown body")?
+                .into(),
             size: progress.size,
             held: progress.held,
         },
@@ -107,17 +108,21 @@ fn change(kind: event::Kind) -> Result<Change> {
     })
 }
 
-const fn dir(direction: Direction) -> Dir {
-    match direction {
-        Direction::Request => Dir::Request,
-        Direction::Response => Dir::Response,
+impl From<Direction> for Dir {
+    fn from(direction: Direction) -> Self {
+        match direction {
+            Direction::Request => Self::Request,
+            Direction::Response => Self::Response,
+        }
     }
 }
 
-const fn direction(dir: Dir) -> Direction {
-    match dir {
-        Dir::Request => Direction::Request,
-        Dir::Response => Direction::Response,
+impl From<Dir> for Direction {
+    fn from(dir: Dir) -> Self {
+        match dir {
+            Dir::Request => Self::Request,
+            Dir::Response => Self::Response,
+        }
     }
 }
 
@@ -140,28 +145,30 @@ fn body_info(flow: &Flow, direction: Direction) -> BodyInfo {
     }
 }
 
-fn view(flow: &Flow) -> FlowView {
-    FlowView {
-        id: flow.id,
-        revision: flow.revision,
-        started_ms: flow.started_ms,
-        ended_ms: flow.ended_ms,
-        log_flow_id: flow.log_flow_id,
-        attachment: flow.attachment.clone(),
-        consumer: flow.consumer.clone(),
-        method: flow.method.clone(),
-        scheme: flow.scheme.clone(),
-        host: flow.host.clone(),
-        port: flow.port,
-        path: flow.path.clone(),
-        request_headers: headers(&flow.request_headers),
-        status: flow.status,
-        response_headers: headers(&flow.response_headers),
-        elapsed_ms: flow.elapsed_ms,
-        error: flow.error.clone(),
-        denied: flow.denied.clone(),
-        request: body_info(flow, Direction::Request),
-        response: body_info(flow, Direction::Response),
+impl From<&Flow> for FlowView {
+    fn from(flow: &Flow) -> Self {
+        Self {
+            id: flow.id,
+            revision: flow.revision,
+            started_ms: flow.started_ms,
+            ended_ms: flow.ended_ms,
+            log_flow_id: flow.log_flow_id,
+            attachment: flow.attachment.clone(),
+            consumer: flow.consumer.clone(),
+            method: flow.method.clone(),
+            scheme: flow.scheme.clone(),
+            host: flow.host.clone(),
+            port: flow.port,
+            path: flow.path.clone(),
+            request_headers: headers(&flow.request_headers),
+            status: flow.status,
+            response_headers: headers(&flow.response_headers),
+            elapsed_ms: flow.elapsed_ms,
+            error: flow.error.clone(),
+            denied: flow.denied.clone(),
+            request: body_info(flow, Direction::Request),
+            response: body_info(flow, Direction::Response),
+        }
     }
 }
 
@@ -180,7 +187,7 @@ pub fn snapshot() -> Result<Snapshot> {
     Ok(Snapshot {
         instance: welcome.instance,
         capture_bodies: welcome.capture_bodies,
-        flows: client.flows()?.iter().map(view).collect(),
+        flows: client.flows()?.iter().map(FlowView::from).collect(),
     })
 }
 
@@ -189,7 +196,7 @@ pub fn snapshot() -> Result<Snapshot> {
 /// # Errors
 /// The proxy does not answer, or no longer holds the flow.
 pub fn body(id: u64, dir: Dir) -> Result<Vec<u8>> {
-    Ok(client()?.body(id, direction(dir))?)
+    Ok(client()?.body(id, dir.into())?)
 }
 
 /// `bytes` with the `coding` of a Content-Encoding header undone, as far as
@@ -273,7 +280,7 @@ pub fn body_view(id: u64, dir: Dir) -> Result<BodyView> {
     let flow = client
         .flow(id)?
         .ok_or_else(|| anyhow!("the proxy no longer holds flow {id}"))?;
-    let direction = direction(dir);
+    let direction = Direction::from(dir);
     let bytes = client.body(id, direction)?;
     let info = flow.body(direction);
     let partial = info.held < info.size || info.outcome != Outcome::Complete as i32;
