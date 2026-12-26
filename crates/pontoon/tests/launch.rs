@@ -1278,6 +1278,40 @@ fn restart_reads_every_secret_before_stopping_anything() {
     assert!(!range.run_dir().join("a/.secrets").exists());
 }
 
+fn restart_checks_an_attachments_shared_project_is_built_before_stopping_anything() {
+    let range = Range::new("services:\n  a:\n    layers: [base]\n");
+    range.ok(&["up"], &[]);
+    let pid = range.pid("a");
+    assert!(pid.is_some());
+
+    let config = range.dir.path().join("config/pontoon");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("config.yml"),
+        "version: 1\n\
+         profiles:\n  test: {attachments: {depot.files: {}}}\n\
+         projects:\n  depot:\n    services:\n      store:\n        layers: [base]\n        \
+         healthcheck: {test: 'true'}\n    exports:\n      files:\n        service: store\n        \
+         type: tcp\n        endpoints: {files: {port: 80}}\n",
+    )
+    .unwrap();
+    fs::set_permissions(config.join("config.yml"), fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(
+        range.dir.path().join("pontoon.yml"),
+        "attachments:\n  files: {project: depot, export: files, start: if-needed}\n\
+         services:\n  a:\n    layers: [base]\n    attachments: [files]\n",
+    )
+    .unwrap();
+
+    let out = range.fails(&["restart", "a"], &[PROFILE]);
+    assert!(
+        out.contains("`pontoon -p depot build` builds it")
+            && out.contains("initrds not built for: store"),
+        "{out}"
+    );
+    assert_eq!(range.pid("a"), pid);
+}
+
 fn a_guest_that_leaves_its_secrets_fails_the_launch_and_they_are_wiped() {
     let Some(range) = Range::with_secrets() else {
         return;
@@ -1319,6 +1353,10 @@ const TESTS: &[(&str, fn())] = &[
     (
         "restart_reads_every_secret_before_stopping_anything",
         restart_reads_every_secret_before_stopping_anything,
+    ),
+    (
+        "restart_checks_an_attachments_shared_project_is_built_before_stopping_anything",
+        restart_checks_an_attachments_shared_project_is_built_before_stopping_anything,
     ),
     (
         "a_guest_that_leaves_its_secrets_fails_the_launch_and_they_are_wiped",

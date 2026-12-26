@@ -286,8 +286,8 @@ fn prepare_volume_disk(
 
 /// Before anything is stopped or launched: the host's profile selection
 /// holds, every secret a launching VM asks for is granted, neither the kernel
-/// nor a granted secret file is reached through a writable mount, and every
-/// mount source is a directory.
+/// nor a granted secret file is reached through a writable mount, every mount
+/// source is a directory, and every attachment's shared project runs or can start.
 fn check_launchable(project: &Project, launching: &[String]) -> Result<()> {
     let grants = project.grants()?;
     let services = &project.compose.services;
@@ -318,7 +318,7 @@ fn check_launchable(project: &Project, launching: &[String]) -> Result<()> {
             }
         }
     }
-    Ok(())
+    crate::attach::check_attachable(project, launching)
 }
 
 /// Each launching VM's secrets, read from their sources.
@@ -512,7 +512,7 @@ fn check_kernel(project: &Project) -> Result<()> {
 /// What launching `vms` needs on the host: a runtime directory QEMU's options
 /// can name, the kernel, their initrds, and their TAPs, unless the launch may
 /// make those itself.
-fn preflight(project: &Project, vms: &[String]) -> Result<()> {
+pub(crate) fn preflight(project: &Project, vms: &[String]) -> Result<()> {
     // The sockets, pipes and share under it are written into QEMU's option
     // strings, where a comma ends a value.
     let run_dir = project.run_dir()?;

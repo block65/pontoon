@@ -466,12 +466,27 @@ impl Provider {
             caller,
             &mut Indented::new(status, &self.project.name),
         )
-        .with_context(|| {
-            format!(
-                "starting shared project {} (`pontoon -p {} build` builds it)",
-                self.project.name, self.project.name
-            )
-        })
+        .with_context(|| self.starting())
+    }
+
+    /// Refuse an export's service that neither runs nor has what it needs to launch.
+    fn check_startable(&self) -> Result<()> {
+        if self.running()? {
+            return Ok(());
+        }
+        let service = std::slice::from_ref(&self.export.service);
+        crate::launch::preflight(
+            &self.project,
+            &crate::launch::with_dependencies(&self.project, service),
+        )
+        .with_context(|| self.starting())
+    }
+
+    fn starting(&self) -> String {
+        format!(
+            "starting shared project {} (`pontoon -p {} build` builds it)",
+            self.project.name, self.project.name
+        )
     }
 
     /// The certificate of the CA the proxy intercepts TLS with, as the proxy left it.
@@ -1038,12 +1053,7 @@ pub fn attach(
         return Ok(None);
     }
     let env = Environ::from_process();
-    let Some(host) = Host::load(&env)? else {
-        bail!(
-            "{vm} lists attachments, which name shared projects in \
-             $XDG_CONFIG_HOME/pontoon/config.yml, and there is none"
-        );
-    };
+    let host = load_host(vm, &env)?;
     let launching = Launching::begin(&project.pid_file(vm)?, caller.owner)?;
     // Another launch of it finished while this one waited: its records are that QEMU's.
     if let VmState::Running(pid) = project.vm_state(vm)? {
@@ -1056,15 +1066,18 @@ pub fn attach(
     Ok(Some(launching))
 }
 
-fn attach_one(
+/// The grant for `vm`'s attachment `request` and the shared project it names.
+///
+/// # Errors
+/// The export is not defined or not granted, or `vm`'s environment asks for an
+/// output the attachment does not give.
+fn granted_provider(
     project: &Project,
     vm: &str,
     request: &Request,
     host: &Host,
     env: &Environ,
-    caller: &Caller,
-    status: &mut dyn Write,
-) -> Result<()> {
+) -> Result<(crate::global::AttachmentGrant, Provider)> {
     let grant = project
         .grants()?
         .require_attachment(&request.grant_key())?
@@ -1089,6 +1102,50 @@ fn attach_one(
         }
     }
     check_outputs(project, vm, request, &provider.export)?;
+    Ok((grant, provider))
+}
+
+/// Refuse a launch of `vms` whose attachments could not be made: one not
+/// granted, or one whose shared project is neither running nor built.
+///
+/// # Errors
+/// As [`attach`], as far as can be told without starting a shared project.
+pub fn check_attachable(project: &Project, vms: &[String]) -> Result<()> {
+    let env = Environ::from_process();
+    let mut host = None;
+    for vm in vms {
+        for request in listed(project, vm) {
+            if host.is_none() {
+                host = Some(load_host(vm, &env)?);
+            }
+            let Some(host) = &host else { continue };
+            granted_provider(project, vm, request, host, &env)
+                .and_then(|(_, provider)| provider.check_startable())
+                .with_context(|| format!("{vm}: attachment {}", request.name))?;
+        }
+    }
+    Ok(())
+}
+
+fn load_host(vm: &str, env: &Environ) -> Result<Host> {
+    Host::load(env)?.with_context(|| {
+        format!(
+            "{vm} lists attachments, which name shared projects in \
+             $XDG_CONFIG_HOME/pontoon/config.yml, and there is none"
+        )
+    })
+}
+
+fn attach_one(
+    project: &Project,
+    vm: &str,
+    request: &Request,
+    host: &Host,
+    env: &Environ,
+    caller: &Caller,
+    status: &mut dyn Write,
+) -> Result<()> {
+    let (grant, provider) = granted_provider(project, vm, request, host, env)?;
     provider.ensure_running(caller, status)?;
     let certificate = match provider.export.kind {
         crate::export::Kind::HttpProxy => Some(provider.ca_certificate()?),
