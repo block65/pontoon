@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write as _;
+use std::io::{self, Write as _};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
@@ -851,15 +851,31 @@ pub fn process_started_at(pid: i32) -> f64 {
         .split_whitespace()
         .collect();
     let start_ticks: f64 = fields[19].parse().expect("starttime");
-    let btime: f64 = fs::read_to_string("/proc/stat")
-        .expect("/proc/stat")
-        .lines()
-        .find_map(|line| line.strip_prefix("btime "))
-        .and_then(|value| value.trim().parse().ok())
-        .expect("btime");
     // SAFETY: sysconf reads a constant.
     let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
-    btime + start_ticks / f64::from(i32::try_from(ticks).expect("clock ticks per second"))
+    booted_at() + start_ticks / f64::from(i32::try_from(ticks).expect("clock ticks per second"))
+}
+
+/// Seconds since the epoch at which the host booted. /proc/stat's `btime` drops the
+/// fraction, which would date a process up to a second before it started.
+fn booted_at() -> f64 {
+    let mut uptime = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `uptime` is a timespec the call may write to.
+    let status = unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &raw mut uptime) };
+    assert_eq!(status, 0, "CLOCK_BOOTTIME: {}", io::Error::last_os_error());
+    let uptime = Duration::new(
+        u64::try_from(uptime.tv_sec).expect("uptime seconds"),
+        u32::try_from(uptime.tv_nsec).expect("uptime nanoseconds"),
+    );
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("a clock past the epoch");
+    now.checked_sub(uptime)
+        .expect("a boot past the epoch")
+        .as_secs_f64()
 }
 
 /// Seconds since the epoch of a UTC civil time.
