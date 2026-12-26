@@ -18,8 +18,8 @@ agent .10 ── sockets ── .1 eth0  gateway  eth1 .1 ── sockets ── 
 | VM | Networks | Memory | Runs |
 |---|---|---|---|
 | agent | sandbox 10.20.10.10 | 58m | nothing; curl to try it |
-| gateway | sandbox 10.20.10.1, wan 10.20.11.1 | 56m | iptables rules, dnsmasq, nginx |
-| inet | wan 10.20.11.10 | 52m | nginx with two sites |
+| gateway | sandbox 10.20.10.1, wan 10.20.11.1 | 60m | iptables rules, dnsmasq, nginx |
+| inet | wan 10.20.11.10 | 56m | nginx with two sites |
 
 agent runs only curl here, so it is sized for that. A VM that runs a real
 coding agent needs its runtime, tools and working tree in RAM: give it

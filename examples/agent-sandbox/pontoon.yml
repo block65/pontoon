@@ -50,7 +50,7 @@ services:
   # gateway (svc.start) runs the allowlisting resolver and the TLS-decrypting
   # proxy. Both log to the console, so `pontoon logs gateway` shows them.
   gateway:
-    memory: 56m
+    memory: 60m
     cpus: 1
     layers:
       - egress
@@ -75,7 +75,7 @@ services:
   # Two HTTPS sites, allowed.test and denied.test, with certificates from a
   # "public" CA that gateway trusts upstream. No route to the sandbox network.
   inet:
-    memory: 52m
+    memory: 56m
     cpus: 1
     layers:
       - inet
