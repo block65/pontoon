@@ -1235,7 +1235,7 @@
       "astru": {
         "class": "authority",
         "does": "offer a service to other projects, as the export \"{name}\"",
-        "means": "Projects a profile grants it to reach the service it names; an http-proxy export also adds the credentials listed to their requests.",
+        "means": "Projects a profile grants it to reach the service it names; an http-proxy export also adds the credentials listed to their requests, and keeps the record of them set here.",
         "without": "projects attached to it cannot start."
       }
     }
