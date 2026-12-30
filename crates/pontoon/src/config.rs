@@ -113,7 +113,12 @@ fn attachments_json(project: &Project, grants: &Grants) -> Value {
                         )
                     })
                     .collect();
-                json!({"bindings": bindings})
+                let record = match &grant.record {
+                    crate::export::Recording::Inherit => json!("export"),
+                    crate::export::Recording::Off => json!(false),
+                    crate::export::Recording::Policy(record) => record.to_json(),
+                };
+                json!({"bindings": bindings, "record": record})
             });
         out.insert(
             name.clone(),

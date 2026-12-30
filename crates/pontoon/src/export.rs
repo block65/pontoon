@@ -35,6 +35,8 @@ pub const DEFAULT_PORT: u16 = 3128;
 pub const DEFAULT_SUBNET: &str = "10.254.0.0/24";
 /// Where the proxy VM keeps the CA pontoon gives it, mounted from the provider's state directory.
 pub const GUEST_CA_DIR: &str = "/var/lib/pontoon-proxy/ca";
+/// Where the proxy VM keeps recorded attachments' traffic, mounted from the provider's state directory.
+pub const GUEST_RECORDS_DIR: &str = "/var/lib/pontoon-proxy/records";
 /// The file the proxy creates once it listens; the export service's healthcheck waits for it.
 pub const GUEST_READY: &str = "/run/pontoon-proxy/ready";
 /// Where the proxy reads registrations, one directory per consumer address.
@@ -42,19 +44,21 @@ pub const GUEST_ATTACHMENTS: &str = "/run/pontoon-proxy/attachments";
 /// The values `start` takes: the provider is started when it is not running.
 pub const START_IF_NEEDED: &str = "if-needed";
 
-const EXPORT_KEYS: [&str; 6] = [
+const EXPORT_KEYS: [&str; 7] = [
     "service",
     "type",
     "port",
     "network",
     "credentials",
     "endpoints",
+    "record",
 ];
+const RECORD_KEYS: [&str; 4] = ["bodies", "body_max", "keep_days", "keep_bytes"];
 const ENDPOINT_KEYS: [&str; 3] = ["port", "scheme", "path"];
 const NETWORK_KEYS: [&str; 3] = ["isolation", "access", "subnet"];
 const CREDENTIAL_KEYS: [&str; 4] = ["host", "port", "header", "scheme"];
 const REQUEST_KEYS: [&str; 4] = ["project", "export", "start", "intercept"];
-const GRANT_KEYS: [&str; 1] = ["bindings"];
+const GRANT_KEYS: [&str; 2] = ["bindings", "record"];
 /// The outputs a consumer's environment may take from an attachment.
 pub const OUTPUTS: [&str; 5] = ["url", "address", "port", "ca_bundle_path", "sentinel"];
 
@@ -106,6 +110,71 @@ pub struct Export {
     pub subnet: Cidr,
     /// The credentials a profile may bind for its consumers, by name.
     pub credentials: BTreeMap<String, Credential>,
+    /// What its proxy records of a consumer whose grant does not say.
+    pub record: Option<Record>,
+}
+
+/// What an `http-proxy` export's proxy keeps of one attachment's traffic, in
+/// files on the host that outlive the proxy.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Record {
+    /// Whether bodies are kept, beside each request's headers.
+    pub bodies: bool,
+    /// Most bytes of one body kept; all of it without one.
+    pub body_max: Option<u64>,
+    /// Days a day's records are kept after it; forever without one.
+    pub keep_days: Option<u64>,
+    /// Most bytes the attachment's records take, the oldest days going first.
+    pub keep_bytes: Option<u64>,
+}
+
+impl Record {
+    /// The policy as the registration and the attachment's record carry it.
+    #[must_use]
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "bodies": self.bodies,
+            "body_max": self.body_max,
+            "keep_days": self.keep_days,
+            "keep_bytes": self.keep_bytes,
+        })
+    }
+
+    /// A policy as [`Record::to_json`] wrote it.
+    #[must_use]
+    pub fn from_json(value: &serde_json::Value) -> Option<Self> {
+        let number = |key: &str| value.get(key).and_then(serde_json::Value::as_u64);
+        Some(Self {
+            bodies: value.get("bodies")?.as_bool()?,
+            body_max: number("body_max"),
+            keep_days: number("keep_days"),
+            keep_bytes: number("keep_bytes"),
+        })
+    }
+}
+
+/// What a profile's grant says of recording its consumers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Recording {
+    /// Nothing: the export's own `record` applies.
+    #[default]
+    Inherit,
+    /// `record: false`: no record, whatever the export says.
+    Off,
+    /// Its own policy, in place of the export's.
+    Policy(Record),
+}
+
+impl Recording {
+    /// The policy for a consumer of an export whose own is `export`.
+    #[must_use]
+    pub fn resolve(&self, export: Option<&Record>) -> Option<Record> {
+        match self {
+            Self::Inherit => export.cloned(),
+            Self::Off => None,
+            Self::Policy(record) => Some(record.clone()),
+        }
+    }
 }
 
 /// Where a credential goes: the one destination and header the proxy puts it
@@ -261,6 +330,8 @@ impl Request {
 pub struct Grant {
     /// Credential → key under the top-level secrets.
     pub bindings: BTreeMap<String, String>,
+    /// What is recorded of the consumer's traffic.
+    pub record: Recording,
 }
 
 /// An environment variable a consumer service takes from one of its attachments.
@@ -437,6 +508,11 @@ fn export_definition(name: &str, node: &Node, place: &str) -> Result<Export> {
     only("port", Kind::HttpProxy)?;
     only("credentials", Kind::HttpProxy)?;
     only("endpoints", Kind::Tcp)?;
+    only("record", Kind::HttpProxy)?;
+    let record = match map.get("record").filter(|node| !node.is_null()) {
+        None => None,
+        Some(node) => Some(record_definition(node, &format!("{place}.record"))?),
+    };
     let port = match map.get("port") {
         None => DEFAULT_PORT,
         Some(port) => port_number(port, &format!("{place}.port"))?,
@@ -492,7 +568,73 @@ fn export_definition(name: &str, node: &Node, place: &str) -> Result<Export> {
         endpoints,
         subnet,
         credentials,
+        record,
     })
+}
+
+/// A `record` policy: `{bodies, body_max, keep_days, keep_bytes}`, each optional.
+fn record_definition(node: &Node, place: &str) -> Result<Record> {
+    let map = mapping(node, place, &RECORD_KEYS)?;
+    let bodies = match map.get("bodies") {
+        None => false,
+        Some(bodies) => bodies.as_bool().ok_or_else(|| {
+            anyhow::anyhow!(
+                "{place}.bodies must be true or false, got {}",
+                bodies.repr()
+            )
+        })?,
+    };
+    let size = |key: &str| -> Result<Option<u64>> {
+        map.get(key)
+            .filter(|node| !node.is_null())
+            .map(|node| {
+                node.scalar_text().and_then(byte_size).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "{place}.{key} must be a size in bytes, or with k, m or g (64m), got {}",
+                        node.repr()
+                    )
+                })
+            })
+            .transpose()
+    };
+    let keep_days = map
+        .get("keep_days")
+        .filter(|node| !node.is_null())
+        .map(|node| {
+            node.scalar_text()
+                .and_then(|text| text.parse::<u64>().ok())
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "{place}.keep_days must be a number of days, got {}",
+                        node.repr()
+                    )
+                })
+        })
+        .transpose()?;
+    let body_max = size("body_max")?;
+    if body_max.is_some() && !bodies {
+        bail!("{place}.body_max limits bodies, which bodies: true keeps");
+    }
+    Ok(Record {
+        bodies,
+        body_max,
+        keep_days,
+        keep_bytes: size("keep_bytes")?,
+    })
+}
+
+/// The bytes `text` names: a number, or one with `k`, `m` or `g` for binary multiples.
+fn byte_size(text: &str) -> Option<u64> {
+    let (digits, scale) = match text.as_bytes().last()? {
+        b'k' => (&text[..text.len() - 1], 1 << 10),
+        b'm' => (&text[..text.len() - 1], 1 << 20),
+        b'g' => (&text[..text.len() - 1], 1 << 30),
+        _ => (text, 1_u64),
+    };
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u64>().ok()?.checked_mul(scale)
 }
 
 fn endpoint_definitions(node: Option<&Node>, place: &str) -> Result<BTreeMap<String, Endpoint>> {
@@ -700,7 +842,19 @@ pub fn parse_grants(
                 ),
             };
         }
-        grants.insert(written.clone(), Grant { bindings });
+        let record_place = format!("{grant_place}.record");
+        let record = match grant.get("record") {
+            None => Recording::Inherit,
+            Some(node) if node.is_null() => Recording::Inherit,
+            Some(node) if export.kind != Kind::HttpProxy => bail!(
+                "{record_place} is for an http-proxy export, and {written} is {}; got {}",
+                export.kind.name(),
+                node.repr()
+            ),
+            Some(node) if node.as_bool() == Some(false) => Recording::Off,
+            Some(node) => Recording::Policy(record_definition(node, &record_place)?),
+        };
+        grants.insert(written.clone(), Grant { bindings, record });
     }
     Ok(grants)
 }
@@ -965,6 +1119,81 @@ cache:
             let error = grant(text).unwrap_err().to_string();
             assert!(error.contains(said), "{text}: {error}");
         }
+    }
+
+    #[test]
+    fn a_record_policy_reads_on_an_export_and_a_grant_replaces_it() {
+        let recorded = PROXY.replace(
+            "  type: http-proxy",
+            "  type: http-proxy\n  record: {keep_days: 30}",
+        );
+        let exports = parsed(&recorded).unwrap();
+        let default = exports["http"].record.clone();
+        assert_eq!(
+            default,
+            Some(Record {
+                keep_days: Some(30),
+                ..Record::default()
+            })
+        );
+        let lookup = |project: &str| (project == "egress").then(|| exports.clone());
+        let grant = |text: &str| {
+            let node = crate::yaml::parse(text).unwrap();
+            parse_grants(node.as_ref(), "profiles.p.attachments", &lookup, &|_| true)
+                .map(|grants| grants["egress.http"].record.resolve(default.as_ref()))
+        };
+        assert_eq!(grant("egress.http: {}").unwrap(), default);
+        assert_eq!(grant("egress.http: {record: false}").unwrap(), None);
+        assert_eq!(
+            grant("egress.http: {record: {bodies: true, body_max: 64m, keep_bytes: 2g}}").unwrap(),
+            Some(Record {
+                bodies: true,
+                body_max: Some(64 << 20),
+                keep_days: None,
+                keep_bytes: Some(2 << 30),
+            })
+        );
+        for (text, said) in [
+            ("egress.http: {record: {body: true}}", "unknown key 'body'"),
+            (
+                "egress.http: {record: {bodies: 1}}",
+                "bodies must be true or false",
+            ),
+            (
+                "egress.http: {record: {body_max: 1m}}",
+                "bodies: true keeps",
+            ),
+            (
+                "egress.http: {record: {keep_bytes: 2t}}",
+                "must be a size in bytes",
+            ),
+            (
+                "egress.http: {record: {keep_days: soon}}",
+                "must be a number of days",
+            ),
+            ("egress.http: {record: true}", "must be a mapping"),
+        ] {
+            let error = grant(text).unwrap_err().to_string();
+            assert!(error.contains(said), "{text}: {error}");
+        }
+        let cache = CACHE.replace("  type: tcp", "  type: tcp\n  record: {}");
+        let error = parsed(&cache).unwrap_err().to_string();
+        assert!(
+            error.contains("record is for a http-proxy export"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_record_policy_survives_its_json() {
+        let record = Record {
+            bodies: true,
+            body_max: None,
+            keep_days: Some(365),
+            keep_bytes: Some(1 << 40),
+        };
+        assert_eq!(Record::from_json(&record.to_json()), Some(record));
+        assert_eq!(Record::from_json(&serde_json::Value::Null), None);
     }
 
     #[test]

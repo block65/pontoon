@@ -4,10 +4,10 @@
 
 use std::io::Write;
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd, RawFd};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 
 use crate::guest::Guest;
 use crate::project::Project;
@@ -201,6 +201,37 @@ pub fn remove_tree(path: &Path) -> Result<()> {
         }
         _ => Ok(()),
     }
+}
+
+/// Remove everything under `path` but the directories in `keep` that hold
+/// something, and `path` itself unless one of them is under it. Whether
+/// anything was kept.
+fn remove_tree_keeping(path: &Path, keep: &[PathBuf]) -> Result<bool> {
+    let holds_something =
+        |dir: &Path| std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some());
+    if keep.iter().any(|kept| kept == path) && holds_something(path) {
+        return Ok(true);
+    }
+    let inside = keep
+        .iter()
+        .any(|kept| kept.starts_with(path) && holds_something(kept));
+    if !inside || std::fs::symlink_metadata(path).is_ok_and(|meta| !meta.is_dir()) {
+        remove_tree(path)?;
+        return Ok(false);
+    }
+    let entries =
+        std::fs::read_dir(path).with_context(|| format!("cannot read {}", path.display()))?;
+    for entry in entries {
+        let entry = entry.with_context(|| format!("cannot read {}", path.display()))?;
+        let child = entry.path();
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            remove_tree_keeping(&child, keep)?;
+        } else {
+            std::fs::remove_file(&child)
+                .with_context(|| format!("cannot remove {}", child.display()))?;
+        }
+    }
+    Ok(true)
 }
 
 /// Remove `vm`'s runtime directory, and the sockets its QEMU bound outside
@@ -444,12 +475,28 @@ pub fn down(
     let state_dir = project.state_dir()?;
     remove_left_scratch_disks(state_dir)?;
     if purge {
-        remove_tree(state_dir)?;
+        // What a proxy recorded of its consumers is not the project's to lose with its logs.
+        let records: Vec<PathBuf> = project
+            .compose
+            .exports
+            .keys()
+            .map(|export| crate::attach::records_dir(project, export))
+            .collect::<Result<_>>()?;
+        let kept = remove_tree_keeping(state_dir, &records)?;
         writeln!(
             status,
             "down: removed logs, captures and volumes in {}",
             state_dir.display()
         )?;
+        for records in records.iter().filter(|_| kept) {
+            if records.is_dir() {
+                writeln!(
+                    status,
+                    "down: traffic records kept in {}",
+                    records.display()
+                )?;
+            }
+        }
     } else if state_dir.is_dir() {
         writeln!(
             status,
@@ -499,6 +546,40 @@ fn remove_left_scratch_disks(state_dir: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_purge_keeps_only_the_records_that_hold_something() {
+        let state = tempfile::tempdir().unwrap();
+        let root = state.path().join("egress");
+        let records = root.join("exports/http/records");
+        let empty = root.join("exports/other/records");
+        for dir in [
+            records.join("agent.default.out"),
+            empty.clone(),
+            root.join("exports/http/ca"),
+            root.join("proxy"),
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(root.join("proxy/console.log"), "log").unwrap();
+        std::fs::write(root.join("exports/http/ca/ca.key"), "key").unwrap();
+        let keep = [records.clone(), empty];
+
+        assert!(remove_tree_keeping(&root, &keep).unwrap());
+        assert!(records.join("agent.default.out").is_dir());
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(root.join("exports")).unwrap().count(), 1);
+        assert_eq!(
+            std::fs::read_dir(root.join("exports/http"))
+                .unwrap()
+                .count(),
+            1
+        );
+
+        std::fs::remove_dir(records.join("agent.default.out")).unwrap();
+        assert!(!remove_tree_keeping(&root, &keep).unwrap());
+        assert!(!root.exists());
+    }
 
     #[test]
     fn a_signal_to_a_held_process_that_exited_reaches_no_other() {

@@ -86,6 +86,8 @@ pub struct Grants {
 pub struct AttachmentGrant {
     /// Each of the export's credentials the consumer may use, and the secret bound to it.
     pub bindings: BTreeMap<String, Grant>,
+    /// What the export's proxy records of the consumer's traffic.
+    pub record: export::Recording,
 }
 
 impl Grants {
@@ -629,6 +631,7 @@ impl Host {
                     key.clone(),
                     AttachmentGrant {
                         bindings: self.bind(&grant.bindings),
+                        record: grant.record.clone(),
                     },
                 )
             })

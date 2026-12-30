@@ -292,6 +292,18 @@ fn a_shared_project_is_selected_by_name_from_anywhere_and_given_its_segment() {
                 .to_str()
                 .unwrap()
         );
+        assert_eq!(mounts[1]["target"], "/var/lib/pontoon-proxy/records");
+        assert_eq!(
+            mounts[1]["source"],
+            fixture
+                .path("state/pontoon/egress/exports/http/records")
+                .to_str()
+                .unwrap()
+        );
+        assert_eq!(
+            proxy["environment"]["PROXY_RECORDS"],
+            "/var/lib/pontoon-proxy/records"
+        );
         assert_eq!(config["networks"]["export-http"]["subnet"], "10.254.0.0/24");
         assert_eq!(config["exports"]["http"]["url"], "http://10.254.0.1:3128");
     }

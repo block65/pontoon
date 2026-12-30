@@ -181,6 +181,37 @@ defined with a blocking client in `crates/pontoon-proxy/proto`. A client
 sends `Hello` with the protocol's version first; the proxy refuses another
 version. After `Subscribe`, the proxy sends an event for every change.
 
+## Keep a durable record
+
+The flows above are held in memory and the log rotates. For a history that
+outlives the proxy, set `record` on the export, for every consumer, or on a
+profile's grant in `config.yml`, for the consumers that profile selects:
+
+```yaml
+profiles:
+  agents:
+    attachments:
+      shared-egress.http:
+        record: {bodies: true, keep_days: 365, keep_bytes: 200g}
+```
+
+The proxy then writes each of those consumers' requests under
+`$XDG_STATE_HOME/pontoon/shared-egress/exports/http/records/`, one directory
+per attachment and UTC day:
+
+```bash
+cd ~/.local/state/pontoon/shared-egress/exports/http/records
+jq -c 'select(.event == "request") | [.flow, .method, .host, .path]' \
+  workspace-a.default.outbound/2026-12-30/flows.jsonl
+jq -r 'select(.event == "body" and .body == "request") | .file' \
+  workspace-a.default.outbound/2026-12-30/flows.jsonl
+```
+
+Each body kept is a file beside `flows.jsonl`, its bytes as they passed. A
+recorded consumer's request is refused with 503 when it cannot be recorded,
+and such a consumer cannot set `intercept` once its bodies are kept. See
+[Records](../../README.md#records) for the policy's keys and retention.
+
 ## Inspect HTTP bodies
 
 `PROXY_CAPTURE_BODIES` on the proxy service enables body capture, for every
