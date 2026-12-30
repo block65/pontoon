@@ -1,19 +1,21 @@
-//! The durable record of an attachment's traffic, for attachments whose
-//! registration carries a `record` policy: files under `PROXY_RECORDS`, a
-//! host directory pontoon mounts, which outlive the proxy and its VM.
+//! The access log of an attachment's requests and responses, for attachments
+//! whose registration carries an `access_log` policy: files under
+//! `PROXY_ACCESS_LOG`, a host directory pontoon mounts, which outlive the proxy
+//! and its VM.
+//!
+//! The directory is flat, each name starting with an attachment's id:
 //!
 //! ```text
-//! <attachment id>/
-//!   policy.json             the policy last registered, which retention reads
-//!   <YYYY-MM-DD>/           the UTC day its flows started
-//!     flows.jsonl           one event a line, appended
-//!     <flow>.req, .res      a body's bytes as they passed
+//! <attachment id>.policy.json            the policy last registered, which retention reads
+//! <attachment id>.<YYYY-MM-DD>.jsonl     the events of flows started that UTC day, one a line
+//! <attachment id>.<YYYY-MM-DD>.bodies/   their bodies, made by the first one logged
+//!   <flow>.req, .res                     a body's bytes as they passed
 //! ```
 //!
-//! A request that cannot be recorded is refused, so a recorded attachment
-//! sends nothing the record does not show.
+//! A request that cannot be logged is refused, so a logged attachment sends
+//! nothing the access log does not show.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::CString;
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, Write as _};
@@ -30,67 +32,71 @@ use serde_json::{Value, json};
 use tokio::runtime::{Handle, RuntimeFlavor};
 use tracing::warn;
 
-/// The file in an attachment's directory holding its policy.
-const POLICY_FILE: &str = "policy.json";
-/// The file in a day's directory holding its events.
-const INDEX_FILE: &str = "flows.jsonl";
-/// Free space below which no new flow is recorded, so those under way can end.
+/// What ends the name of the file holding an attachment's policy.
+const POLICY_SUFFIX: &str = ".policy.json";
+/// What ends the name of the file holding a day's events.
+const INDEX_SUFFIX: &str = ".jsonl";
+/// What ends the name of the directory holding a day's bodies.
+const BODIES_SUFFIX: &str = ".bodies";
+/// The longest an attachment's id is, so every name made from it is a file name.
+const ID_MAX: usize = 200;
+/// Free space below which no new flow is logged, so those under way can end.
 const SPACE_FLOOR: u64 = 64 * 1024 * 1024;
 /// How often retention runs.
 const SWEEP_EVERY: Duration = Duration::from_hours(1);
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
-const POLICY_KEYS: [&str; 4] = ["bodies", "body_max", "keep_days", "keep_bytes"];
+const POLICY_KEYS: [&str; 4] = ["bodies", "body_limit", "max_age_days", "max_size"];
 
-/// What is kept of one attachment's traffic, as its registration says.
+/// What is logged of one attachment's traffic, as its registration says.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Policy {
-    /// Whether bodies are kept, beside each flow's headers.
+    /// Whether bodies are logged, beside each flow's headers.
     pub bodies: bool,
-    /// Most of one body kept; all of it without one.
-    pub body_max: Option<u64>,
-    /// Days a day's records are kept after it; forever without one.
-    pub keep_days: Option<u64>,
-    /// Most the attachment's records take, the oldest days going first.
-    pub keep_bytes: Option<u64>,
+    /// Most of one body logged, in bytes; all of it without one.
+    pub body_limit: Option<u64>,
+    /// Max age of a day's log, in days; no limit without one.
+    pub max_age_days: Option<u64>,
+    /// Max size of the attachment's log, in bytes, the oldest days going first.
+    pub max_size: Option<u64>,
 }
 
 impl Policy {
-    /// The policy a registration's `record` holds.
+    /// The policy a registration's `access_log` holds.
     ///
     /// # Errors
     /// An unknown key, or a value of the wrong shape.
     pub fn parse(value: &Value) -> Result<Self> {
         let Some(map) = value.as_object() else {
-            bail!("record must be an object");
+            bail!("access_log must be an object");
         };
         if let Some(unknown) = map.keys().find(|key| !POLICY_KEYS.contains(&key.as_str())) {
-            bail!("record: unknown key {unknown:?}");
+            bail!("access_log: unknown key {unknown:?}");
         }
         let number = |key: &str| match map.get(key) {
             None | Some(Value::Null) => Ok(None),
             Some(value) => value
                 .as_u64()
                 .map(Some)
-                .ok_or_else(|| anyhow!("record.{key} must be a whole number")),
+                .ok_or_else(|| anyhow!("access_log.{key} must be a whole number")),
         };
         Ok(Self {
             bodies: match map.get("bodies") {
                 None => false,
                 Some(Value::Bool(bodies)) => *bodies,
-                Some(_) => bail!("record.bodies must be true or false"),
+                Some(_) => bail!("access_log.bodies must be true or false"),
             },
-            body_max: number("body_max")?,
-            keep_days: number("keep_days")?,
-            keep_bytes: number("keep_bytes")?,
+            body_limit: number("body_limit")?,
+            max_age_days: number("max_age_days")?,
+            max_size: number("max_size")?,
         })
     }
 
     fn to_json(&self) -> Value {
         json!({
             "bodies": self.bodies,
-            "body_max": self.body_max,
-            "keep_days": self.keep_days,
-            "keep_bytes": self.keep_bytes,
+            "body_limit": self.body_limit,
+            "max_age_days": self.max_age_days,
+            "max_size": self.max_size,
         })
     }
 }
@@ -119,7 +125,7 @@ fn day_of(ms: u64) -> u64 {
     ms / DAY_MS
 }
 
-/// A day since 1970-01-01 as its directory is named: `YYYY-MM-DD`.
+/// A day since 1970-01-01 as file names carry it: `YYYY-MM-DD`.
 fn day_name(day: u64) -> String {
     // Days to a civil date, counting from 0000-03-01 so a leap day ends its year.
     let shifted = day + 719_468;
@@ -139,7 +145,7 @@ fn day_name(day: u64) -> String {
     format!("{year:04}-{month:02}-{day_of_month:02}")
 }
 
-/// The day a directory named `name` holds, when it is one [`day_name`] wrote.
+/// The day `name` is, when it is one [`day_name`] wrote.
 fn day_named(name: &str) -> Option<u64> {
     let mut parts = name.split('-');
     let year: u64 = parts.next()?.parse().ok()?;
@@ -158,11 +164,11 @@ fn day_named(name: &str) -> Option<u64> {
     (day_name(day) == name).then_some(day)
 }
 
-/// Whether `id` can name an attachment's directory: no separator, and not a
-/// name the directory already gives a meaning.
-fn names_a_directory(id: &str) -> bool {
+/// Whether `id` can start the names of an attachment's files: no separator,
+/// not hidden, and short enough for what follows it.
+fn names_files(id: &str) -> bool {
     !id.is_empty()
-        && id.len() <= 255
+        && id.len() <= ID_MAX
         && !id.starts_with('.')
         && id
             .bytes()
@@ -195,8 +201,8 @@ struct Index {
     policy: Policy,
 }
 
-/// The records directory, and what is open in it.
-pub struct Records {
+/// The access log directory, and what is open in it.
+pub struct AccessLog {
     root: PathBuf,
     /// Tells flows that start in one millisecond apart.
     sequence: AtomicU64,
@@ -204,8 +210,8 @@ pub struct Records {
     indexes: Mutex<HashMap<String, Index>>,
 }
 
-impl Records {
-    /// The records under `root`, which must take a file now.
+impl AccessLog {
+    /// The access log under `root`, which must take a file now.
     ///
     /// # Errors
     /// `root` cannot be written to.
@@ -214,7 +220,7 @@ impl Records {
         private_dir(&root)
             .and_then(|()| File::create(&probe))
             .and_then(|_| std::fs::remove_file(&probe))
-            .with_context(|| format!("cannot write records to {}", root.display()))?;
+            .with_context(|| format!("cannot write the access log to {}", root.display()))?;
         Ok(Arc::new(Self {
             root,
             sequence: AtomicU64::new(0),
@@ -222,34 +228,41 @@ impl Records {
         }))
     }
 
-    /// The directory the records are under.
+    /// The directory the access log is under.
     #[must_use]
     pub fn root(&self) -> &Path {
         &self.root
     }
 
-    fn day_dir(&self, attachment: &str, day: u64) -> PathBuf {
-        self.root.join(attachment).join(day_name(day))
+    fn index_path(&self, attachment: &str, day: u64) -> PathBuf {
+        self.root
+            .join(format!("{attachment}.{}{INDEX_SUFFIX}", day_name(day)))
+    }
+
+    fn policy_path(&self, attachment: &str) -> PathBuf {
+        self.root.join(format!("{attachment}{POLICY_SUFFIX}"))
     }
 
     fn open_index(&self, attachment: &str, day: u64) -> io::Result<File> {
-        let dir = self.day_dir(attachment, day);
-        private_dir(&dir)?;
         OpenOptions::new()
             .append(true)
             .create(true)
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW)
-            .open(dir.join(INDEX_FILE))
+            .open(self.index_path(attachment, day))
     }
 
     /// Replace the attachment's policy file whole, so retention never reads half of one.
     fn write_policy(&self, attachment: &str, policy: &Policy) -> io::Result<()> {
-        let dir = self.root.join(attachment);
-        private_dir(&dir)?;
-        let staged = dir.join(format!(".{POLICY_FILE}"));
-        std::fs::write(&staged, format!("{}\n", policy.to_json()))?;
-        std::fs::rename(&staged, dir.join(POLICY_FILE))
+        let staged = self.root.join(format!(".{attachment}{POLICY_SUFFIX}"));
+        OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&staged)?
+            .write_all(format!("{}\n", policy.to_json()).as_bytes())?;
+        std::fs::rename(&staged, self.policy_path(attachment))
     }
 
     /// Append `line` to the events of `attachment`'s `day`. With `policy`,
@@ -282,15 +295,15 @@ impl Records {
         }
         let written = index.file.write_all(line);
         if written.is_err() {
-            // Opened again by the next event, should the directory have been replaced.
+            // Opened again by the next event, should the file have been replaced.
             indexes.remove(attachment);
         }
         written
     }
 
     fn check(&self, attachment: &str) -> Result<()> {
-        if !names_a_directory(attachment) {
-            bail!("attachment id {attachment:?} cannot name a directory");
+        if !names_files(attachment) {
+            bail!("attachment id {attachment:?} cannot name a file");
         }
         let free = free_bytes(&self.root)
             .with_context(|| format!("cannot measure {}", self.root.display()))?;
@@ -300,10 +313,10 @@ impl Records {
         Ok(())
     }
 
-    /// Start the record of a flow of `attachment` with its `request` event.
+    /// Start the log of a flow of `attachment` with its `request` event.
     ///
     /// # Errors
-    /// The event cannot be written, or too little space is left to record the flow.
+    /// The event cannot be written, or too little space is left to log the flow.
     pub fn begin(
         self: &Arc<Self>,
         attachment: &str,
@@ -313,7 +326,7 @@ impl Records {
         self.check(attachment)?;
         let now = now_ms();
         let flow = Flow {
-            records: Arc::clone(self),
+            log: Arc::clone(self),
             attachment: attachment.to_owned(),
             day: day_of(now),
             key: format!("{now}-{}", self.sequence.fetch_add(1, Ordering::Relaxed)),
@@ -323,7 +336,7 @@ impl Records {
         Ok(Arc::new(flow))
     }
 
-    /// Record a request of `attachment` the proxy refused.
+    /// Log a request of `attachment` the proxy refused.
     ///
     /// # Errors
     /// The event cannot be written.
@@ -338,7 +351,7 @@ impl Records {
             Some(policy),
             format!("{denial}\n").as_bytes(),
         )
-        .with_context(|| format!("cannot record a denial of {attachment}"))
+        .with_context(|| format!("cannot log a denial of {attachment}"))
     }
 
     /// Run retention now and every [`SWEEP_EVERY`] after.
@@ -348,20 +361,20 @@ impl Records {
             if let Err(error) =
                 tokio::task::spawn_blocking(move || sweep(&root, day_of(now_ms()))).await
             {
-                warn!(%error, "record retention failed");
+                warn!(%error, "access log retention failed");
             }
             tokio::time::sleep(SWEEP_EVERY).await;
         }
     }
 }
 
-/// One flow's record.
+/// One flow's entry in the access log.
 pub struct Flow {
-    records: Arc<Records>,
+    log: Arc<AccessLog>,
     attachment: String,
-    /// The day it started, whose directory holds all of it.
+    /// The day it started, whose files hold all of it.
     day: u64,
-    /// Its name in the record: when it started and a number.
+    /// Its name in the access log: when it started and a number.
     key: String,
     policy: Policy,
 }
@@ -371,32 +384,32 @@ impl Flow {
         fields["event"] = json!(event);
         fields["flow"] = json!(self.key);
         fields["time_ms"] = json!(now_ms());
-        self.records
+        self.log
             .append(
                 &self.attachment,
                 self.day,
                 policy,
                 format!("{fields}\n").as_bytes(),
             )
-            .with_context(|| format!("cannot record flow {} of {}", self.key, self.attachment))
+            .with_context(|| format!("cannot log flow {} of {}", self.key, self.attachment))
     }
 
-    /// Record what happened to the flow after its request went out. The
-    /// request has left by then, so a failure is logged, not answered.
+    /// Log what happened to the flow after its request went out. The
+    /// request has left by then, so a failure is warned of, not answered.
     pub fn note(&self, event: &str, fields: Value) {
         if let Err(error) = self.event(event, fields, None) {
             warn!(
                 attachment = self.attachment.as_str(),
                 error = %format!("{error:#}"),
-                "flow record incomplete"
+                "access log incomplete for a flow"
             );
         }
     }
 
-    /// The record of one of the flow's bodies.
+    /// The log of one of the flow's bodies.
     #[must_use]
-    pub fn body(self: &Arc<Self>, body_kind: BodyKind) -> BodyRecord {
-        BodyRecord {
+    pub fn body(self: &Arc<Self>, body_kind: BodyKind) -> BodyLog {
+        BodyLog {
             flow: Arc::clone(self),
             body_kind,
             file: None,
@@ -415,9 +428,9 @@ pub fn headers(headers: &[Header]) -> Value {
         .collect()
 }
 
-/// One body's record: its bytes in a file of their own when the policy keeps
+/// One body's log: its bytes in a file of their own when the policy keeps
 /// bodies, and an event once it ends.
-pub struct BodyRecord {
+pub struct BodyLog {
     flow: Arc<Flow>,
     body_kind: BodyKind,
     /// The body's file, made by its first byte kept.
@@ -428,13 +441,31 @@ pub struct BodyRecord {
     error: Option<String>,
 }
 
-impl BodyRecord {
+impl BodyLog {
+    /// The body's file, as its event names it: its path under the access log directory.
     fn file_name(&self) -> String {
         let extension = match self.body_kind {
             BodyKind::Request => "req",
             BodyKind::Response => "res",
         };
-        format!("{}.{extension}", self.flow.key)
+        format!(
+            "{}.{}{BODIES_SUFFIX}/{}.{extension}",
+            self.flow.attachment,
+            day_name(self.flow.day),
+            self.flow.key
+        )
+    }
+
+    fn create(&self) -> io::Result<File> {
+        let path = self.flow.log.root.join(self.file_name());
+        if let Some(bodies) = path.parent() {
+            private_dir(bodies)?;
+        }
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
     }
 
     /// More of the body passed through.
@@ -445,7 +476,7 @@ impl BodyRecord {
         let room = self
             .flow
             .policy
-            .body_max
+            .body_limit
             .map_or(u64::MAX, |limit| limit.saturating_sub(self.kept));
         let data = &data[..usize::try_from(room).map_or(data.len(), |room| room.min(data.len()))];
         if data.is_empty() {
@@ -453,16 +484,8 @@ impl BodyRecord {
         }
         let written = match &mut self.file {
             Some(file) => file.write_all(data),
-            None => OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(
-                    self.flow
-                        .records
-                        .day_dir(&self.flow.attachment, self.flow.day)
-                        .join(self.file_name()),
-                )
+            None => self
+                .create()
                 .and_then(|file| self.file.insert(file).write_all(data)),
         };
         match written {
@@ -472,7 +495,7 @@ impl BodyRecord {
                     attachment = self.flow.attachment.as_str(),
                     flow = self.flow.key.as_str(),
                     %error,
-                    "body record incomplete"
+                    "access log incomplete for a body"
                 );
                 self.error = Some(error.to_string());
             }
@@ -496,79 +519,108 @@ impl BodyRecord {
     }
 }
 
-/// The bytes of the files in `dir`.
-fn dir_bytes(dir: &Path) -> u64 {
-    std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| entry.metadata().ok())
-        .filter(std::fs::Metadata::is_file)
-        .map(|meta| meta.len())
-        .sum()
+/// The bytes of `path`: a file's, or those of the files in a directory.
+fn bytes_of(path: &Path) -> u64 {
+    match std::fs::read_dir(path) {
+        Ok(entries) => entries
+            .flatten()
+            .filter_map(|entry| entry.metadata().ok())
+            .filter(std::fs::Metadata::is_file)
+            .map(|meta| meta.len())
+            .sum(),
+        Err(_) => std::fs::metadata(path).map_or(0, |meta| meta.len()),
+    }
+}
+
+/// The attachment id a name in the access log directory starts with, and the
+/// day it holds; no day for a policy file. `None` for any other name.
+fn entry_named(name: &str) -> Option<(&str, Option<u64>)> {
+    let (id, day) = if let Some(id) = name.strip_suffix(POLICY_SUFFIX) {
+        (id, None)
+    } else {
+        let dated = name
+            .strip_suffix(INDEX_SUFFIX)
+            .or_else(|| name.strip_suffix(BODIES_SUFFIX))?;
+        let (id, day) = dated.rsplit_once('.')?;
+        (id, Some(day_named(day)?))
+    };
+    names_files(id).then_some((id, day))
 }
 
 /// Apply each attachment's policy under `root` as of `today`: days older than
-/// `keep_days` go, then the oldest until what is left fits `keep_bytes`.
-/// Today's records stay whatever they take.
+/// `max_age_days` go, then the oldest until what is left fits `max_size`.
+/// Today's log stays whatever it takes.
 pub fn sweep(root: &Path, today: u64) {
-    let Ok(attachments) = std::fs::read_dir(root) else {
+    let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
-    for attachment in attachments.flatten() {
-        let dir = attachment.path();
-        if !attachment.file_type().is_ok_and(|kind| kind.is_dir()) {
-            continue;
+    // Each attachment's days, oldest first, with the file and directory of each.
+    let mut attachments: BTreeMap<String, BTreeMap<u64, Vec<PathBuf>>> = BTreeMap::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if let Some((id, Some(day))) = name.to_str().and_then(entry_named) {
+            attachments
+                .entry(id.to_owned())
+                .or_default()
+                .entry(day)
+                .or_default()
+                .push(entry.path());
         }
-        let policy = std::fs::read(dir.join(POLICY_FILE))
+    }
+    for (id, days) in attachments {
+        let policy = std::fs::read(root.join(format!("{id}{POLICY_SUFFIX}")))
             .map_err(anyhow::Error::from)
             .and_then(|bytes| Ok(serde_json::from_slice::<Value>(&bytes)?))
             .and_then(|value| Policy::parse(&value));
-        let policy = match policy {
-            Ok(policy) => policy,
-            Err(error) => {
-                warn!(
-                    attachment = %attachment.file_name().to_string_lossy(),
-                    error = %format!("{error:#}"),
-                    "records kept: no policy to apply"
-                );
-                continue;
-            }
-        };
-        let mut days: Vec<(u64, PathBuf)> = std::fs::read_dir(&dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-            .filter_map(|entry| Some((day_named(entry.file_name().to_str()?)?, entry.path())))
-            .filter(|(day, _)| *day < today)
-            .collect();
-        days.sort_unstable();
-        let remove = |path: &Path| {
-            if let Err(error) = std::fs::remove_dir_all(path) {
-                warn!(path = %path.display(), %error, "records not removed");
-            }
-        };
-        if let Some(keep_days) = policy.keep_days {
-            days.retain(|(day, path)| {
-                let old = today - day > keep_days;
-                if old {
-                    remove(path);
-                }
-                !old
-            });
+        match policy {
+            Ok(policy) => prune(&policy, days, today),
+            Err(error) => warn!(
+                attachment = id.as_str(),
+                error = %format!("{error:#}"),
+                "access log not pruned: no policy to apply"
+            ),
         }
-        let Some(keep_bytes) = policy.keep_bytes else {
-            continue;
-        };
-        let mut sizes: Vec<u64> = days.iter().map(|(_, path)| dir_bytes(path)).collect();
-        let mut total: u64 = sizes.iter().sum::<u64>() + dir_bytes(&dir.join(day_name(today)));
-        let mut oldest = 0;
-        while total > keep_bytes && oldest < days.len() {
-            remove(&days[oldest].1);
-            total -= std::mem::take(&mut sizes[oldest]);
-            oldest += 1;
+    }
+}
+
+/// Remove from one attachment's `days` those `policy` no longer allows as of `today`.
+fn prune(policy: &Policy, days: BTreeMap<u64, Vec<PathBuf>>, today: u64) {
+    let remove = |paths: &[PathBuf]| {
+        for path in paths {
+            let removed = if path.is_dir() {
+                std::fs::remove_dir_all(path)
+            } else {
+                std::fs::remove_file(path)
+            };
+            if let Err(error) = removed {
+                warn!(path = %path.display(), %error, "access log day not removed");
+            }
         }
+    };
+    let mut days: Vec<(u64, Vec<PathBuf>)> = days.into_iter().collect();
+    if let Some(max_age_days) = policy.max_age_days {
+        days.retain(|(day, paths)| {
+            let old = *day < today && today - day > max_age_days;
+            if old {
+                remove(paths);
+            }
+            !old
+        });
+    }
+    let Some(max_size) = policy.max_size else {
+        return;
+    };
+    let sizes: Vec<u64> = days
+        .iter()
+        .map(|(_, paths)| paths.iter().map(|path| bytes_of(path)).sum())
+        .collect();
+    let mut total: u64 = sizes.iter().sum();
+    for ((day, paths), size) in days.iter().zip(sizes) {
+        if total <= max_size || *day >= today {
+            break;
+        }
+        remove(paths);
+        total -= size;
     }
 }
 
@@ -584,10 +636,10 @@ mod tests {
             .collect()
     }
 
-    fn keeping_bodies(body_max: Option<u64>) -> Policy {
+    fn logging_bodies(body_limit: Option<u64>) -> Policy {
         Policy {
             bodies: true,
-            body_max,
+            body_limit,
             ..Policy::default()
         }
     }
@@ -617,21 +669,44 @@ mod tests {
     }
 
     #[test]
+    fn names_are_read_from_the_right() {
+        assert_eq!(
+            entry_named("myapp.agent.outbound.2026-12-30.jsonl"),
+            Some(("myapp.agent.outbound", Some(20_817)))
+        );
+        assert_eq!(
+            entry_named("a.2026-12-29.2026-12-30.bodies"),
+            Some(("a.2026-12-29", Some(20_817)))
+        );
+        assert_eq!(entry_named("a.b.c.policy.json"), Some(("a.b.c", None)));
+        for name in [
+            ".a.policy.json",
+            ".writable",
+            "a.2026-12-30.txt",
+            "a.2026-13-30.jsonl",
+            "2026-12-30.jsonl",
+            ".policy.json",
+        ] {
+            assert_eq!(entry_named(name), None, "{name}");
+        }
+    }
+
+    #[test]
     fn a_policy_parses_and_refuses_what_it_does_not_know() {
-        let policy = Policy::parse(&json!({"bodies": true, "body_max": 10, "keep_days": 3}));
+        let policy = Policy::parse(&json!({"bodies": true, "body_limit": 10, "max_age_days": 3}));
         assert_eq!(
             policy.ok(),
             Some(Policy {
                 bodies: true,
-                body_max: Some(10),
-                keep_days: Some(3),
-                keep_bytes: None,
+                body_limit: Some(10),
+                max_age_days: Some(3),
+                max_size: None,
             })
         );
         assert_eq!(Policy::parse(&json!({})).ok(), Some(Policy::default()));
         for bad in [
             json!({"bodies": "yes"}),
-            json!({"keep_days": -1}),
+            json!({"max_age_days": -1}),
             json!({"keep": 1}),
             json!([]),
         ] {
@@ -640,11 +715,11 @@ mod tests {
     }
 
     #[test]
-    fn a_flow_is_recorded_as_events_and_its_bodies_as_sent() -> Result<()> {
+    fn a_flow_is_logged_as_events_and_its_bodies_as_sent() -> Result<()> {
         let root = tempfile::tempdir()?;
-        let records = Records::open(root.path().to_owned())?;
-        let policy = keeping_bodies(Some(5));
-        let flow = records.begin("w.default.out", &policy, json!({"method": "POST"}))?;
+        let access_log = AccessLog::open(root.path().to_owned())?;
+        let policy = logging_bodies(Some(5));
+        let flow = access_log.begin("w.default.out", &policy, json!({"method": "POST"}))?;
         let mut request = flow.body(BodyKind::Request);
         request.chunk(b"hel");
         request.chunk(b"lo world");
@@ -652,46 +727,54 @@ mod tests {
         let mut response = flow.body(BodyKind::Response);
         response.end(0, Outcome::Complete);
 
-        let day = records.day_dir("w.default.out", flow.day);
-        let events = lines(&day.join(INDEX_FILE));
+        let events = lines(&access_log.index_path("w.default.out", flow.day));
         assert_eq!(events.len(), 3);
         assert_eq!(events[0]["event"], "request");
         assert_eq!(events[0]["method"], "POST");
         assert_eq!(events[0]["flow"], json!(flow.key));
         assert_eq!(events[1]["bytes"], 11);
         assert_eq!(events[1]["kept"], 5);
+        // The file is named from the access log directory.
+        assert_eq!(
+            events[1]["file"],
+            json!(format!(
+                "w.default.out.{}.bodies/{}.req",
+                day_name(flow.day),
+                flow.key
+            ))
+        );
         let file = events[1]["file"].as_str().expect("the body's file");
-        assert_eq!(std::fs::read(day.join(file))?, b"hello");
+        assert_eq!(std::fs::read(root.path().join(file))?, b"hello");
         // A body with nothing in it has no file.
         assert_eq!(events[2]["file"], Value::Null);
-        let written = std::fs::read(root.path().join("w.default.out").join(POLICY_FILE))?;
+        let written = std::fs::read(root.path().join("w.default.out.policy.json"))?;
         assert_eq!(Policy::parse(&serde_json::from_slice(&written)?)?, policy);
         Ok(())
     }
 
     #[test]
-    fn without_bodies_only_their_sizes_are_recorded() -> Result<()> {
+    fn without_bodies_only_their_sizes_are_logged() -> Result<()> {
         let root = tempfile::tempdir()?;
-        let records = Records::open(root.path().to_owned())?;
-        let flow = records.begin("w.default.out", &Policy::default(), json!({}))?;
+        let access_log = AccessLog::open(root.path().to_owned())?;
+        let flow = access_log.begin("w.default.out", &Policy::default(), json!({}))?;
         let mut body = flow.body(BodyKind::Request);
         body.chunk(b"secret");
         body.end(6, Outcome::Complete);
-        let day = records.day_dir("w.default.out", flow.day);
-        let events = lines(&day.join(INDEX_FILE));
+        let events = lines(&access_log.index_path("w.default.out", flow.day));
         assert_eq!(events[1]["bytes"], 6);
         assert_eq!(events[1]["kept"], 0);
-        assert_eq!(std::fs::read_dir(&day)?.count(), 1);
+        // The day's events and the policy: no directory of bodies.
+        assert_eq!(std::fs::read_dir(root.path())?.count(), 2);
         Ok(())
     }
 
     #[test]
-    fn an_id_that_is_not_a_directory_name_is_refused() -> Result<()> {
+    fn an_id_that_cannot_name_a_file_is_refused() -> Result<()> {
         let root = tempfile::tempdir()?;
-        let records = Records::open(root.path().to_owned())?;
+        let access_log = AccessLog::open(root.path().to_owned())?;
         for id in ["../escape", "a/b", ".hidden", ""] {
             assert!(
-                records.begin(id, &Policy::default(), json!({})).is_err(),
+                access_log.begin(id, &Policy::default(), json!({})).is_err(),
                 "{id:?}"
             );
         }
@@ -702,31 +785,42 @@ mod tests {
     #[test]
     fn retention_removes_old_days_then_the_oldest_over_the_byte_limit() -> Result<()> {
         let root = tempfile::tempdir()?;
-        let records = Records::open(root.path().to_owned())?;
+        let access_log = AccessLog::open(root.path().to_owned())?;
         let today = 20_817;
         let policy = Policy {
-            keep_days: Some(10),
-            keep_bytes: Some(250),
+            max_age_days: Some(10),
+            max_size: Some(250),
             ..Policy::default()
         };
-        records.write_policy("w.default.out", &policy)?;
-        let day_dir = |day: u64| records.day_dir("w.default.out", day);
+        access_log.write_policy("w.default.out", &policy)?;
+        let index = |day: u64| access_log.index_path("w.default.out", day);
+        let bodies = |day: u64| index(day).with_extension("bodies");
         for day in [today - 11, today - 3, today - 2, today - 1, today] {
-            private_dir(&day_dir(day))?;
-            std::fs::write(day_dir(day).join(INDEX_FILE), [0_u8; 100])?;
+            std::fs::write(index(day), [0_u8; 40])?;
+            private_dir(&bodies(day))?;
+            std::fs::write(bodies(day).join("1-0.req"), [0_u8; 60])?;
         }
         // Without a policy file, nothing of an attachment goes.
-        let unknown = root.path().join("other").join(day_name(today - 400));
-        private_dir(&unknown)?;
+        let unknown = root
+            .path()
+            .join(format!("other.{}.jsonl", day_name(today - 400)));
+        std::fs::write(&unknown, "")?;
+        // Nor does a name that is not the access log's.
+        let foreign = root.path().join("w.default.out.notes");
+        std::fs::write(&foreign, "")?;
 
         sweep(root.path(), today);
 
         let kept: Vec<bool> = [today - 11, today - 3, today - 2, today - 1, today]
             .iter()
-            .map(|day| day_dir(*day).exists())
+            .map(|day| index(*day).exists() && bodies(*day).exists())
             .collect();
         assert_eq!(kept, [false, false, false, true, true]);
-        assert!(unknown.exists());
+        let gone = [today - 11, today - 3, today - 2]
+            .iter()
+            .all(|day| !index(*day).exists() && !bodies(*day).exists());
+        assert!(gone);
+        assert!(unknown.exists() && foreign.exists());
         Ok(())
     }
 }

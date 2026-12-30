@@ -35,8 +35,8 @@ pub const DEFAULT_PORT: u16 = 3128;
 pub const DEFAULT_SUBNET: &str = "10.254.0.0/24";
 /// Where the proxy VM keeps the CA pontoon gives it, mounted from the provider's state directory.
 pub const GUEST_CA_DIR: &str = "/var/lib/pontoon-proxy/ca";
-/// Where the proxy VM keeps recorded attachments' traffic, mounted from the provider's state directory.
-pub const GUEST_RECORDS_DIR: &str = "/var/lib/pontoon-proxy/records";
+/// Where the proxy VM keeps the access log, mounted from the provider's state directory.
+pub const GUEST_ACCESS_LOG_DIR: &str = "/var/lib/pontoon-proxy/access-log";
 /// The file the proxy creates once it listens; the export service's healthcheck waits for it.
 pub const GUEST_READY: &str = "/run/pontoon-proxy/ready";
 /// Where the proxy reads registrations, one directory per consumer address.
@@ -51,14 +51,14 @@ const EXPORT_KEYS: [&str; 7] = [
     "network",
     "credentials",
     "endpoints",
-    "record",
+    "access_log",
 ];
-const RECORD_KEYS: [&str; 4] = ["bodies", "body_max", "keep_days", "keep_bytes"];
+const ACCESS_LOG_KEYS: [&str; 4] = ["bodies", "body_limit", "max_age_days", "max_size"];
 const ENDPOINT_KEYS: [&str; 3] = ["port", "scheme", "path"];
 const NETWORK_KEYS: [&str; 3] = ["isolation", "access", "subnet"];
 const CREDENTIAL_KEYS: [&str; 4] = ["host", "port", "header", "scheme"];
 const REQUEST_KEYS: [&str; 4] = ["project", "export", "start", "intercept"];
-const GRANT_KEYS: [&str; 2] = ["bindings", "record"];
+const GRANT_KEYS: [&str; 2] = ["bindings", "access_log"];
 /// The outputs a consumer's environment may take from an attachment.
 pub const OUTPUTS: [&str; 5] = ["url", "address", "port", "ca_bundle_path", "sentinel"];
 
@@ -110,69 +110,69 @@ pub struct Export {
     pub subnet: Cidr,
     /// The credentials a profile may bind for its consumers, by name.
     pub credentials: BTreeMap<String, Credential>,
-    /// What its proxy records of a consumer whose grant does not say.
-    pub record: Option<Record>,
+    /// What its proxy logs of a consumer whose grant does not say.
+    pub access_log: Option<AccessLog>,
 }
 
-/// What an `http-proxy` export's proxy keeps of one attachment's traffic, in
+/// What an `http-proxy` export's proxy logs of one attachment's requests, in
 /// files on the host that outlive the proxy.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Record {
-    /// Whether bodies are kept, beside each request's headers.
+pub struct AccessLog {
+    /// Whether bodies are logged, beside each request's headers.
     pub bodies: bool,
-    /// Most bytes of one body kept; all of it without one.
-    pub body_max: Option<u64>,
-    /// Days a day's records are kept after it; forever without one.
-    pub keep_days: Option<u64>,
-    /// Most bytes the attachment's records take, the oldest days going first.
-    pub keep_bytes: Option<u64>,
+    /// Most bytes of one body logged; all of it without one.
+    pub body_limit: Option<u64>,
+    /// Max age of a day's log, in days; no limit without one.
+    pub max_age_days: Option<u64>,
+    /// Max size of the attachment's log, in bytes, the oldest days going first.
+    pub max_size: Option<u64>,
 }
 
-impl Record {
+impl AccessLog {
     /// The policy as the registration and the attachment's record carry it.
     #[must_use]
     pub fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
             "bodies": self.bodies,
-            "body_max": self.body_max,
-            "keep_days": self.keep_days,
-            "keep_bytes": self.keep_bytes,
+            "body_limit": self.body_limit,
+            "max_age_days": self.max_age_days,
+            "max_size": self.max_size,
         })
     }
 
-    /// A policy as [`Record::to_json`] wrote it.
+    /// A policy as [`AccessLog::to_json`] wrote it.
     #[must_use]
     pub fn from_json(value: &serde_json::Value) -> Option<Self> {
         let number = |key: &str| value.get(key).and_then(serde_json::Value::as_u64);
         Some(Self {
             bodies: value.get("bodies")?.as_bool()?,
-            body_max: number("body_max"),
-            keep_days: number("keep_days"),
-            keep_bytes: number("keep_bytes"),
+            body_limit: number("body_limit"),
+            max_age_days: number("max_age_days"),
+            max_size: number("max_size"),
         })
     }
 }
 
-/// What a profile's grant says of recording its consumers.
+/// What a profile's grant says of the access log of its consumers.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum Recording {
-    /// Nothing: the export's own `record` applies.
+pub enum AccessLogGrant {
+    /// Nothing: the export's own `access_log` applies.
     #[default]
     Inherit,
-    /// `record: false`: no record, whatever the export says.
+    /// `access_log: false`: no access log, whatever the export says.
     Off,
     /// Its own policy, in place of the export's.
-    Policy(Record),
+    Policy(AccessLog),
 }
 
-impl Recording {
+impl AccessLogGrant {
     /// The policy for a consumer of an export whose own is `export`.
     #[must_use]
-    pub fn resolve(&self, export: Option<&Record>) -> Option<Record> {
+    pub fn resolve(&self, export: Option<&AccessLog>) -> Option<AccessLog> {
         match self {
             Self::Inherit => export.cloned(),
             Self::Off => None,
-            Self::Policy(record) => Some(record.clone()),
+            Self::Policy(policy) => Some(policy.clone()),
         }
     }
 }
@@ -330,8 +330,8 @@ impl Request {
 pub struct Grant {
     /// Credential → key under the top-level secrets.
     pub bindings: BTreeMap<String, String>,
-    /// What is recorded of the consumer's traffic.
-    pub record: Recording,
+    /// What the access log keeps of the consumer's traffic.
+    pub access_log: AccessLogGrant,
 }
 
 /// An environment variable a consumer service takes from one of its attachments.
@@ -508,10 +508,10 @@ fn export_definition(name: &str, node: &Node, place: &str) -> Result<Export> {
     only("port", Kind::HttpProxy)?;
     only("credentials", Kind::HttpProxy)?;
     only("endpoints", Kind::Tcp)?;
-    only("record", Kind::HttpProxy)?;
-    let record = match map.get("record").filter(|node| !node.is_null()) {
+    only("access_log", Kind::HttpProxy)?;
+    let access_log = match map.get("access_log").filter(|node| !node.is_null()) {
         None => None,
-        Some(node) => Some(record_definition(node, &format!("{place}.record"))?),
+        Some(node) => Some(access_log_definition(node, &format!("{place}.access_log"))?),
     };
     let port = match map.get("port") {
         None => DEFAULT_PORT,
@@ -568,13 +568,13 @@ fn export_definition(name: &str, node: &Node, place: &str) -> Result<Export> {
         endpoints,
         subnet,
         credentials,
-        record,
+        access_log,
     })
 }
 
-/// A `record` policy: `{bodies, body_max, keep_days, keep_bytes}`, each optional.
-fn record_definition(node: &Node, place: &str) -> Result<Record> {
-    let map = mapping(node, place, &RECORD_KEYS)?;
+/// An `access_log` policy: `{bodies, body_limit, max_age_days, max_size}`, each optional.
+fn access_log_definition(node: &Node, place: &str) -> Result<AccessLog> {
+    let map = mapping(node, place, &ACCESS_LOG_KEYS)?;
     let bodies = match map.get("bodies") {
         None => false,
         Some(bodies) => bodies.as_bool().ok_or_else(|| {
@@ -597,29 +597,29 @@ fn record_definition(node: &Node, place: &str) -> Result<Record> {
             })
             .transpose()
     };
-    let keep_days = map
-        .get("keep_days")
+    let max_age_days = map
+        .get("max_age_days")
         .filter(|node| !node.is_null())
         .map(|node| {
             node.scalar_text()
                 .and_then(|text| text.parse::<u64>().ok())
                 .ok_or_else(|| {
                     anyhow::anyhow!(
-                        "{place}.keep_days must be a number of days, got {}",
+                        "{place}.max_age_days must be a number of days, got {}",
                         node.repr()
                     )
                 })
         })
         .transpose()?;
-    let body_max = size("body_max")?;
-    if body_max.is_some() && !bodies {
-        bail!("{place}.body_max limits bodies, which bodies: true keeps");
+    let body_limit = size("body_limit")?;
+    if body_limit.is_some() && !bodies {
+        bail!("{place}.body_limit limits bodies, which bodies: true logs");
     }
-    Ok(Record {
+    Ok(AccessLog {
         bodies,
-        body_max,
-        keep_days,
-        keep_bytes: size("keep_bytes")?,
+        body_limit,
+        max_age_days,
+        max_size: size("max_size")?,
     })
 }
 
@@ -842,19 +842,25 @@ pub fn parse_grants(
                 ),
             };
         }
-        let record_place = format!("{grant_place}.record");
-        let record = match grant.get("record") {
-            None => Recording::Inherit,
-            Some(node) if node.is_null() => Recording::Inherit,
+        let log_place = format!("{grant_place}.access_log");
+        let access_log = match grant.get("access_log") {
+            None => AccessLogGrant::Inherit,
+            Some(node) if node.is_null() => AccessLogGrant::Inherit,
             Some(node) if export.kind != Kind::HttpProxy => bail!(
-                "{record_place} is for an http-proxy export, and {written} is {}; got {}",
+                "{log_place} is for an http-proxy export, and {written} is {}; got {}",
                 export.kind.name(),
                 node.repr()
             ),
-            Some(node) if node.as_bool() == Some(false) => Recording::Off,
-            Some(node) => Recording::Policy(record_definition(node, &record_place)?),
+            Some(node) if node.as_bool() == Some(false) => AccessLogGrant::Off,
+            Some(node) => AccessLogGrant::Policy(access_log_definition(node, &log_place)?),
         };
-        grants.insert(written.clone(), Grant { bindings, record });
+        grants.insert(
+            written.clone(),
+            Grant {
+                bindings,
+                access_log,
+            },
+        );
     }
     Ok(grants)
 }
@@ -1122,78 +1128,82 @@ cache:
     }
 
     #[test]
-    fn a_record_policy_reads_on_an_export_and_a_grant_replaces_it() {
-        let recorded = PROXY.replace(
+    fn an_access_log_policy_reads_on_an_export_and_a_grant_replaces_it() {
+        let logged = PROXY.replace(
             "  type: http-proxy",
-            "  type: http-proxy\n  record: {keep_days: 30}",
+            "  type: http-proxy\n  access_log: {max_age_days: 30}",
         );
-        let exports = parsed(&recorded).unwrap();
-        let default = exports["http"].record.clone();
+        let exports = parsed(&logged).unwrap();
+        let default = exports["http"].access_log.clone();
         assert_eq!(
             default,
-            Some(Record {
-                keep_days: Some(30),
-                ..Record::default()
+            Some(AccessLog {
+                max_age_days: Some(30),
+                ..AccessLog::default()
             })
         );
         let lookup = |project: &str| (project == "egress").then(|| exports.clone());
         let grant = |text: &str| {
             let node = crate::yaml::parse(text).unwrap();
             parse_grants(node.as_ref(), "profiles.p.attachments", &lookup, &|_| true)
-                .map(|grants| grants["egress.http"].record.resolve(default.as_ref()))
+                .map(|grants| grants["egress.http"].access_log.resolve(default.as_ref()))
         };
         assert_eq!(grant("egress.http: {}").unwrap(), default);
-        assert_eq!(grant("egress.http: {record: false}").unwrap(), None);
+        assert_eq!(grant("egress.http: {access_log: false}").unwrap(), None);
         assert_eq!(
-            grant("egress.http: {record: {bodies: true, body_max: 64m, keep_bytes: 2g}}").unwrap(),
-            Some(Record {
+            grant("egress.http: {access_log: {bodies: true, body_limit: 64m, max_size: 2g}}")
+                .unwrap(),
+            Some(AccessLog {
                 bodies: true,
-                body_max: Some(64 << 20),
-                keep_days: None,
-                keep_bytes: Some(2 << 30),
+                body_limit: Some(64 << 20),
+                max_age_days: None,
+                max_size: Some(2 << 30),
             })
         );
         for (text, said) in [
-            ("egress.http: {record: {body: true}}", "unknown key 'body'"),
             (
-                "egress.http: {record: {bodies: 1}}",
+                "egress.http: {access_log: {body: true}}",
+                "unknown key 'body'",
+            ),
+            (
+                "egress.http: {access_log: {bodies: 1}}",
                 "bodies must be true or false",
             ),
             (
-                "egress.http: {record: {body_max: 1m}}",
-                "bodies: true keeps",
+                "egress.http: {access_log: {body_limit: 1m}}",
+                "bodies: true logs",
             ),
             (
-                "egress.http: {record: {keep_bytes: 2t}}",
+                "egress.http: {access_log: {max_size: 2t}}",
                 "must be a size in bytes",
             ),
             (
-                "egress.http: {record: {keep_days: soon}}",
+                "egress.http: {access_log: {max_age_days: soon}}",
                 "must be a number of days",
             ),
-            ("egress.http: {record: true}", "must be a mapping"),
+            ("egress.http: {access_log: true}", "must be a mapping"),
         ] {
             let error = grant(text).unwrap_err().to_string();
             assert!(error.contains(said), "{text}: {error}");
         }
-        let cache = CACHE.replace("  type: tcp", "  type: tcp\n  record: {}");
+        let cache = CACHE.replace("  type: tcp", "  type: tcp\n  access_log: {}");
         let error = parsed(&cache).unwrap_err().to_string();
         assert!(
-            error.contains("record is for a http-proxy export"),
+            error.contains("access_log is for a http-proxy export"),
             "{error}"
         );
     }
 
     #[test]
-    fn a_record_policy_survives_its_json() {
-        let record = Record {
+    fn an_access_log_policy_survives_its_json() {
+        let policy = AccessLog {
             bodies: true,
-            body_max: None,
-            keep_days: Some(365),
-            keep_bytes: Some(1 << 40),
+            body_limit: None,
+            max_age_days: Some(365),
+            max_size: Some(1 << 40),
         };
-        assert_eq!(Record::from_json(&record.to_json()), Some(record));
-        assert_eq!(Record::from_json(&serde_json::Value::Null), None);
+        assert_eq!(AccessLog::from_json(&policy.to_json()), Some(policy));
+        assert_eq!(AccessLog::from_json(&serde_json::Value::Null), None);
     }
 
     #[test]

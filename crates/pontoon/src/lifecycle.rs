@@ -475,26 +475,22 @@ pub fn down(
     let state_dir = project.state_dir()?;
     remove_left_scratch_disks(state_dir)?;
     if purge {
-        // What a proxy recorded of its consumers is not the project's to lose with its logs.
-        let records: Vec<PathBuf> = project
+        // A proxy's access log of its consumers is not the project's to lose with its logs.
+        let access_logs: Vec<PathBuf> = project
             .compose
             .exports
             .keys()
-            .map(|export| crate::attach::records_dir(project, export))
+            .map(|export| crate::attach::access_log_dir(project, export))
             .collect::<Result<_>>()?;
-        let kept = remove_tree_keeping(state_dir, &records)?;
+        let kept = remove_tree_keeping(state_dir, &access_logs)?;
         writeln!(
             status,
             "down: removed logs, captures and volumes in {}",
             state_dir.display()
         )?;
-        for records in records.iter().filter(|_| kept) {
-            if records.is_dir() {
-                writeln!(
-                    status,
-                    "down: traffic records kept in {}",
-                    records.display()
-                )?;
+        for access_log in access_logs.iter().filter(|_| kept) {
+            if access_log.is_dir() {
+                writeln!(status, "down: access log kept in {}", access_log.display())?;
             }
         }
     } else if state_dir.is_dir() {
@@ -548,13 +544,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_purge_keeps_only_the_records_that_hold_something() {
+    fn a_purge_keeps_only_the_access_logs_that_hold_something() {
         let state = tempfile::tempdir().unwrap();
         let root = state.path().join("egress");
-        let records = root.join("exports/http/records");
-        let empty = root.join("exports/other/records");
+        let access_log = root.join("logs/access-http");
+        let empty = root.join("logs/access-other");
         for dir in [
-            records.join("agent.default.out"),
+            access_log.join("agent.default.out"),
             empty.clone(),
             root.join("exports/http/ca"),
             root.join("proxy"),
@@ -563,20 +559,14 @@ mod tests {
         }
         std::fs::write(root.join("proxy/console.log"), "log").unwrap();
         std::fs::write(root.join("exports/http/ca/ca.key"), "key").unwrap();
-        let keep = [records.clone(), empty];
+        let keep = [access_log.clone(), empty];
 
         assert!(remove_tree_keeping(&root, &keep).unwrap());
-        assert!(records.join("agent.default.out").is_dir());
+        assert!(access_log.join("agent.default.out").is_dir());
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
-        assert_eq!(std::fs::read_dir(root.join("exports")).unwrap().count(), 1);
-        assert_eq!(
-            std::fs::read_dir(root.join("exports/http"))
-                .unwrap()
-                .count(),
-            1
-        );
+        assert_eq!(std::fs::read_dir(root.join("logs")).unwrap().count(), 1);
 
-        std::fs::remove_dir(records.join("agent.default.out")).unwrap();
+        std::fs::remove_dir(access_log.join("agent.default.out")).unwrap();
         assert!(!remove_tree_keeping(&root, &keep).unwrap());
         assert!(!root.exists());
     }

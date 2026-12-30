@@ -9,8 +9,8 @@ use pontoon_proxy_proto::{BodyKind, Outcome};
 use tracing::info;
 
 use crate::Ident;
+use crate::access_log::{self, BodyLog};
 use crate::flows::Flows;
-use crate::record::{self, BodyRecord};
 
 /// Where a body's bytes are reported as they pass.
 pub struct Tap {
@@ -21,8 +21,8 @@ pub struct Tap {
     pub limit: Limit,
     /// The flow store, and the flow's identifier in it.
     pub flows: Option<(Arc<Flows>, u64)>,
-    /// The body's durable record, for an attachment that is recorded.
-    pub record: Option<BodyRecord>,
+    /// The body in the access log, for an attachment that is logged.
+    pub logged: Option<BodyLog>,
 }
 
 /// How much of each body, request and response, the proxy logs: `PROXY_CAPTURE_BODIES`
@@ -109,8 +109,8 @@ impl<B> CapturedBody<B> {
         if let Some((flows, id)) = &self.tap.flows {
             flows.body_end(*id, self.tap.body_kind, outcome);
         }
-        if let Some(body) = &mut self.tap.record {
-            record::blocking(|| body.end(self.bytes, outcome));
+        if let Some(body) = &mut self.tap.logged {
+            access_log::blocking(|| body.end(self.bytes, outcome));
         }
     }
 
@@ -119,8 +119,8 @@ impl<B> CapturedBody<B> {
             flows.body_chunk(*id, self.tap.body_kind, data);
         }
         self.log(data);
-        if let Some(body) = &mut self.tap.record {
-            record::blocking(|| body.chunk(data));
+        if let Some(body) = &mut self.tap.logged {
+            access_log::blocking(|| body.chunk(data));
         }
     }
 

@@ -125,7 +125,7 @@
                   },
                   "description": "Maps each credential of the export to a key under the top-level secrets."
                 },
-                "record": {
+                "access_log": {
                   "oneOf": [
                     {
                       "const": false
@@ -135,37 +135,37 @@
                       "properties": {
                         "bodies": {
                           "type": "boolean",
-                          "description": "Keeps request and response bodies beside each request's headers. Defaults to false."
+                          "description": "Logs request and response bodies beside each request's headers. Defaults to false."
                         },
-                        "body_max": {
+                        "body_limit": {
                           "type": [
                             "integer",
                             "string"
                           ],
                           "pattern": "^[0-9]+[kmg]?$",
                           "minimum": 0,
-                          "description": "Most of each body kept: bytes, or a number with k, m or g. All of it by default."
+                          "description": "Most of each body logged: bytes, or a number with k, m or g. All of it by default."
                         },
-                        "keep_days": {
+                        "max_age_days": {
                           "type": "integer",
                           "minimum": 0,
-                          "description": "Days a day's records are kept after it. Forever by default."
+                          "description": "Max age of a day's log, in days, after which it is removed. No limit by default."
                         },
-                        "keep_bytes": {
+                        "max_size": {
                           "type": [
                             "integer",
                             "string"
                           ],
                           "pattern": "^[0-9]+[kmg]?$",
                           "minimum": 0,
-                          "description": "Most a consumer's records take, the oldest days going first: bytes, or a number with k, m or g."
+                          "description": "Max size of a consumer's log, the oldest days removed first: bytes, or a number with k, m or g. No limit by default."
                         }
                       },
                       "required": [],
                       "additionalProperties": false
                     }
                   ],
-                  "description": "What the export's proxy keeps, in files on the host, of the traffic of projects under this profile, in place of the export's own record. false keeps nothing."
+                  "description": "The access log the export's proxy writes, in files on the host, of the requests of projects under this profile, in place of the export's own access_log. false logs nothing."
                 }
               },
               "required": [],
@@ -173,7 +173,7 @@
               "astru": {
                 "class": "authority",
                 "does": "let projects run under the profile \"{profiles}\" attach to the export \"{name}\"",
-                "means": "Those projects can connect through that export, which adds the secrets bound here to their requests and keeps the record of them set here.",
+                "means": "Those projects can connect through that export, which adds the secrets bound here to their requests and logs their requests as set here.",
                 "without": "projects under that profile cannot attach to it."
               }
             }

@@ -37,7 +37,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use serde_json::{Map as JsonMap, Value, json};
 
 use crate::agent_client::{CappedOutput, Discard};
-use crate::compose::{CA_DIR, EXPORTS_DIR, RECORDS_DIR};
+use crate::compose::{CA_DIR, EXPORTS_DIR};
 use crate::environ::Environ;
 use crate::export::{Credential, Export, Request};
 use crate::global::{Grant, Host, Source};
@@ -115,8 +115,8 @@ pub struct Record {
     pub credentials: BTreeMap<String, Credential>,
     /// The hosts the proxy intercepts for it; `None`, every one.
     pub intercept: Option<Vec<String>>,
-    /// What the proxy records of its traffic; `None`, nothing.
-    pub recorded: Option<crate::export::Record>,
+    /// What the proxy logs of its requests; `None`, nothing.
+    pub access_log: Option<crate::export::AccessLog>,
     /// Credential → the secret the profile binds to it, by name.
     pub bindings: BTreeMap<String, String>,
     /// Credential → the sentinel the consumer sends for it.
@@ -164,7 +164,7 @@ impl Record {
             "bindings": self.bindings,
             "sentinels": self.sentinels,
             "intercept": self.intercept,
-            "record": self.recorded.as_ref().map(crate::export::Record::to_json),
+            "access_log": self.access_log.as_ref().map(crate::export::AccessLog::to_json),
         })
     }
 
@@ -260,9 +260,9 @@ impl Record {
                         .map(str::to_owned)
                         .collect()
                 }),
-            recorded: value
-                .get("record")
-                .and_then(crate::export::Record::from_json),
+            access_log: value
+                .get("access_log")
+                .and_then(crate::export::AccessLog::from_json),
         })
     }
 
@@ -305,8 +305,8 @@ impl Record {
         if let Some(hosts) = &self.intercept {
             registration["intercept"] = json!(hosts);
         }
-        if let Some(record) = &self.recorded {
-            registration["record"] = record.to_json();
+        if let Some(policy) = &self.access_log {
+            registration["access_log"] = policy.to_json();
         }
         registration
     }
@@ -709,16 +709,15 @@ pub fn ca_dir(provider: &Project, export: &str) -> Result<PathBuf> {
         .join(CA_DIR))
 }
 
-/// Where `export`'s proxy keeps the traffic of the attachments it records.
+/// Where `export`'s proxy keeps the access log of its attachments.
 ///
 /// # Errors
 /// The provider has no state directory.
-pub fn records_dir(provider: &Project, export: &str) -> Result<PathBuf> {
-    Ok(provider
-        .state_dir()?
-        .join(EXPORTS_DIR)
-        .join(export)
-        .join(RECORDS_DIR))
+pub fn access_log_dir(provider: &Project, export: &str) -> Result<PathBuf> {
+    Ok(crate::compose::access_log_dir(
+        provider.state_dir()?,
+        export,
+    ))
 }
 
 /// Create `path` afresh with `contents`, readable by its owner only, never
@@ -1306,11 +1305,13 @@ fn new_record(
         sentinels.insert(name.clone(), format!("pontoon-sentinel-{random}"));
     }
     crate::export::check_intercept(request, &credentials)?;
-    let recorded = grant.record.resolve(provider.export.record.as_ref());
-    // The consumer writes `intercept`; what is recorded of it is the host's to say.
-    if request.intercept.is_some() && recorded.as_ref().is_some_and(|record| record.bodies) {
+    let access_log = grant
+        .access_log
+        .resolve(provider.export.access_log.as_ref());
+    // The consumer writes `intercept`; what is logged of it is the host's to say.
+    if request.intercept.is_some() && access_log.as_ref().is_some_and(|policy| policy.bodies) {
         bail!(
-            "attachment {}: intercept leaves other tunnels unread, and {} records the bodies of              every request to {}; remove intercept",
+            "attachment {}: intercept leaves other tunnels unread, and {} logs the bodies of              every request to {}; remove intercept",
             request.name,
             grant_holder(project),
             request.grant_key()
@@ -1352,7 +1353,7 @@ fn new_record(
             .collect(),
         credentials,
         intercept: request.intercept.clone(),
-        recorded,
+        access_log,
         bindings: grant
             .bindings
             .iter()
@@ -1655,7 +1656,7 @@ pub fn replay(
     Ok(())
 }
 
-/// Make the CA and records directories of each export served by one of `vms`, which its service mounts.
+/// Make the CA and access log directories of each export served by one of `vms`, which its service mounts.
 ///
 /// # Errors
 /// A directory cannot be made.
@@ -1668,7 +1669,7 @@ pub fn prepare_provider(
         if vms.contains(&export.service) {
             ensure_dir(&ca_dir(project, &export.name)?, owner)?;
             if export.kind == crate::export::Kind::HttpProxy {
-                ensure_dir(&records_dir(project, &export.name)?, owner)?;
+                ensure_dir(&access_log_dir(project, &export.name)?, owner)?;
             }
         }
     }

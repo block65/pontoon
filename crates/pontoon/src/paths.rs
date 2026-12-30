@@ -34,7 +34,12 @@ pub const OWNER_LINK: &str = "compose";
 /// The entry in a project's state directory holding its named volumes.
 pub const VOLUMES_DIR: &str = "volumes";
 /// Entries of a project's runtime or state directory beside its VMs' own, so no VM may take these names.
-pub const RESERVED_NAMES: [&str; 3] = [OWNER_LINK, VOLUMES_DIR, crate::compose::EXPORTS_DIR];
+pub const RESERVED_NAMES: [&str; 4] = [
+    OWNER_LINK,
+    VOLUMES_DIR,
+    crate::compose::EXPORTS_DIR,
+    crate::compose::LOGS_DIR,
+];
 
 /// Whether `name` may name a project, service or network: each becomes a path
 /// component, and some a shell word. `[a-z0-9][a-z0-9_-]*`.

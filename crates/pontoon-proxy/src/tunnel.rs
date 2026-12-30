@@ -13,18 +13,19 @@ use tracing::{info, warn};
 use serde_json::json;
 
 use crate::{
-    Connection, Destination, FLOW_PROTOCOL_REFUSED, ProxyBody, is_flow_protocol, record, response,
+    Connection, Destination, FLOW_PROTOCOL_REFUSED, ProxyBody, access_log, is_flow_protocol,
+    response,
 };
 
 /// Answer `request`'s CONNECT and relay its tunnel to `destination` unread,
-/// logging the bytes each way once it closes, and telling `record` them. A tunnel that reaches the flow
+/// logging the bytes each way once it closes, and telling `logged` them. A tunnel that reaches the flow
 /// protocol, on loopback at `flows_port`, is closed before anything passes.
 pub fn pass(
     connection: Arc<Connection>,
     request: Request<Incoming>,
     destination: Destination,
     flows_port: Option<u16>,
-    record: Option<Arc<record::Flow>>,
+    logged: Option<Arc<access_log::Flow>>,
 ) -> Response<ProxyBody> {
     let upgrade = hyper::upgrade::on(request);
     tokio::spawn(async move {
@@ -43,12 +44,12 @@ pub fn pass(
             tokio::io::copy_bidirectional(&mut client, &mut upstream).await
         }
         .await;
-        if let Some(flow) = &record {
+        if let Some(flow) = &logged {
             let event = match &result {
                 Ok((sent, received)) => json!({"sent": sent, "received": received}),
                 Err(error) => json!({"error": error.to_string()}),
             };
-            record::blocking(|| flow.note("tunnel", event));
+            access_log::blocking(|| flow.note("tunnel", event));
         }
         match result {
             Ok((sent, received)) => info!(

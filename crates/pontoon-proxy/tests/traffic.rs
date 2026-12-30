@@ -50,8 +50,8 @@ struct Proxy {
     attachments: PathBuf,
     ca_dir: PathBuf,
     ready: PathBuf,
-    /// Where it keeps recorded attachments' traffic.
-    records: PathBuf,
+    /// Where it keeps the access log.
+    access_log: PathBuf,
     events: mpsc::Receiver<String>,
     seen: Vec<String>,
 }
@@ -94,7 +94,7 @@ impl Proxy {
         std::fs::create_dir_all(&attachments)?;
         let ca_dir = dir.join("ca");
         let ready = dir.join("run").join("ready");
-        let records = dir.join("records");
+        let access_log = dir.join("access-log");
         let mut command = Command::new(env!("CARGO_BIN_EXE_pontoon-proxy"));
         command
             .env_clear()
@@ -102,7 +102,7 @@ impl Proxy {
             .env("PROXY_ATTACHMENTS", &attachments)
             .env("PROXY_CA_DIR", &ca_dir)
             .env("PROXY_READY", &ready)
-            .env("PROXY_RECORDS", &records)
+            .env("PROXY_ACCESS_LOG", &access_log)
             .env("PROXY_CAPTURE_BODIES", capture)
             .env("PROXY_FLOWS_LISTEN", flows.to_string())
             .stdout(Stdio::piped())
@@ -128,7 +128,7 @@ impl Proxy {
             attachments,
             ca_dir,
             ready,
-            records,
+            access_log,
             events,
             seen: Vec::new(),
         };
@@ -1488,31 +1488,35 @@ fn the_flow_protocol_is_refused_anywhere_but_loopback() -> Result<()> {
     Ok(())
 }
 
-/// The events recorded for `attachment`, once there are `count` of them.
-fn recorded(proxy: &Proxy, attachment: &str, count: usize) -> Result<(PathBuf, Vec<Value>)> {
+/// The names in the access log directory that start with `attachment`'s id.
+fn access_log_names(proxy: &Proxy, attachment: &str) -> Vec<String> {
+    std::fs::read_dir(&proxy.access_log)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name.starts_with(&format!("{attachment}.")))
+        .collect()
+}
+
+/// The events logged for `attachment`, once there are `count` of them.
+fn logged(proxy: &Proxy, attachment: &str, count: usize) -> Result<Vec<Value>> {
     let deadline = std::time::Instant::now() + TIMEOUT;
     loop {
-        let day = std::fs::read_dir(proxy.records.join(attachment))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| entry.path())
-            .find(|path| path.is_dir());
-        let events: Vec<Value> = day
-            .as_ref()
-            .and_then(|day| std::fs::read_to_string(day.join("flows.jsonl")).ok())
+        let events: Vec<Value> = access_log_names(proxy, attachment)
+            .iter()
+            .find(|name| name.strip_suffix(".jsonl").is_some())
+            .and_then(|name| std::fs::read_to_string(proxy.access_log.join(name)).ok())
             .unwrap_or_default()
             .lines()
             .map(serde_json::from_str)
             .collect::<std::result::Result<_, _>>()?;
-        if let Some(day) = day
-            && events.len() >= count
-        {
-            return Ok((day, events));
+        if events.len() >= count {
+            return Ok(events);
         }
         ensure!(
             std::time::Instant::now() < deadline,
-            "{attachment} has {} of {count} recorded events",
+            "{attachment} has {} of {count} logged events",
             events.len()
         );
         std::thread::sleep(Duration::from_millis(20));
@@ -1563,29 +1567,29 @@ fn post_plain(proxy: &Proxy, source: Ipv4Addr) -> Result<String> {
     Ok(response)
 }
 
-/// `registration` with `record` as its policy.
-fn recording(mut registration: Value, record: &Value) -> Value {
-    registration["record"] = record.clone();
+/// `registration` with `policy` as its access log policy.
+fn with_access_log(mut registration: Value, policy: &Value) -> Value {
+    registration["access_log"] = policy.clone();
     registration
 }
 
 #[test]
-fn a_recorded_attachment_leaves_its_flows_and_bodies_on_disk_and_others_nothing() -> Result<()> {
+fn a_logged_attachment_leaves_its_flows_and_bodies_on_disk_and_others_nothing() -> Result<()> {
     install_provider();
     let dir = tempfile::tempdir()?;
     let proxy = Proxy::start_capturing(dir.path(), None, "")?;
     let none = BTreeMap::new();
     proxy.register(
         CONSUMER_A,
-        &recording(
+        &with_access_log(
             registration("agent", &json!([])),
-            &json!({"bodies": true, "body_max": 7, "keep_days": 30}),
+            &json!({"bodies": true, "body_limit": 7, "max_age_days": 30}),
         ),
         &none,
     )?;
     proxy.register(
         CONSUMER_B,
-        &recording(registration("build", &json!([])), &json!({})),
+        &with_access_log(registration("build", &json!([])), &json!({})),
         &none,
     )?;
     proxy.register(STRANGER, &registration("other", &json!([])), &none)?;
@@ -1594,7 +1598,7 @@ fn a_recorded_attachment_leaves_its_flows_and_bodies_on_disk_and_others_nothing(
         ensure!(response.starts_with("HTTP/1.1 200"), "{response}");
     }
 
-    let (day, events) = recorded(&proxy, "agent.default.outbound", 4)?;
+    let events = logged(&proxy, "agent.default.outbound", 4)?;
     let request = &events[0];
     ensure!(request["event"] == "request", "{request}");
     ensure!(request["method"] == "POST", "{request}");
@@ -1619,7 +1623,11 @@ fn a_recorded_attachment_leaves_its_flows_and_bodies_on_disk_and_others_nothing(
     let sent = of("body", Some("request"))?;
     ensure!(sent["bytes"] == 4 && sent["kept"] == 4, "{sent}");
     let file = sent["file"].as_str().context("the request body's file")?;
-    ensure!(std::fs::read(day.join(file))? == [0, 255, 13, 10]);
+    ensure!(
+        file.starts_with("agent.default.outbound.") && file.contains(".bodies/"),
+        "{file}"
+    );
+    ensure!(std::fs::read(proxy.access_log.join(file))? == [0, 255, 13, 10]);
     let answered = of("body", Some("response"))?;
     ensure!(
         answered["bytes"] == 9 && answered["kept"] == 7 && answered["outcome"] == "complete",
@@ -1628,28 +1636,35 @@ fn a_recorded_attachment_leaves_its_flows_and_bodies_on_disk_and_others_nothing(
     let file = answered["file"]
         .as_str()
         .context("the response body's file")?;
-    ensure!(std::fs::read(day.join(file))? == b"data: o");
+    ensure!(std::fs::read(proxy.access_log.join(file))? == b"data: o");
 
-    // Recorded without bodies: the same events, and no file beside them.
-    let (day, events) = recorded(&proxy, "build.default.outbound", 4)?;
+    // Logged without bodies: the same events, and no directory of bodies.
+    let events = logged(&proxy, "build.default.outbound", 4)?;
     ensure!(
         events.iter().all(|event| event["file"].is_null()),
         "{events:?}"
     );
-    ensure!(std::fs::read_dir(day)?.count() == 1);
-    ensure!(!proxy.records.join("other.default.outbound").exists());
+    let mut names = access_log_names(&proxy, "build.default.outbound");
+    names.sort();
+    ensure!(
+        names.len() == 2
+            && names[0].strip_suffix(".jsonl").is_some()
+            && names[1] == "build.default.outbound.policy.json",
+        "{names:?}"
+    );
+    ensure!(access_log_names(&proxy, "other.default.outbound").is_empty());
     Ok(())
 }
 
 #[test]
-fn a_request_that_cannot_be_recorded_is_refused_and_a_denial_is_recorded() -> Result<()> {
+fn a_request_that_cannot_be_logged_is_refused_and_a_denial_is_logged() -> Result<()> {
     install_provider();
     let dir = tempfile::tempdir()?;
     let proxy = Proxy::start_capturing(dir.path(), None, "")?;
     let sentinel = token()?;
     proxy.register(
         CONSUMER_A,
-        &recording(
+        &with_access_log(
             registration("agent", &json!([bearer(1, &sentinel)])),
             &json!({"bodies": true}),
         ),
@@ -1662,7 +1677,7 @@ fn a_request_that_cannot_be_recorded_is_refused_and_a_denial_is_recorded() -> Re
     )?;
     let (head, _) = read_message(&mut leak)?;
     ensure!(status(&head)? == 403, "{head}");
-    let (_, events) = recorded(&proxy, "agent.default.outbound", 1)?;
+    let events = logged(&proxy, "agent.default.outbound", 1)?;
     ensure!(
         events[0]["event"] == "denied"
             && events[0]["reason"] == "sentinel cannot leave its destination"
@@ -1670,25 +1685,20 @@ fn a_request_that_cannot_be_recorded_is_refused_and_a_denial_is_recorded() -> Re
         "{events:?}"
     );
     ensure!(
-        !std::fs::read_to_string(
-            proxy
-                .records
-                .join("agent.default.outbound")
-                .join("policy.json")
-        )?
-        .is_empty()
+        !std::fs::read_to_string(proxy.access_log.join("agent.default.outbound.policy.json"))?
+            .is_empty()
     );
 
-    // Where its records would go, something that is no directory.
+    // Where its policy would go, something that is no file.
     proxy.register(
         CONSUMER_B,
-        &recording(registration("build", &json!([])), &json!({})),
+        &with_access_log(registration("build", &json!([])), &json!({})),
         &BTreeMap::new(),
     )?;
-    std::fs::write(proxy.records.join("build.default.outbound"), "")?;
+    std::fs::create_dir(proxy.access_log.join("build.default.outbound.policy.json"))?;
     let response = post_plain(&proxy, CONSUMER_B)?;
     ensure!(
-        response.starts_with("HTTP/1.1 503") && response.ends_with("record unavailable"),
+        response.starts_with("HTTP/1.1 503") && response.ends_with("access log unavailable"),
         "{response}"
     );
     Ok(())

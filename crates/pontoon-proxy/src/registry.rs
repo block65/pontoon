@@ -16,7 +16,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use hyper::header::{HeaderName, HeaderValue};
 use serde_json::{Map, Value};
 
-use crate::record::Policy;
+use crate::access_log::Policy;
 
 /// The registration file in an attachment's directory.
 const FILE: &str = "attachment.json";
@@ -32,7 +32,7 @@ const ATTACHMENT_KEYS: [&str; 7] = [
     "attachment",
     "credentials",
     "intercept",
-    "record",
+    "access_log",
 ];
 const CREDENTIAL_KEYS: [&str; 6] = ["binding", "host", "port", "header", "scheme", "sentinel"];
 
@@ -48,8 +48,8 @@ pub struct Registration {
     /// The hosts whose tunnels are intercepted, each lowercase or `*.suffix`;
     /// `None` intercepts every tunnel.
     pub intercept: Option<Vec<String>>,
-    /// What is kept of its traffic; `None` keeps no record.
-    pub record: Option<Policy>,
+    /// What the access log keeps of its traffic; `None` logs nothing.
+    pub access_log: Option<Policy>,
     dir: PathBuf,
 }
 
@@ -138,11 +138,11 @@ impl Credential {
 
 impl Registration {
     /// Whether a tunnel to `host` is intercepted: every one, unless the
-    /// attachment names which. An attachment whose bodies are recorded has
-    /// every tunnel intercepted, since a tunnel passed unread has no body to keep.
+    /// attachment names which. An attachment whose bodies are logged has
+    /// every tunnel intercepted, since a tunnel passed unread has no body to log.
     #[must_use]
     pub fn intercepts(&self, host: &str) -> bool {
-        self.record.as_ref().is_some_and(|policy| policy.bodies)
+        self.access_log.as_ref().is_some_and(|policy| policy.bodies)
             || self
                 .intercept
                 .as_ref()
@@ -260,7 +260,7 @@ pub fn parse(bytes: &[u8], dir: PathBuf) -> Result<Registration> {
         ),
         Some(_) => bail!("attachment.json: intercept must be a list of hosts"),
     };
-    let record = match root.get("record") {
+    let access_log = match root.get("access_log") {
         None | Some(Value::Null) => None,
         Some(policy) => Some(Policy::parse(policy).context("attachment.json")?),
     };
@@ -269,7 +269,7 @@ pub fn parse(bytes: &[u8], dir: PathBuf) -> Result<Registration> {
         consumer,
         credentials,
         intercept,
-        record,
+        access_log,
         dir,
     })
 }
@@ -381,17 +381,20 @@ mod tests {
     }
 
     #[test]
-    fn recorded_bodies_have_every_tunnel_intercepted() -> Result<()> {
+    fn logged_bodies_have_every_tunnel_intercepted() -> Result<()> {
         let named = VALID.replacen('{', r#"{"intercept":["api.example.com"],"#, 1);
         assert!(!registration(&named)?.intercepts("other.example"));
-        let headers_only = named.replacen('{', r#"{"record":{"keep_days":7},"#, 1);
+        let headers_only = named.replacen('{', r#"{"access_log":{"max_age_days":7},"#, 1);
         let parsed = registration(&headers_only)?;
         assert_eq!(
-            parsed.record.as_ref().and_then(|policy| policy.keep_days),
+            parsed
+                .access_log
+                .as_ref()
+                .and_then(|policy| policy.max_age_days),
             Some(7)
         );
         assert!(!parsed.intercepts("other.example"));
-        let bodies = named.replacen('{', r#"{"record":{"bodies":true},"#, 1);
+        let bodies = named.replacen('{', r#"{"access_log":{"bodies":true},"#, 1);
         assert!(registration(&bodies)?.intercepts("other.example"));
         Ok(())
     }
@@ -406,7 +409,7 @@ mod tests {
             VALID.replace("*.example.org", "a.*.org"),
             VALID.replace("\"port\":8443", "\"port\":0"),
             VALID.replace("\"header\":\"x-api-key\",", ""),
-            VALID.replacen('{', r#"{"record":{"body":true},"#, 1),
+            VALID.replacen('{', r#"{"access_log":{"body":true},"#, 1),
             "[]".to_owned(),
         ] {
             assert!(registration(&bad).is_err(), "{bad}");
