@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 
-use crate::agent_client::{AgentConnection, AgentExit, OutputSink};
-use crate::agent_proto::ExecRequest;
+use crate::agent_client::{AgentConnection, AgentExit, OutputSink, TerminalConnection};
+use crate::agent_proto::{ExecRequest, TERM_PORTS, TermRequest};
 use crate::project::Project;
 use crate::yaml::repr_str;
 
@@ -90,6 +90,12 @@ impl Guest {
         self.dir.join("agent.sock")
     }
 
+    /// The VM's terminal port `index`, of [`TERM_PORTS`].
+    #[must_use]
+    pub fn term_sock(&self, index: usize) -> PathBuf {
+        self.dir.join(format!("term{index}.sock"))
+    }
+
     /// The VM's serial console (ttyS0), a socket QEMU listens on.
     #[must_use]
     pub fn console_sock(&self) -> PathBuf {
@@ -159,7 +165,70 @@ impl Guest {
     }
 }
 
-/// This process's claim on a VM's agent port, released when dropped.
+impl Guest {
+    /// Open a terminal in the VM on the first of its terminal ports no other
+    /// pontoon process holds, which stays this one's until the connection is dropped.
+    ///
+    /// # Errors
+    /// The VM is not started or has no terminal ports, all of them are in
+    /// use, or no agent answers on the one claimed. Each error names the VM.
+    pub fn open_terminal(
+        &self,
+        request: &TermRequest,
+        timeouts: &Timeouts,
+    ) -> Result<TerminalConnection> {
+        let (sock, lock) = self.claim_term_port()?;
+        let mut conn = match AgentConnection::connect(&sock, timeouts.connect) {
+            Ok(conn) => conn,
+            // A socket no QEMU listens on any more.
+            Err(error)
+                if error
+                    .root_cause()
+                    .downcast_ref::<io::Error>()
+                    .is_some_and(|error| error.kind() == io::ErrorKind::ConnectionRefused) =>
+            {
+                bail!("{} is not started", self.name)
+            }
+            Err(error) => return Err(error.context(format!("terminal in {}", self.name))),
+        };
+        conn.hello(timeouts.hello).with_context(|| {
+            format!(
+                "no terminal in {name}: its init runs no pontoon agent, or its image was built by \
+                 an older pontoon (`pontoon build {name}`, then restart it); `pontoon console \
+                 {name}` reaches its serial console meanwhile",
+                name = self.name
+            )
+        })?;
+        conn.open_terminal(request, lock)
+            .with_context(|| format!("terminal in {}", self.name))
+    }
+
+    /// The first terminal port no pontoon process holds, and this process's claim on it.
+    fn claim_term_port(&self) -> Result<(PathBuf, ChannelLock)> {
+        if !self.term_sock(0).exists() {
+            if self.agent_sock().exists() {
+                bail!(
+                    "{name} has no terminal ports: an older pontoon started it; restart it \
+                     (`pontoon restart {name}`)",
+                    name = self.name
+                );
+            }
+            bail!("{} is not started", self.name);
+        }
+        for index in 0..TERM_PORTS {
+            let sock = self.term_sock(index);
+            if let Some(lock) = ChannelLock::try_take(&sock)? {
+                return Ok((sock, lock));
+            }
+        }
+        bail!(
+            "{TERM_PORTS} terminals are open in {}, the most a VM has; close one first",
+            self.name
+        )
+    }
+}
+
+/// This process's claim on one of a VM's agent ports, released when dropped.
 ///
 /// The chardev serves one client and parks the next in its listen backlog,
 /// where `connect()` succeeds and the command then waits out its whole
@@ -178,31 +247,11 @@ impl ChannelLock {
     /// # Errors
     /// The lock file cannot be opened, or another process holds it past `timeout`.
     pub fn take(sock: &Path, timeout: Duration) -> Result<Self> {
-        let mut path = sock.as_os_str().to_owned();
-        path.push(".lock");
-        let path = PathBuf::from(path);
-        let file = match OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o666)
-            .open(&path)
-        {
-            // Created by another user (e.g. under sudo); a read-only fd still locks.
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => File::open(&path),
-            other => other,
-        }
-        .with_context(|| format!("cannot open {}", path.display()))?;
+        let (path, file) = Self::open(sock)?;
         let deadline = Instant::now() + timeout;
         loop {
-            // SAFETY: flock on a descriptor this function owns.
-            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            if Self::lock(&path, &file)? {
                 break;
-            }
-            let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::WouldBlock {
-                return Err(error).with_context(|| format!("cannot lock {}", path.display()));
             }
             if Instant::now() >= deadline {
                 let mut holder = [0_u8; 32];
@@ -221,10 +270,58 @@ impl ChannelLock {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
+        Ok(Self::held(file))
+    }
+
+    /// Take the lock beside `sock` if no other process holds it; `None` when one does.
+    ///
+    /// # Errors
+    /// The lock file cannot be opened or locked.
+    pub fn try_take(sock: &Path) -> Result<Option<Self>> {
+        let (path, file) = Self::open(sock)?;
+        Ok(Self::lock(&path, &file)?.then(|| Self::held(file)))
+    }
+
+    /// The lock file beside `sock`, created if it is not there, and its path.
+    fn open(sock: &Path) -> Result<(PathBuf, File)> {
+        let mut path = sock.as_os_str().to_owned();
+        path.push(".lock");
+        let path = PathBuf::from(path);
+        let file = match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o666)
+            .open(&path)
+        {
+            // Created by another user (e.g. under sudo); a read-only fd still locks.
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => File::open(&path),
+            other => other,
+        }
+        .with_context(|| format!("cannot open {}", path.display()))?;
+        Ok((path, file))
+    }
+
+    /// Lock `file` without waiting, and say whether that took it.
+    fn lock(path: &Path, file: &File) -> Result<bool> {
+        // SAFETY: flock on a descriptor the caller owns.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(true);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::WouldBlock {
+            return Ok(false);
+        }
+        Err(error).with_context(|| format!("cannot lock {}", path.display()))
+    }
+
+    /// The claim a locked `file` is, with this process's pid written in it.
+    fn held(file: File) -> Self {
         // Best effort: only says who holds it to a process that has to wait.
         let _ = file
             .set_len(0)
             .and_then(|()| file.write_at(format!("{}\n", std::process::id()).as_bytes(), 0));
-        Ok(Self { _file: file })
+        Self { _file: file }
     }
 }

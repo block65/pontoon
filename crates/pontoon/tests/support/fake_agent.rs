@@ -1,5 +1,6 @@
 //! A stand-in for a VM's exec agent: a Unix socket at its agent port that
-//! greets as the agent does and hands each EXEC to a test's script.
+//! greets as the agent does and hands each EXEC to a test's script, or, at a
+//! terminal port, each terminal a host opens.
 
 // REASON: shared by several test crates, each using only part of it.
 #![allow(dead_code)]
@@ -12,7 +13,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use pontoon::agent_proto::{EXEC, EXIT, ExecRequest, HELLO, VERSION, push_frame};
+use pontoon::agent_proto::{
+    EXEC, EXIT, ExecRequest, HELLO, TERM_OPEN, TermRequest, VERSION, push_frame,
+};
 
 /// Plays the agent's side of one exec after the greeting; the flag is set when the test ends.
 pub type Script = Box<dyn FnMut(&mut UnixStream, &ExecRequest, &AtomicBool) + Send>;
@@ -32,7 +35,8 @@ pub fn exit(kind: u8, value: i32, message: &[u8]) -> Vec<u8> {
     frame(EXIT, &payload)
 }
 
-fn read_frame(conn: &mut UnixStream) -> std::io::Result<(u8, Vec<u8>)> {
+/// The next frame the host sends.
+pub fn read_frame(conn: &mut UnixStream) -> std::io::Result<(u8, Vec<u8>)> {
     let mut header = [0_u8; 5];
     conn.read_exact(&mut header)?;
     let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]);
@@ -109,6 +113,68 @@ impl FakeAgent {
 }
 
 impl Drop for FakeAgent {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Plays the agent's side of one terminal after its request; the flag is set when the test ends.
+pub type TermScript = Box<dyn FnMut(&mut UnixStream, &TermRequest, &AtomicBool) + Send>;
+
+/// A stand-in for one terminal port of a VM's agent.
+pub struct FakeTerminal {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+    /// Every terminal request the fake has taken, in order.
+    pub requests: Arc<Mutex<Vec<TermRequest>>>,
+}
+
+impl FakeTerminal {
+    pub fn start(path: &Path, mut script: TermScript) -> Self {
+        let listener = UnixListener::bind(path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let thread = {
+            let stop = Arc::clone(&stop);
+            let requests = Arc::clone(&requests);
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let Ok((mut conn, _)) = listener.accept() else {
+                        std::thread::sleep(Duration::from_millis(5));
+                        continue;
+                    };
+                    conn.set_nonblocking(false).unwrap();
+                    let Ok((HELLO, nonce)) = read_frame(&mut conn) else {
+                        continue;
+                    };
+                    if conn
+                        .write_all(&frame(HELLO, &[VERSION, &nonce].concat()))
+                        .is_err()
+                    {
+                        continue;
+                    }
+                    let Ok((TERM_OPEN, payload)) = read_frame(&mut conn) else {
+                        continue;
+                    };
+                    let request = TermRequest::parse(&payload).unwrap();
+                    requests.lock().unwrap().push(request.clone());
+                    script(&mut conn, &request, &stop);
+                }
+            })
+        };
+        Self {
+            stop,
+            thread: Some(thread),
+            requests,
+        }
+    }
+}
+
+impl Drop for FakeTerminal {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(thread) = self.thread.take() {

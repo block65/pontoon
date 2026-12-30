@@ -30,11 +30,6 @@ pub fn spawn() {
         return;
     };
     let serve_all = move || {
-        // The serial port signals connection changes with SIGIO, which the
-        // main thread blocks to read from a signalfd. A thread that left it
-        // unblocked would take it and die of it, and the agent with it. The
-        // connection threads, and theirs, inherit this mask.
-        block_sigio();
         loop {
             let (stream, cid) = next_connection(|| listener.accept());
             // Only the host publishes; vhost-vsock routes nothing else here,
@@ -60,16 +55,6 @@ fn next_connection<C>(mut accept: impl FnMut() -> io::Result<C>) -> C {
             Ok(connection) => return connection,
             Err(_) => thread::sleep(ACCEPT_RETRY),
         }
-    }
-}
-
-fn block_sigio() {
-    // SAFETY: mask is a valid sigset_t, filled before use.
-    unsafe {
-        let mut mask: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&raw mut mask);
-        libc::sigaddset(&raw mut mask, libc::SIGIO);
-        libc::pthread_sigmask(libc::SIG_BLOCK, &raw const mask, std::ptr::null_mut());
     }
 }
 

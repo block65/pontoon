@@ -714,12 +714,12 @@
           },
           "required": [],
           "additionalProperties": false,
-          "description": "The shell that `pontoon console` opens on the serial console.",
+          "description": "The shell that `pontoon console` opens on the serial console, and the default user and directory of `pontoon shell`.",
           "astru": {
             "class": "execution",
-            "does": "set who, where and in what `pontoon console` logs in to the VM \"{services}\"",
+            "does": "set who and where `pontoon console` and `pontoon shell` log in to the VM \"{services}\", and in what the console does",
             "means": "It applies inside the VM, not on this machine.",
-            "without": "the console uses the defaults."
+            "without": "the console and `pontoon shell` use the defaults."
           }
         },
         "boot": {

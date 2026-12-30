@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write as _};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::os::fd::{FromRawFd as _, OwnedFd};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -279,7 +280,8 @@ impl Range {
         );
     }
 
-    fn command(&self, args: &[&str], env: &[(&str, &str)], timeout: Duration) -> Output {
+    /// pontoon on this range with `args`, not yet started.
+    fn pontoon_command(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(pontoon_bin());
         cmd.args(["-p", &self.project])
             .args(args)
@@ -290,9 +292,54 @@ impl Range {
             .env("XDG_CONFIG_HOME", self.home.path().join("config"))
             .env("PONTOON_CID_BASE", self.cid_base.to_string())
             .env_remove("PONTOON_PROJECT_NAME")
-            .env_remove("PONTOON_PROFILE")
-            .envs(env.iter().copied());
+            .env_remove("PONTOON_PROFILE");
+        cmd
+    }
+
+    fn command(&self, args: &[&str], env: &[(&str, &str)], timeout: Duration) -> Output {
+        let mut cmd = self.pontoon_command(args);
+        cmd.envs(env.iter().copied());
         run(&mut cmd, None, timeout)
+    }
+
+    /// Start `pontoon shell ARGS` on a pseudo-terminal of its own.
+    ///
+    /// # Panics
+    /// The pseudo-terminal cannot be opened, or pontoon cannot be started.
+    pub fn shell(&self, args: &[&str]) -> Shell {
+        let (mut master, mut slave) = (0, 0);
+        // SAFETY: both pointers are valid; a null name, termios and winsize are allowed.
+        let opened = unsafe {
+            libc::openpty(
+                &raw mut master,
+                &raw mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        };
+        assert_eq!(opened, 0, "openpty: {}", io::Error::last_os_error());
+        // SAFETY: openpty opened both and nothing else owns them.
+        let (master, slave) =
+            unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+        let mut cmd = self.pontoon_command(&[&["shell"], args].concat());
+        let shown = format!("{cmd:?}");
+        let child = cmd
+            .env("TERM", "xterm-256color")
+            .stdin(Stdio::from(slave))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap_or_else(|error| panic!("cannot run {shown}: {error}"));
+        let pid = child.id();
+        let (done, finished) = mpsc::channel();
+        thread::spawn(move || done.send(child.wait_with_output()));
+        Shell {
+            shown,
+            pid,
+            keyboard: fs::File::from(master),
+            finished,
+        }
     }
 
     /// Run pontoon on this range, failing on a non-zero exit.
@@ -715,6 +762,57 @@ impl Range {
             );
         }
         dest
+    }
+}
+
+/// A running `pontoon shell` on a pseudo-terminal the test types on.
+pub struct Shell {
+    shown: String,
+    pid: u32,
+    keyboard: fs::File,
+    finished: mpsc::Receiver<io::Result<Output>>,
+}
+
+impl Shell {
+    /// Type `keys` at the shell's terminal.
+    ///
+    /// # Panics
+    /// The terminal does not take them.
+    pub fn type_in(&mut self, keys: &str) {
+        self.keyboard
+            .write_all(keys.as_bytes())
+            .unwrap_or_else(|error| panic!("typing at {}: {error}", self.shown));
+    }
+
+    /// Wait for pontoon to exit, and return its status and what it printed on stdout.
+    ///
+    /// # Panics
+    /// It outlives [`COMMAND_TIMEOUT`], or a signal ended it.
+    pub fn finish(self) -> (i32, String) {
+        let Ok(output) = self.finished.recv_timeout(COMMAND_TIMEOUT) else {
+            // SAFETY: kill(2) on the pid of a child not yet reaped by its waiter.
+            unsafe {
+                libc::kill(
+                    libc::pid_t::try_from(self.pid).expect("pid fits"),
+                    libc::SIGKILL,
+                );
+            }
+            panic!(
+                "{} still running after {}s",
+                self.shown,
+                COMMAND_TIMEOUT.as_secs()
+            );
+        };
+        let output = output.unwrap_or_else(|error| panic!("waiting on {}: {error}", self.shown));
+        let status = output.status.code().unwrap_or_else(|| {
+            panic!(
+                "{} ended {}: {}",
+                self.shown,
+                output.status,
+                text(&output.stderr)
+            )
+        });
+        (status, text(&output.stdout))
     }
 }
 

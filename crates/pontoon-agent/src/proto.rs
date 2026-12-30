@@ -14,8 +14,17 @@ pub const EXEC: u8 = 2;
 pub const STDOUT: u8 = 3;
 /// Agent → host: a chunk of the command's stderr.
 pub const STDERR: u8 = 4;
-/// Agent → host: `kind: u8, value: i32 BE, message`; the last frame of an exec.
+/// Agent → host: `kind: u8, value: i32 BE, message`; the last frame of an
+/// exec or a terminal.
 pub const EXIT: u8 = 5;
+/// Host → agent, on a terminal port: a [`TermRequest`].
+pub const TERM_OPEN: u8 = 6;
+/// Host → agent: bytes typed at the terminal.
+pub const TERM_IN: u8 = 7;
+/// Host → agent: the terminal's new size, as [`encode_size`] writes it.
+pub const TERM_RESIZE: u8 = 8;
+/// Agent → host: a chunk of what the terminal printed.
+pub const TERM_OUT: u8 = 9;
 
 /// EXIT kinds: the command exited with a status, was killed by a signal,
 /// was killed at its timeout, or never started (the message says why).
@@ -45,10 +54,22 @@ pub const FORWARD_REFUSED: u8 = 1;
 /// comma-separated; it refuses any other, as any host user may connect.
 pub const PORTS_ARG: &str = "pontoon.ports";
 
-/// Frame kinds the agent takes from the host.
+/// The `name=` of a VM's terminal ports is this and the port's number, from
+/// 0 to [`TERM_PORTS`]: each carries one terminal at a time.
+pub const TERM_PORT_PREFIX: &str = "pontoon.term";
+/// How many terminal ports a VM has, so how many terminals may be open in it at once.
+pub const TERM_PORTS: usize = 8;
+/// The most rows or columns a terminal is given.
+pub const MAX_TERM_SIDE: u16 = 1000;
+
+/// Frame kinds the agent takes from the host on its exec port.
 pub const REQUEST_KINDS: &[u8] = &[HELLO, EXEC];
 /// Frame kinds the host takes from the agent once it has greeted.
 pub const REPLY_KINDS: &[u8] = &[STDOUT, STDERR, EXIT];
+/// Frame kinds the agent takes from the host on a terminal port.
+pub const TERM_REQUEST_KINDS: &[u8] = &[HELLO, TERM_OPEN, TERM_IN, TERM_RESIZE];
+/// Frame kinds the host takes from a terminal port once it has greeted.
+pub const TERM_REPLY_KINDS: &[u8] = &[TERM_OUT, EXIT];
 
 /// Append one frame to `out`.
 pub fn push_frame(out: &mut Vec<u8>, kind: u8, payload: &[u8]) {
@@ -106,6 +127,22 @@ pub struct ExecRequest {
     pub env: Vec<Vec<u8>>,
 }
 
+fn push_bytes(out: &mut Vec<u8>, field: &[u8]) {
+    // INVARIANT: callers bound requests by MAX_REQUEST, far below u32::MAX.
+    #[allow(clippy::cast_possible_truncation)]
+    out.extend_from_slice(&(field.len() as u32).to_be_bytes());
+    out.extend_from_slice(field);
+}
+
+fn push_list(out: &mut Vec<u8>, entries: &[Vec<u8>]) {
+    // INVARIANT: callers bound requests by MAX_REQUEST, far below u32::MAX.
+    #[allow(clippy::cast_possible_truncation)]
+    out.extend_from_slice(&(entries.len() as u32).to_be_bytes());
+    for entry in entries {
+        push_bytes(out, entry);
+    }
+}
+
 struct Reader<'a> {
     rest: &'a [u8],
 }
@@ -123,26 +160,26 @@ impl<'a> Reader<'a> {
         self.rest = rest;
         Some(head)
     }
+
+    /// A count and that many strings.
+    fn list(&mut self) -> Option<Vec<Vec<u8>>> {
+        let count = self.u32()?;
+        let mut entries = Vec::new();
+        for _ in 0..count {
+            entries.push(self.bytes()?.to_vec());
+        }
+        Some(entries)
+    }
 }
 
 impl ExecRequest {
     /// The EXEC payload for this request.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
-        fn push_bytes(out: &mut Vec<u8>, field: &[u8]) {
-            // INVARIANT: callers bound requests by MAX_REQUEST, far below u32::MAX.
-            #[allow(clippy::cast_possible_truncation)]
-            out.extend_from_slice(&(field.len() as u32).to_be_bytes());
-            out.extend_from_slice(field);
-        }
         let mut out = self.timeout_ms.to_be_bytes().to_vec();
         push_bytes(&mut out, &self.user);
         push_bytes(&mut out, &self.command);
-        #[allow(clippy::cast_possible_truncation)]
-        out.extend_from_slice(&(self.env.len() as u32).to_be_bytes());
-        for entry in &self.env {
-            push_bytes(&mut out, entry);
-        }
+        push_list(&mut out, &self.env);
         out
     }
 
@@ -153,11 +190,7 @@ impl ExecRequest {
         let timeout_ms = reader.u32()?;
         let user = reader.bytes()?.to_vec();
         let command = reader.bytes()?.to_vec();
-        let count = reader.u32()? as usize;
-        let mut env = Vec::new();
-        for _ in 0..count {
-            env.push(reader.bytes()?.to_vec());
-        }
+        let env = reader.list()?;
         reader.rest.is_empty().then_some(Self {
             timeout_ms,
             user,
@@ -165,6 +198,73 @@ impl ExecRequest {
             env,
         })
     }
+}
+
+/// A terminal to open: `rows: u16, cols: u16, user, cwd, command, env_count:
+/// u32, env...`, each string a `u32 BE` length and its bytes.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TermRequest {
+    pub rows: u16,
+    pub cols: u16,
+    pub user: Vec<u8>,
+    /// Where the command starts; empty for the user's home.
+    pub cwd: Vec<u8>,
+    /// A shell command line; empty for the user's login shell.
+    pub command: Vec<u8>,
+    /// `NAME=value` entries set on top of the agent's own environment.
+    pub env: Vec<Vec<u8>>,
+}
+
+impl TermRequest {
+    /// The `TERM_OPEN` payload for this request.
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = encode_size(self.rows, self.cols).to_vec();
+        push_bytes(&mut out, &self.user);
+        push_bytes(&mut out, &self.cwd);
+        push_bytes(&mut out, &self.command);
+        push_list(&mut out, &self.env);
+        out
+    }
+
+    /// The request in a `TERM_OPEN` payload, its size clamped as [`parse_size`]
+    /// does, or `None` when the payload is not exactly one.
+    #[must_use]
+    pub fn parse(payload: &[u8]) -> Option<Self> {
+        let (size, rest) = payload.split_at_checked(4)?;
+        let (rows, cols) = parse_size(size)?;
+        let mut reader = Reader { rest };
+        let user = reader.bytes()?.to_vec();
+        let cwd = reader.bytes()?.to_vec();
+        let command = reader.bytes()?.to_vec();
+        let env = reader.list()?;
+        reader.rest.is_empty().then_some(Self {
+            rows,
+            cols,
+            user,
+            cwd,
+            command,
+            env,
+        })
+    }
+}
+
+/// A terminal size as `TERM_RESIZE` and the head of `TERM_OPEN` carry it: `rows: u16 BE, cols: u16 BE`.
+#[must_use]
+pub fn encode_size(rows: u16, cols: u16) -> [u8; 4] {
+    let (rows, cols) = (rows.to_be_bytes(), cols.to_be_bytes());
+    [rows[0], rows[1], cols[0], cols[1]]
+}
+
+/// The rows and columns in a `TERM_RESIZE` payload, each brought within 1 to
+/// [`MAX_TERM_SIDE`], or `None` when the payload is not exactly a size.
+#[must_use]
+pub fn parse_size(payload: &[u8]) -> Option<(u16, u16)> {
+    let &[r0, r1, c0, c1] = payload else {
+        return None;
+    };
+    let side = |bytes| u16::from_be_bytes(bytes).clamp(1, MAX_TERM_SIDE);
+    Some((side([r0, r1]), side([c0, c1])))
 }
 
 #[cfg(test)]
@@ -199,6 +299,98 @@ mod tests {
         let mut bytes = ExecRequest::default().encode();
         bytes.push(0);
         assert_eq!(ExecRequest::parse(&bytes), None);
+    }
+
+    #[test]
+    fn term_request_round_trips() {
+        let req = TermRequest {
+            rows: 50,
+            cols: 132,
+            user: b"pontoon".to_vec(),
+            cwd: b"/srv/app".to_vec(),
+            command: b"exec htop".to_vec(),
+            env: vec![b"TERM=xterm-256color".to_vec()],
+        };
+        assert_eq!(TermRequest::parse(&req.encode()), Some(req));
+        let login_shell = TermRequest {
+            rows: 1,
+            cols: 1,
+            ..Default::default()
+        };
+        assert_eq!(TermRequest::parse(&login_shell.encode()), Some(login_shell));
+    }
+
+    #[test]
+    fn term_request_rejects_short_long_and_overrunning_payloads() {
+        let mut bytes = TermRequest {
+            rows: 24,
+            cols: 80,
+            user: b"root".to_vec(),
+            ..Default::default()
+        }
+        .encode();
+        assert_eq!(TermRequest::parse(&bytes[..3]), None);
+        assert_eq!(TermRequest::parse(&bytes[..bytes.len() - 1]), None);
+        bytes.push(0);
+        assert_eq!(TermRequest::parse(&bytes), None);
+        bytes.pop();
+        // The user's length, past the size.
+        bytes[4..8].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert_eq!(TermRequest::parse(&bytes), None);
+    }
+
+    #[test]
+    fn a_terminal_size_is_exactly_four_bytes_and_clamped() {
+        assert_eq!(parse_size(&encode_size(24, 80)), Some((24, 80)));
+        assert_eq!(parse_size(&encode_size(0, u16::MAX)), Some((1, 1000)));
+        assert_eq!(parse_size(&[0, 24, 0]), None);
+        assert_eq!(parse_size(&[0, 24, 0, 80, 0]), None);
+        let unsized_request = TermRequest::default().encode();
+        assert_eq!(
+            TermRequest::parse(&unsized_request).map(|req| (req.rows, req.cols)),
+            Some((1, 1))
+        );
+    }
+
+    #[test]
+    fn terminal_frames_are_taken_by_kind_and_size() {
+        let mut buf = Vec::new();
+        push_frame(&mut buf, TERM_IN, b"ls\r");
+        push_frame(&mut buf, TERM_RESIZE, &encode_size(30, 100));
+        push_frame(&mut buf, EXEC, b"");
+        assert_eq!(
+            take_frame_of(&mut buf, TERM_REQUEST_KINDS, MAX_CHUNK),
+            Some(Ok((TERM_IN, b"ls\r".to_vec())))
+        );
+        assert_eq!(
+            take_frame_of(&mut buf, TERM_REQUEST_KINDS, MAX_CHUNK),
+            Some(Ok((TERM_RESIZE, vec![0, 30, 0, 100])))
+        );
+        assert_eq!(
+            take_frame_of(&mut buf, TERM_REQUEST_KINDS, MAX_CHUNK),
+            Some(Err(BadFrame { kind: EXEC, len: 0 }))
+        );
+
+        let mut oversized = vec![TERM_IN];
+        oversized.extend_from_slice(&u32::try_from(MAX_CHUNK + 1).unwrap().to_be_bytes());
+        assert_eq!(
+            take_frame_of(&mut oversized, TERM_REQUEST_KINDS, MAX_CHUNK),
+            Some(Err(BadFrame {
+                kind: TERM_IN,
+                len: MAX_CHUNK + 1
+            }))
+        );
+        let mut output = Vec::new();
+        push_frame(&mut output, TERM_OUT, b"$ ");
+        push_frame(&mut output, STDOUT, b"");
+        assert_eq!(
+            take_frame_of(&mut output, TERM_REPLY_KINDS, MAX_REPLY),
+            Some(Ok((TERM_OUT, b"$ ".to_vec())))
+        );
+        assert!(matches!(
+            take_frame_of(&mut output, TERM_REPLY_KINDS, MAX_REPLY),
+            Some(Err(BadFrame { kind: STDOUT, .. }))
+        ));
     }
 
     #[test]

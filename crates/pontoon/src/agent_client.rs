@@ -5,7 +5,7 @@
 //! goes to a caller-supplied sink, which decides what to keep.
 
 use std::io::{self, Read as _, Write as _};
-use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd as _, BorrowedFd, FromRawFd as _, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -14,9 +14,11 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, anyhow, bail};
 
 use crate::agent_proto::{
-    EXIT, EXIT_CODE, EXIT_FAILED, EXIT_SIGNAL, EXIT_TIMEOUT, ExecRequest, HELLO, MAX_REPLY,
-    MAX_REQUEST, REPLY_KINDS, STDERR, STDOUT, VERSION, push_frame, take_frame_of,
+    EXIT, EXIT_CODE, EXIT_FAILED, EXIT_SIGNAL, EXIT_TIMEOUT, ExecRequest, HELLO, MAX_CHUNK,
+    MAX_REPLY, MAX_REQUEST, REPLY_KINDS, STDERR, STDOUT, TERM_IN, TERM_OPEN, TERM_OUT,
+    TERM_REPLY_KINDS, TERM_RESIZE, TermRequest, VERSION, encode_size, push_frame, take_frame_of,
 };
+use crate::guest::ChannelLock;
 use crate::random;
 use crate::term::printable_bytes;
 
@@ -211,7 +213,7 @@ impl RecvError {
     }
 }
 
-/// One exec on one connection to a VM's agent port.
+/// One exec, or the opening of one terminal, on one connection to a VM's agent port.
 #[derive(Debug)]
 pub struct AgentConnection {
     stream: UnixStream,
@@ -352,5 +354,157 @@ impl AgentConnection {
                 },
             }
         }
+    }
+}
+
+impl AgentConnection {
+    /// Send `request` on a terminal port that has been greeted, and give the
+    /// terminal it opens. `port` is the claim on the port, kept for as long as the terminal.
+    ///
+    /// # Errors
+    /// The request is too large, or the connection fails.
+    pub fn open_terminal(
+        self,
+        request: &TermRequest,
+        port: ChannelLock,
+    ) -> Result<TerminalConnection> {
+        let payload = request.encode();
+        if payload.len() > MAX_REQUEST {
+            bail!(
+                "command too long for the agent ({} bytes, max {MAX_REQUEST})",
+                payload.len()
+            );
+        }
+        let mut frame = Vec::with_capacity(payload.len() + 5);
+        push_frame(&mut frame, TERM_OPEN, &payload);
+        let mut stream = self.stream;
+        stream
+            .write_all(&frame)
+            .context("cannot send the terminal request to the agent")?;
+        // From here one loop both reads and writes it, and waits on neither.
+        stream
+            .set_nonblocking(true)
+            .context("cannot make the agent connection non-blocking")?;
+        Ok(TerminalConnection {
+            stream,
+            received: self.buf,
+            unsent: Vec::new(),
+            chunk: self.chunk,
+            _port: port,
+        })
+    }
+}
+
+/// A terminal open in a VM, on a connection that never blocks: its owner
+/// polls [`AsFd::as_fd`] and calls [`Self::receive`] when it is readable and
+/// [`Self::flush`] when it is writable with frames [`Self::unsent`]. Dropping
+/// it closes the terminal, which ends its shell.
+#[derive(Debug)]
+pub struct TerminalConnection {
+    stream: UnixStream,
+    /// From the agent, not yet split into frames.
+    received: Vec<u8>,
+    /// Frames for the agent that the socket has not taken yet.
+    unsent: Vec<u8>,
+    chunk: Vec<u8>,
+    _port: ChannelLock,
+}
+
+impl AsFd for TerminalConnection {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.stream.as_fd()
+    }
+}
+
+impl TerminalConnection {
+    /// Queue `typed` for the terminal and send what the socket takes now.
+    ///
+    /// # Errors
+    /// The connection failed.
+    pub fn send_input(&mut self, typed: &[u8]) -> io::Result<()> {
+        for piece in typed.chunks(MAX_CHUNK) {
+            push_frame(&mut self.unsent, TERM_IN, piece);
+        }
+        self.flush()
+    }
+
+    /// Queue the terminal's new size and send what the socket takes now.
+    ///
+    /// # Errors
+    /// The connection failed.
+    pub fn send_resize(&mut self, rows: u16, cols: u16) -> io::Result<()> {
+        push_frame(&mut self.unsent, TERM_RESIZE, &encode_size(rows, cols));
+        self.flush()
+    }
+
+    /// How many bytes of frames wait for the socket to take them.
+    #[must_use]
+    pub fn unsent(&self) -> usize {
+        self.unsent.len()
+    }
+
+    /// Send as much of what is queued as the socket takes now.
+    ///
+    /// # Errors
+    /// The connection failed.
+    pub fn flush(&mut self) -> io::Result<()> {
+        while !self.unsent.is_empty() {
+            match self.stream.write(&self.unsent) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(written) => drop(self.unsent.drain(..written)),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    /// Take what has arrived, giving each chunk the terminal printed to
+    /// `out`. Returns how the terminal ended once its EXIT frame has arrived,
+    /// and `None` while it goes on.
+    ///
+    /// # Errors
+    /// The agent closed the connection without an EXIT, as when the VM
+    /// stops, or broke the protocol, or `out` refused output.
+    pub fn receive(
+        &mut self,
+        out: &mut dyn FnMut(&[u8]) -> io::Result<()>,
+    ) -> Result<Option<AgentExit>> {
+        // The first pass takes what arrived behind the greeting.
+        for read_more in [true, false] {
+            loop {
+                match take_frame_of(&mut self.received, TERM_REPLY_KINDS, MAX_REPLY) {
+                    Some(Ok((EXIT, payload))) => return AgentExit::parse(&payload).map(Some),
+                    Some(Ok((kind, payload))) => {
+                        debug_assert_eq!(kind, TERM_OUT);
+                        out(&payload).context("cannot write output")?;
+                    }
+                    Some(Err(bad)) => bail!(
+                        "agent sent a malformed frame (kind {}, {} bytes)",
+                        bad.kind,
+                        bad.len
+                    ),
+                    None => break,
+                }
+            }
+            if !read_more {
+                break;
+            }
+            match self.stream.read(&mut self.chunk) {
+                Ok(0) => bail!("the VM closed the terminal"),
+                Ok(read) => self.received.extend_from_slice(&self.chunk[..read]),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) => {}
+                Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {
+                    bail!("the VM closed the terminal")
+                }
+                Err(error) => return Err(error).context("cannot read the terminal"),
+            }
+        }
+        Ok(None)
     }
 }

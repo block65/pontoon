@@ -1,4 +1,4 @@
-//! `pontoonx [VM]`: launch the project if it is not running, then attach to a VM's console.
+//! `pontoonx [VM]`: launch the project if it is not running, then open a terminal in a VM.
 
 use std::process::ExitCode;
 

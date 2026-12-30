@@ -1439,7 +1439,7 @@ pub fn scratch_clear_of_mounts(services: &Map) -> Result<()> {
 }
 
 /// `console`, when given, is `{user, workdir}`: who the serial console's
-/// shell runs as and where it starts. Both reach the guest's init on the
+/// shell, and by default `pontoon shell`'s, runs as and where it starts. Both reach the guest's init on the
 /// kernel command line, so each is of characters it uses unquoted: a plain
 /// user name and a guest directory as a mount target is.
 ///

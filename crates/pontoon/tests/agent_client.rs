@@ -4,14 +4,20 @@
 mod fake_agent;
 
 use std::io::{self, Write as _};
+use std::os::fd::AsFd as _;
+use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-use fake_agent::{FakeAgent, Greeting, exit, frame};
-use pontoon::agent_client::{CappedOutput, OutputSink, Stream};
-use pontoon::agent_proto::{EXIT_CODE, EXIT_FAILED, EXIT_SIGNAL, EXIT_TIMEOUT, STDERR, STDOUT};
+use fake_agent::{FakeAgent, FakeTerminal, Greeting, exit, frame, read_frame};
+use pontoon::agent_client::{AgentExit, CappedOutput, OutputSink, Stream};
+use pontoon::agent_proto::{
+    EXIT_CODE, EXIT_FAILED, EXIT_SIGNAL, EXIT_TIMEOUT, MAX_REPLY, STDERR, STDOUT, TERM_IN,
+    TERM_OUT, TERM_PORTS, TermRequest,
+};
 use pontoon::guest::{
     ChannelLock, Command, EXEC_OUTPUT_HEAD_BYTES, EXEC_OUTPUT_TAIL_BYTES, Guest, Timeouts,
 };
+use pontoon::terminal::{Ended, relay};
 
 /// A VM runtime directory short enough for a socket path.
 fn guest() -> (tempfile::TempDir, Guest) {
@@ -279,4 +285,167 @@ fn a_held_port_lock_refuses_with_its_holder() {
         error.contains(&format!("agent busy: pid {}", std::process::id())),
         "{error}"
     );
+}
+
+fn term_request() -> TermRequest {
+    TermRequest {
+        rows: 24,
+        cols: 80,
+        user: b"root".to_vec(),
+        ..TermRequest::default()
+    }
+}
+
+/// Relay a terminal opened in `guest` with `typed` as all its input, the
+/// input staying open, and give how it ended and what reached the host's output.
+fn relay_terminal(guest: &Guest, typed: &[u8]) -> (anyhow::Result<Ended>, Vec<u8>) {
+    let mut conn = guest.open_terminal(&term_request(), &quick()).unwrap();
+    let (mut keyboard, input) = UnixStream::pair().unwrap();
+    keyboard.write_all(typed).unwrap();
+    let mut shown = Vec::new();
+    let ended = relay(&mut conn, input.as_fd(), None, &mut shown);
+    (ended, shown)
+}
+
+#[test]
+fn a_terminal_carries_input_to_the_guest_and_ends_with_its_shells_status() {
+    let (_dir, guest) = guest();
+    let terminal = FakeTerminal::start(
+        &guest.term_sock(0),
+        Box::new(|conn, _, _| {
+            let (kind, typed) = read_frame(conn).unwrap();
+            assert_eq!((kind, typed.as_slice()), (TERM_IN, &b"exit 3\r"[..]));
+            let mut reply = frame(TERM_OUT, b"exit 3\r\n");
+            reply.extend(exit(EXIT_CODE, 3, b""));
+            conn.write_all(&reply).unwrap();
+        }),
+    );
+    let (ended, shown) = relay_terminal(&guest, b"exit 3\r");
+    assert_eq!(ended.unwrap(), Ended::Exited(AgentExit::Code(3)));
+    assert_eq!(shown, b"exit 3\r\n");
+    assert_eq!(*terminal.requests.lock().unwrap(), [term_request()]);
+}
+
+#[test]
+fn control_strings_a_terminal_prints_never_reach_the_host() {
+    let (_dir, guest) = guest();
+    let _terminal = FakeTerminal::start(
+        &guest.term_sock(0),
+        Box::new(|conn, _, _| {
+            // A clipboard write split across frames, a title, and a C1 device control string.
+            let mut reply = frame(TERM_OUT, b"a\x1b]52;c;cHdu");
+            reply.extend(frame(TERM_OUT, b"ZWQ=\x07b\x1b]0;title\x1b\\c"));
+            reply.extend(frame(TERM_OUT, b"\xc2\x90q\xc2\x9cd\x1b[1mbold\x1b[0m"));
+            reply.extend(exit(EXIT_CODE, 0, b""));
+            conn.write_all(&reply).unwrap();
+        }),
+    );
+    let (ended, shown) = relay_terminal(&guest, b"");
+    assert_eq!(ended.unwrap(), Ended::Exited(AgentExit::Code(0)));
+    assert_eq!(shown, b"abcd\x1b[1mbold\x1b[0m");
+}
+
+#[test]
+fn an_oversized_terminal_frame_is_refused_before_it_is_read() {
+    let (_dir, guest) = guest();
+    let _terminal = FakeTerminal::start(
+        &guest.term_sock(0),
+        Box::new(|conn, _, _| {
+            let mut reply = frame(TERM_OUT, b"before");
+            reply.push(TERM_OUT);
+            reply.extend_from_slice(&u32::try_from(MAX_REPLY + 1).unwrap().to_be_bytes());
+            conn.write_all(&reply).unwrap();
+            // Held open: only the header can have refused it.
+            let _ = read_frame(conn);
+        }),
+    );
+    let (ended, shown) = relay_terminal(&guest, b"");
+    let error = format!("{:#}", ended.unwrap_err());
+    assert!(
+        error.contains(&format!(
+            "malformed frame (kind 9, {} bytes)",
+            MAX_REPLY + 1
+        )),
+        "{error}"
+    );
+    assert_eq!(shown, b"before");
+}
+
+#[test]
+fn an_exec_reply_on_a_terminal_port_is_refused() {
+    let (_dir, guest) = guest();
+    let _terminal = FakeTerminal::start(
+        &guest.term_sock(0),
+        Box::new(|conn, _, _| conn.write_all(&frame(STDOUT, b"x")).unwrap()),
+    );
+    let (ended, _) = relay_terminal(&guest, b"");
+    let error = format!("{:#}", ended.unwrap_err());
+    assert!(error.contains("malformed frame (kind 3"), "{error}");
+}
+
+#[test]
+fn a_vm_that_stops_ends_its_terminals_with_an_error() {
+    let (_dir, guest) = guest();
+    let _terminal = FakeTerminal::start(&guest.term_sock(0), Box::new(|_, _, _| {}));
+    let (ended, _) = relay_terminal(&guest, b"");
+    let error = format!("{:#}", ended.unwrap_err());
+    assert!(error.contains("the VM closed the terminal"), "{error}");
+}
+
+#[test]
+fn each_terminal_takes_the_next_free_port_until_none_is_left() {
+    let (_dir, guest) = guest();
+    let _ports: Vec<FakeTerminal> = (0..TERM_PORTS)
+        .map(|index| {
+            FakeTerminal::start(
+                &guest.term_sock(index),
+                Box::new(|conn, _, _| {
+                    // Open until the host closes it.
+                    let _ = read_frame(conn);
+                }),
+            )
+        })
+        .collect();
+    let open: Vec<_> = (0..TERM_PORTS)
+        .map(|_| guest.open_terminal(&term_request(), &quick()).unwrap())
+        .collect();
+    let error = format!(
+        "{:#}",
+        guest.open_terminal(&term_request(), &quick()).unwrap_err()
+    );
+    assert_eq!(
+        error,
+        "8 terminals are open in vm, the most a VM has; close one first"
+    );
+    drop(open);
+    guest.open_terminal(&term_request(), &quick()).unwrap();
+}
+
+#[test]
+fn a_vm_without_terminal_ports_or_an_agent_on_them_says_what_to_do() {
+    let (_dir, guest) = guest();
+    let error = |guest: &Guest| {
+        format!(
+            "{:#}",
+            guest.open_terminal(&term_request(), &quick()).unwrap_err()
+        )
+    };
+    assert_eq!(error(&guest), "vm is not started");
+
+    let _agent = FakeAgent::start(&guest.agent_sock(), Box::new(|_, _, _| {}));
+    let started_by_an_older_pontoon = error(&guest);
+    assert!(
+        started_by_an_older_pontoon.contains("pontoon restart vm"),
+        "{started_by_an_older_pontoon}"
+    );
+
+    // A port nothing answers on, as under an init that runs no agent.
+    let silent = std::os::unix::net::UnixListener::bind(guest.term_sock(0)).unwrap();
+    let no_agent = error(&guest);
+    assert!(no_agent.contains("pontoon console vm"), "{no_agent}");
+    assert!(no_agent.contains("agent did not answer"), "{no_agent}");
+
+    // A socket left behind by a QEMU that has gone.
+    drop(silent);
+    assert_eq!(error(&guest), "vm is not started");
 }

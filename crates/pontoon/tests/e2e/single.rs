@@ -36,6 +36,14 @@ fn range() {
         console_shell_is_pontoons,
     );
     range.check(
+        "a shell is the console user's terminal and pontoon exits with its status",
+        shell_is_the_console_users,
+    );
+    range.check(
+        "two shells and an exec run in the vm at once",
+        shells_and_an_exec_at_once,
+    );
+    range.check(
         "the published port reaches the guest's web server",
         published_port_serves,
     );
@@ -85,6 +93,57 @@ fn exec_round_trips(r: &mut Range) {
         ["a", "b", token.as_str(), "/home/pontoon"]
     );
     assert_eq!(r.exec_status(VM, "false").0, 1);
+}
+
+fn shell_is_the_console_users(r: &mut Range) {
+    // A terminal turns each newline the command prints into CR LF.
+    let (status, printed) = r
+        .shell(&[VM, "--", "id -un; pwd; test -t 0 && echo tty; exit 7"])
+        .finish();
+    assert_eq!(printed, "pontoon\r\n/home/pontoon\r\ntty\r\n");
+    assert_eq!(status, 7);
+    assert_eq!(r.shell(&[VM, "--", "kill -TERM $$"]).finish().0, 143);
+    assert_eq!(
+        r.shell(&["-u", "root", "-w", "/tmp", VM, "--", "id -un; pwd"])
+            .finish(),
+        (0, "root\r\n/tmp\r\n".to_owned())
+    );
+
+    // With no command, a login shell, which reads what is typed.
+    let token = token::<16>();
+    let mut login = r.shell(&[VM]);
+    login.type_in(&format!("echo {token}-$((6 * 7)); exit 5\n"));
+    let (status, printed) = login.finish();
+    assert!(printed.contains(&format!("{token}-42")), "{printed}");
+    assert_eq!(status, 5);
+}
+
+fn shells_and_an_exec_at_once(r: &mut Range) {
+    let token = token::<16>();
+    let open = |name: &str, status: u8| {
+        r.shell(&[
+            VM,
+            "--",
+            &format!("tty; touch /tmp/{token}-{name}; read line; exit {status}"),
+        ])
+    };
+    let (mut first, mut second) = (open("a", 3), open("b", 4));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    // Each exec here runs while the shells are open.
+    while r.exec(VM, &format!("ls /tmp | grep -c '^{token}-' || true")) != "2" {
+        assert!(Instant::now() < deadline, "the shells never both started");
+        thread::sleep(Duration::from_millis(200));
+    }
+    first.type_in("\n");
+    second.type_in("\n");
+    let (first, second) = (first.finish(), second.finish());
+    assert_eq!((first.0, second.0), (3, 4));
+    // Each printed its terminal, then the newline typed at it was echoed.
+    let terminal = |printed: &str| printed.lines().next().unwrap_or_default().to_owned();
+    assert!(terminal(&first.1).starts_with("/dev/pts/"), "{first:?}");
+    assert!(terminal(&second.1).starts_with("/dev/pts/"), "{second:?}");
+    assert_ne!(terminal(&first.1), terminal(&second.1));
+    r.exec(VM, &format!("rm /tmp/{token}-a /tmp/{token}-b"));
 }
 
 fn exec_streams(r: &mut Range) {

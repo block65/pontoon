@@ -8,9 +8,9 @@ single 10.20.1.0/24 ── single-web 10.20.1.10 (httpd :80)
 ```
 
 The host has no address on the network. It reaches single-web's web server at
-http://127.0.0.1:47180/, which `ports` publishes over vsock, and `pontoon exec`
-and `pontoon console` over their own channels. The console lands as `pontoon`
-in its home.
+http://127.0.0.1:47180/, which `ports` publishes over vsock, and `pontoon exec`,
+`pontoon shell` and `pontoon console` over their own channels. The console and
+each shell land as `pontoon` in its home.
 
 A 256 MB scratch disk at `/scratch`, empty at every boot, holds data past the
 VM's 64 MB of RAM.

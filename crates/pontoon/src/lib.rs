@@ -60,6 +60,7 @@ pub mod socknet;
 pub mod spawn;
 pub mod switch;
 pub mod term;
+pub mod terminal;
 pub mod validate;
 // vsock streams and their relay, from the guest agent's own source as for agent_proto.
 pub mod vmstate;
