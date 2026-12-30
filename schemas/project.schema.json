@@ -1117,6 +1117,41 @@
                 "additionalProperties": false
               },
               "description": "The credentials that a profile may bind to secrets for the consumers of this export."
+            },
+            "record": {
+              "type": "object",
+              "properties": {
+                "bodies": {
+                  "type": "boolean",
+                  "description": "Keeps request and response bodies beside each request's headers. Defaults to false."
+                },
+                "body_max": {
+                  "type": [
+                    "integer",
+                    "string"
+                  ],
+                  "pattern": "^[0-9]+[kmg]?$",
+                  "minimum": 0,
+                  "description": "Most of each body kept: bytes, or a number with k, m or g. All of it by default."
+                },
+                "keep_days": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Days a day's records are kept after it. Forever by default."
+                },
+                "keep_bytes": {
+                  "type": [
+                    "integer",
+                    "string"
+                  ],
+                  "pattern": "^[0-9]+[kmg]?$",
+                  "minimum": 0,
+                  "description": "Most a consumer's records take, the oldest days going first: bytes, or a number with k, m or g."
+                }
+              },
+              "required": [],
+              "additionalProperties": false,
+              "description": "What the proxy keeps, in files on the host, of the traffic of each consumer whose profile's grant does not say. Nothing by default."
             }
           },
           "required": [

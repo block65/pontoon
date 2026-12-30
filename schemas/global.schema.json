@@ -124,6 +124,48 @@
                     "pattern": "^[a-z0-9][a-z0-9_-]*$"
                   },
                   "description": "Maps each credential of the export to a key under the top-level secrets."
+                },
+                "record": {
+                  "oneOf": [
+                    {
+                      "const": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "bodies": {
+                          "type": "boolean",
+                          "description": "Keeps request and response bodies beside each request's headers. Defaults to false."
+                        },
+                        "body_max": {
+                          "type": [
+                            "integer",
+                            "string"
+                          ],
+                          "pattern": "^[0-9]+[kmg]?$",
+                          "minimum": 0,
+                          "description": "Most of each body kept: bytes, or a number with k, m or g. All of it by default."
+                        },
+                        "keep_days": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Days a day's records are kept after it. Forever by default."
+                        },
+                        "keep_bytes": {
+                          "type": [
+                            "integer",
+                            "string"
+                          ],
+                          "pattern": "^[0-9]+[kmg]?$",
+                          "minimum": 0,
+                          "description": "Most a consumer's records take, the oldest days going first: bytes, or a number with k, m or g."
+                        }
+                      },
+                      "required": [],
+                      "additionalProperties": false
+                    }
+                  ],
+                  "description": "What the export's proxy keeps, in files on the host, of the traffic of projects under this profile, in place of the export's own record. false keeps nothing."
                 }
               },
               "required": [],
@@ -131,7 +173,7 @@
               "astru": {
                 "class": "authority",
                 "does": "let projects run under the profile \"{profiles}\" attach to the export \"{name}\"",
-                "means": "Those projects can connect through that export, which adds the secrets bound here to their requests.",
+                "means": "Those projects can connect through that export, which adds the secrets bound here to their requests and keeps the record of them set here.",
                 "without": "projects under that profile cannot attach to it."
               }
             }
