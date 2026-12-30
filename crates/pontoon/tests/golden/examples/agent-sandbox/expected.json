@@ -52,7 +52,7 @@
         }
       },
       "gateway": {
-        "memory": "56m",
+        "memory": "60m",
         "cpus": 1,
         "layers": [
           "egress",
@@ -83,7 +83,7 @@
         }
       },
       "inet": {
-        "memory": "52m",
+        "memory": "56m",
         "cpus": 1,
         "layers": [
           "inet"
@@ -241,7 +241,7 @@
       "-sandbox",
       "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
       "-m",
-      "56",
+      "60",
       "-smp",
       "1",
       "-kernel",
@@ -295,7 +295,7 @@
       "-sandbox",
       "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
       "-m",
-      "52",
+      "56",
       "-smp",
       "1",
       "-kernel",
