@@ -50,6 +50,8 @@ struct Proxy {
     attachments: PathBuf,
     ca_dir: PathBuf,
     ready: PathBuf,
+    /// Where it keeps recorded attachments' traffic.
+    records: PathBuf,
     events: mpsc::Receiver<String>,
     seen: Vec<String>,
 }
@@ -92,6 +94,7 @@ impl Proxy {
         std::fs::create_dir_all(&attachments)?;
         let ca_dir = dir.join("ca");
         let ready = dir.join("run").join("ready");
+        let records = dir.join("records");
         let mut command = Command::new(env!("CARGO_BIN_EXE_pontoon-proxy"));
         command
             .env_clear()
@@ -99,6 +102,7 @@ impl Proxy {
             .env("PROXY_ATTACHMENTS", &attachments)
             .env("PROXY_CA_DIR", &ca_dir)
             .env("PROXY_READY", &ready)
+            .env("PROXY_RECORDS", &records)
             .env("PROXY_CAPTURE_BODIES", capture)
             .env("PROXY_FLOWS_LISTEN", flows.to_string())
             .stdout(Stdio::piped())
@@ -124,6 +128,7 @@ impl Proxy {
             attachments,
             ca_dir,
             ready,
+            records,
             events,
             seen: Vec::new(),
         };
@@ -1479,6 +1484,212 @@ fn the_flow_protocol_is_refused_anywhere_but_loopback() -> Result<()> {
         String::from_utf8_lossy(&output.stdout).contains("loopback"),
         "{}",
         String::from_utf8_lossy(&output.stdout)
+    );
+    Ok(())
+}
+
+/// The events recorded for `attachment`, once there are `count` of them.
+fn recorded(proxy: &Proxy, attachment: &str, count: usize) -> Result<(PathBuf, Vec<Value>)> {
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    loop {
+        let day = std::fs::read_dir(proxy.records.join(attachment))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| path.is_dir());
+        let events: Vec<Value> = day
+            .as_ref()
+            .and_then(|day| std::fs::read_to_string(day.join("flows.jsonl")).ok())
+            .unwrap_or_default()
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<std::result::Result<_, _>>()?;
+        if let Some(day) = day
+            && events.len() >= count
+        {
+            return Ok((day, events));
+        }
+        ensure!(
+            std::time::Instant::now() < deadline,
+            "{attachment} has {} of {count} recorded events",
+            events.len()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// POST four bytes over plain HTTP from `source` to a server that answers
+/// with a chunked `data: ok`; the response as the consumer read it.
+fn post_plain(proxy: &Proxy, source: Ipv4Addr) -> Result<String> {
+    let upstream = TcpListener::bind("127.0.0.1:0")?;
+    let port = upstream.local_addr()?.port();
+    let server = std::thread::spawn(move || -> Result<()> {
+        upstream.set_nonblocking(true)?;
+        let deadline = std::time::Instant::now() + TIMEOUT;
+        let mut socket = loop {
+            match upstream.accept() {
+                Ok((socket, _)) => break socket,
+                // A request the proxy refuses never arrives.
+                Err(_) if std::time::Instant::now() > deadline => return Ok(()),
+                Err(_) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        };
+        socket.set_nonblocking(false)?;
+        socket.set_read_timeout(Some(TIMEOUT))?;
+        let mut request = Vec::new();
+        let mut byte = [0];
+        while !request.ends_with(b"\r\n\r\n") {
+            socket.read_exact(&mut byte)?;
+            request.push(byte[0]);
+        }
+        socket.read_exact(&mut [0; 4])?;
+        socket.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n6\r\ndata: \r\n3\r\nok\n\r\n0\r\n\r\n")?;
+        Ok(())
+    });
+    let mut client = connect_from(source, proxy.address)?;
+    write!(
+        client,
+        "POST http://127.0.0.1:{port}/messages?beta=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Seen: yes\r\nContent-Length: 4\r\nConnection: close\r\n\r\n"
+    )?;
+    client.write_all(&[0, 255, 13, 10])?;
+    let mut response = String::new();
+    client.read_to_string(&mut response)?;
+    if response.starts_with("HTTP/1.1 200") {
+        server
+            .join()
+            .map_err(|_| anyhow::anyhow!("upstream panicked"))??;
+    }
+    Ok(response)
+}
+
+/// `registration` with `record` as its policy.
+fn recording(mut registration: Value, record: &Value) -> Value {
+    registration["record"] = record.clone();
+    registration
+}
+
+#[test]
+fn a_recorded_attachment_leaves_its_flows_and_bodies_on_disk_and_others_nothing() -> Result<()> {
+    install_provider();
+    let dir = tempfile::tempdir()?;
+    let proxy = Proxy::start_capturing(dir.path(), None, "")?;
+    let none = BTreeMap::new();
+    proxy.register(
+        CONSUMER_A,
+        &recording(
+            registration("agent", &json!([])),
+            &json!({"bodies": true, "body_max": 7, "keep_days": 30}),
+        ),
+        &none,
+    )?;
+    proxy.register(
+        CONSUMER_B,
+        &recording(registration("build", &json!([])), &json!({})),
+        &none,
+    )?;
+    proxy.register(STRANGER, &registration("other", &json!([])), &none)?;
+    for consumer in [CONSUMER_A, CONSUMER_B, STRANGER] {
+        let response = post_plain(&proxy, consumer)?;
+        ensure!(response.starts_with("HTTP/1.1 200"), "{response}");
+    }
+
+    let (day, events) = recorded(&proxy, "agent.default.outbound", 4)?;
+    let request = &events[0];
+    ensure!(request["event"] == "request", "{request}");
+    ensure!(request["method"] == "POST", "{request}");
+    ensure!(request["path"] == "/messages?beta=1", "{request}");
+    ensure!(
+        request["headers"]
+            .as_array()
+            .is_some_and(|headers| headers.contains(&json!(["x-seen", "yes"]))),
+        "{request}"
+    );
+    let of = |event: &str, body: Option<&str>| {
+        events
+            .iter()
+            .find(|line| {
+                line["event"] == event
+                    && body.is_none_or(|body| line["body"] == body)
+                    && line["flow"] == request["flow"]
+            })
+            .with_context(|| format!("no {event} event in {events:?}"))
+    };
+    ensure!(of("response", None)?["status"] == 200, "{events:?}");
+    let sent = of("body", Some("request"))?;
+    ensure!(sent["bytes"] == 4 && sent["kept"] == 4, "{sent}");
+    let file = sent["file"].as_str().context("the request body's file")?;
+    ensure!(std::fs::read(day.join(file))? == [0, 255, 13, 10]);
+    let answered = of("body", Some("response"))?;
+    ensure!(
+        answered["bytes"] == 9 && answered["kept"] == 7 && answered["outcome"] == "complete",
+        "{answered}"
+    );
+    let file = answered["file"]
+        .as_str()
+        .context("the response body's file")?;
+    ensure!(std::fs::read(day.join(file))? == b"data: o");
+
+    // Recorded without bodies: the same events, and no file beside them.
+    let (day, events) = recorded(&proxy, "build.default.outbound", 4)?;
+    ensure!(
+        events.iter().all(|event| event["file"].is_null()),
+        "{events:?}"
+    );
+    ensure!(std::fs::read_dir(day)?.count() == 1);
+    ensure!(!proxy.records.join("other.default.outbound").exists());
+    Ok(())
+}
+
+#[test]
+fn a_request_that_cannot_be_recorded_is_refused_and_a_denial_is_recorded() -> Result<()> {
+    install_provider();
+    let dir = tempfile::tempdir()?;
+    let proxy = Proxy::start_capturing(dir.path(), None, "")?;
+    let sentinel = token()?;
+    proxy.register(
+        CONSUMER_A,
+        &recording(
+            registration("agent", &json!([bearer(1, &sentinel)])),
+            &json!({"bodies": true}),
+        ),
+        &BTreeMap::from([("api_token", "unused")]),
+    )?;
+    let mut leak = connect_from(CONSUMER_A, proxy.address)?;
+    write!(
+        leak,
+        "GET http://127.0.0.1:9/ HTTP/1.1\r\nHost: 127.0.0.1:9\r\nX-Token: {sentinel}\r\nConnection: close\r\n\r\n"
+    )?;
+    let (head, _) = read_message(&mut leak)?;
+    ensure!(status(&head)? == 403, "{head}");
+    let (_, events) = recorded(&proxy, "agent.default.outbound", 1)?;
+    ensure!(
+        events[0]["event"] == "denied"
+            && events[0]["reason"] == "sentinel cannot leave its destination"
+            && events[0]["host"] == "127.0.0.1",
+        "{events:?}"
+    );
+    ensure!(
+        !std::fs::read_to_string(
+            proxy
+                .records
+                .join("agent.default.outbound")
+                .join("policy.json")
+        )?
+        .is_empty()
+    );
+
+    // Where its records would go, something that is no directory.
+    proxy.register(
+        CONSUMER_B,
+        &recording(registration("build", &json!([])), &json!({})),
+        &BTreeMap::new(),
+    )?;
+    std::fs::write(proxy.records.join("build.default.outbound"), "")?;
+    let response = post_plain(&proxy, CONSUMER_B)?;
+    ensure!(
+        response.starts_with("HTTP/1.1 503") && response.ends_with("record unavailable"),
+        "{response}"
     );
     Ok(())
 }

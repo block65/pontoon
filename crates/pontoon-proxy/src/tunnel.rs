@@ -10,18 +10,21 @@ use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use tracing::{info, warn};
 
+use serde_json::json;
+
 use crate::{
-    Connection, Destination, FLOW_PROTOCOL_REFUSED, ProxyBody, is_flow_protocol, response,
+    Connection, Destination, FLOW_PROTOCOL_REFUSED, ProxyBody, is_flow_protocol, record, response,
 };
 
 /// Answer `request`'s CONNECT and relay its tunnel to `destination` unread,
-/// logging the bytes each way once it closes. A tunnel that reaches the flow
+/// logging the bytes each way once it closes, and telling `record` them. A tunnel that reaches the flow
 /// protocol, on loopback at `flows_port`, is closed before anything passes.
 pub fn pass(
     connection: Arc<Connection>,
     request: Request<Incoming>,
     destination: Destination,
     flows_port: Option<u16>,
+    record: Option<Arc<record::Flow>>,
 ) -> Response<ProxyBody> {
     let upgrade = hyper::upgrade::on(request);
     tokio::spawn(async move {
@@ -40,6 +43,13 @@ pub fn pass(
             tokio::io::copy_bidirectional(&mut client, &mut upstream).await
         }
         .await;
+        if let Some(flow) = &record {
+            let event = match &result {
+                Ok((sent, received)) => json!({"sent": sent, "received": received}),
+                Err(error) => json!({"error": error.to_string()}),
+            };
+            record::blocking(|| flow.note("tunnel", event));
+        }
         match result {
             Ok((sent, received)) => info!(
                 attachment = ident.attachment.as_deref(),

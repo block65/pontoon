@@ -10,6 +10,7 @@ mod api;
 mod ca;
 mod capture;
 mod flows;
+mod record;
 mod registry;
 mod tunnel;
 
@@ -44,6 +45,7 @@ use pontoon_proxy_proto::BodyKind;
 use rcgen::{CertificateParams, Issuer, KeyPair};
 use rustls_pki_types::pem::PemObject as _;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use serde_json::json;
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::{ClientConfig, RootCertStore, ServerConfig};
@@ -52,6 +54,7 @@ use tracing::{error, info, warn};
 
 use crate::capture::Tap;
 use crate::flows::{Flows, Record};
+use crate::record::Records;
 use crate::registry::{Lookup, Registration};
 
 type BoxError = Box<dyn StdError + Send + Sync>;
@@ -75,6 +78,8 @@ struct Settings {
     flows: Option<SocketAddr>,
     /// Bytes of flows held for its clients.
     flows_memory: usize,
+    /// Where recorded attachments' traffic is kept; without it they are refused.
+    records: Option<PathBuf>,
 }
 
 impl Settings {
@@ -119,6 +124,9 @@ impl Settings {
                 .map(PathBuf::from),
             flows,
             flows_memory,
+            records: env::var_os("PROXY_RECORDS")
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from),
         })
     }
 }
@@ -339,6 +347,16 @@ impl Denial {
 
 /// The refusal of a request that would carry a sentinel where its secret is not bound.
 const SENTINEL_LEAVES: &str = "sentinel cannot leave its destination";
+/// The refusal of a recorded attachment's request that cannot be recorded.
+const RECORD_UNAVAILABLE: &str = "record unavailable";
+
+/// A request made ready to go upstream.
+struct Prepared {
+    /// The headers now carrying a secret, each with its binding.
+    held: Vec<(HeaderName, String)>,
+    /// What the attachment's registration says to keep of the flow.
+    record: Option<record::Policy>,
+}
 
 struct State {
     settings: Settings,
@@ -347,6 +365,8 @@ struct State {
     next_flow_id: AtomicU64,
     /// The flow store, when the flow protocol is served.
     flows: Option<Arc<Flows>>,
+    /// The durable records, when there is somewhere to keep them.
+    records: Option<Arc<Records>>,
 }
 
 impl State {
@@ -386,6 +406,7 @@ impl State {
             status = denial.status.as_u16(),
             "proxy denied"
         );
+        self.record_denial(connection, method, destination, denial);
         // Without its headers and path: either may hold a sentinel.
         if let Some(flows) = &self.flows {
             flows.open(Record {
@@ -409,6 +430,74 @@ impl State {
             });
         }
         response(denial.status, denial.reason)
+    }
+
+    /// Keep a denial in the record of an attachment that is recorded, without
+    /// its headers and path, as the flow store holds it.
+    fn record_denial(
+        &self,
+        connection: &Connection,
+        method: &Method,
+        destination: Option<&Destination>,
+        denial: &Denial,
+    ) {
+        let Some(records) = &self.records else { return };
+        record::blocking(|| {
+            let Ok(Registration {
+                id,
+                record: Some(policy),
+                ..
+            }) = self.registration(connection)
+            else {
+                return;
+            };
+            let event = json!({
+                "method": method.as_str(),
+                "host": destination.map(|destination| {
+                    if denial.redact_host {
+                        Cow::Borrowed("(redacted: holds a sentinel)")
+                    } else {
+                        destination.uri_host()
+                    }
+                }),
+                "port": destination.map(|destination| destination.port),
+                "status": denial.status.as_u16(),
+                "reason": denial.reason,
+            });
+            if let Err(error) = records.denied(&id, &policy, event) {
+                warn!(
+                    attachment = id.as_str(),
+                    error = %format!("{error:#}"),
+                    "denial not recorded"
+                );
+            }
+        });
+    }
+
+    /// Start the durable record of a flow of `attachment` when `policy` asks
+    /// for one, with `request` as its first event.
+    fn record(
+        &self,
+        ident: &Ident,
+        policy: Option<&record::Policy>,
+        request: impl FnOnce() -> serde_json::Value,
+    ) -> Result<Option<Arc<record::Flow>>, Denial> {
+        let Some(policy) = policy else {
+            return Ok(None);
+        };
+        let attachment = ident.attachment.as_deref().unwrap_or_default();
+        let started = match &self.records {
+            Some(records) => record::blocking(|| records.begin(attachment, policy, request())),
+            None => Err(anyhow!("PROXY_RECORDS is not set")),
+        };
+        started.map(Some).map_err(|error| {
+            error!(
+                attachment,
+                error = %format!("{error:#}"),
+                "request refused: it cannot be recorded"
+            );
+            Denial::new(StatusCode::SERVICE_UNAVAILABLE, RECORD_UNAVAILABLE)
+        })
     }
 
     /// The registration `connection` was accepted under, if it still stands.
@@ -452,12 +541,25 @@ impl State {
             }
             Ok(registration) if !registration.intercepts(&destination.host) => {
                 if registration.credentials.is_empty() {
-                    return tunnel::pass(
-                        connection,
-                        request,
-                        destination,
-                        self.settings.flows.map(|flows| flows.port()),
-                    );
+                    let recorded =
+                        self.record(&connection.ident, registration.record.as_ref(), || {
+                            json!({
+                                "method": method.as_str(),
+                                "host": destination.uri_host(),
+                                "port": destination.port,
+                                "tunnel": "unread",
+                            })
+                        });
+                    return match recorded {
+                        Ok(record) => tunnel::pass(
+                            connection,
+                            request,
+                            destination,
+                            self.settings.flows.map(|flows| flows.port()),
+                            record,
+                        ),
+                        Err(denial) => self.deny(&connection, &method, Some(&destination), &denial),
+                    };
                 }
                 let denial =
                     Denial::forbidden("destination not intercepted, and sentinels must be seen");
@@ -537,13 +639,27 @@ impl State {
         let prepared = tokio::task::block_in_place(|| {
             self.prepare(connection, &mut request, &destination, tunnel.is_some())
         });
-        let held = match prepared {
-            Ok(held) => held,
+        let Prepared { held, record } = match prepared {
+            Ok(prepared) => prepared,
+            Err(denial) => return self.deny(connection, &method, Some(&destination), &denial),
+        };
+        let ident = &connection.ident;
+        let recorded = self.record(ident, record.as_ref(), || {
+            json!({
+                "method": method.as_str(),
+                "scheme": if tunnel.is_some() { "https" } else { "http" },
+                "host": destination.uri_host(),
+                "port": destination.port,
+                "path": request.uri().path_and_query().map(PathAndQuery::as_str),
+                "headers": record::headers(&flows::headers(request.headers(), &held)),
+            })
+        });
+        let recorded = match recorded {
+            Ok(recorded) => recorded,
             Err(denial) => return self.deny(connection, &method, Some(&destination), &denial),
         };
         let flow_id = self.next_flow_id.fetch_add(1, Ordering::Relaxed);
         let started = Instant::now();
-        let ident = &connection.ident;
         let host = destination.host.as_str();
         let log_path = request.uri().path().to_owned();
         let capture = self.settings.capture_bodies;
@@ -571,47 +687,26 @@ impl State {
             body_kind,
             limit: capture,
             flows: shown.clone(),
+            record: recorded.as_ref().map(|flow| flow.body(body_kind)),
         };
         let request = request.map(|body| capture_body(body, tap(BodyKind::Request)));
+        let told = Told {
+            ident,
+            flow_id,
+            method: &method,
+            host,
+            path: &log_path,
+            started,
+            shown: &shown,
+            recorded: recorded.as_deref(),
+        };
         match self.client.request(request).await {
             Ok(upstream) => {
-                let status = upstream.status();
-                info!(
-                    attachment = ident.attachment.as_deref(),
-                    consumer = ident.consumer.as_deref(),
-                    flow_id,
-                    method = %method,
-                    host,
-                    path = log_path,
-                    status = status.as_u16(),
-                    elapsed_ms = started.elapsed().as_millis(),
-                    "proxy flow"
-                );
-                if let Some((flows, id)) = &shown {
-                    flows.responded(
-                        *id,
-                        status.as_u16(),
-                        flows::headers(upstream.headers(), &[]),
-                        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                    );
-                }
+                told.answered(upstream.status(), upstream.headers());
                 upstream.map(|body| capture_body(body, tap(BodyKind::Response)))
             }
             Err(error) => {
-                warn!(
-                    attachment = ident.attachment.as_deref(),
-                    consumer = ident.consumer.as_deref(),
-                    flow_id,
-                    method = %method,
-                    host,
-                    path = log_path,
-                    elapsed_ms = started.elapsed().as_millis(),
-                    %error,
-                    "upstream request failed"
-                );
-                if let Some((flows, id)) = &shown {
-                    flows.failed(*id, &format!("{:#}", anyhow!(error)));
-                }
+                told.failed(error);
                 response(StatusCode::BAD_GATEWAY, "upstream request failed")
             }
         }
@@ -650,14 +745,13 @@ impl State {
     /// to, in TLS this proxy terminated, in the header it is bound to. A
     /// sentinel anywhere else would carry the secret where it is not bound, so
     /// that request is refused; a request with no sentinel goes as it is.
-    /// Returns the headers now carrying a secret, each with its binding.
     fn prepare(
         &self,
         connection: &Connection,
         request: &mut Request<Incoming>,
         destination: &Destination,
         intercepted: bool,
-    ) -> Result<Vec<(HeaderName, String)>, Denial> {
+    ) -> Result<Prepared, Denial> {
         let registration = self.registration(connection)?;
         let host = destination.uri_host();
         if intercepted
@@ -754,7 +848,73 @@ impl State {
         {
             return Err(Denial::forbidden(SENTINEL_LEAVES));
         }
-        Ok(replaced)
+        Ok(Prepared {
+            held: replaced,
+            record: registration.record,
+        })
+    }
+}
+
+/// A request that has gone upstream, and everywhere its outcome is told:
+/// the log, the flow store and the durable record.
+struct Told<'a> {
+    ident: &'a Ident,
+    flow_id: u64,
+    method: &'a Method,
+    host: &'a str,
+    path: &'a str,
+    started: Instant,
+    shown: &'a Option<(Arc<Flows>, u64)>,
+    recorded: Option<&'a record::Flow>,
+}
+
+impl Told<'_> {
+    fn answered(&self, status: StatusCode, headers: &hyper::HeaderMap) {
+        let elapsed_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        info!(
+            attachment = self.ident.attachment.as_deref(),
+            consumer = self.ident.consumer.as_deref(),
+            flow_id = self.flow_id,
+            method = %self.method,
+            host = self.host,
+            path = self.path,
+            status = status.as_u16(),
+            elapsed_ms,
+            "proxy flow"
+        );
+        let headers = flows::headers(headers, &[]);
+        if let Some(flow) = self.recorded {
+            let event = json!({
+                "status": status.as_u16(),
+                "headers": record::headers(&headers),
+                "elapsed_ms": elapsed_ms,
+            });
+            record::blocking(|| flow.note("response", event));
+        }
+        if let Some((flows, id)) = self.shown {
+            flows.responded(*id, status.as_u16(), headers, elapsed_ms);
+        }
+    }
+
+    fn failed(&self, error: hyper_util::client::legacy::Error) {
+        warn!(
+            attachment = self.ident.attachment.as_deref(),
+            consumer = self.ident.consumer.as_deref(),
+            flow_id = self.flow_id,
+            method = %self.method,
+            host = self.host,
+            path = self.path,
+            elapsed_ms = self.started.elapsed().as_millis(),
+            %error,
+            "upstream request failed"
+        );
+        let chain = format!("{:#}", anyhow!(error));
+        if let Some((flows, id)) = self.shown {
+            flows.failed(*id, &chain);
+        }
+        if let Some(flow) = self.recorded {
+            record::blocking(|| flow.note("failed", json!({"error": chain})));
+        }
     }
 }
 
@@ -861,6 +1021,12 @@ async fn run() -> Result<()> {
         }
         None => None,
     };
+    // Before it is ready: a proxy that cannot keep its records serves no one.
+    let records = settings.records.clone().map(Records::open).transpose()?;
+    if let Some(records) = &records {
+        info!(records = %records.root().display(), "records kept");
+        tokio::spawn(Arc::clone(records).keep_swept());
+    }
     if let Some(parent) = settings.ready.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("cannot create {}", parent.display()))?;
@@ -869,6 +1035,7 @@ async fn run() -> Result<()> {
         .with_context(|| format!("cannot write {}", settings.ready.display()))?;
     info!(listen = %listener.local_addr()?, "proxy ready");
     let state = Arc::new(State {
+        records,
         settings,
         authority: Authority {
             certificate: authority.certificate,
