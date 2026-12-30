@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::ffi::CString;
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, Write as _};
+use std::os::fd::AsRawFd as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
@@ -194,6 +195,20 @@ fn private_dir(path: &Path) -> io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o700).create(path)
 }
 
+/// Write `data` to `file` and start it on its way to the host. The log is
+/// a 9p mount, which holds what a file is written in the VM's memory until
+/// the file is closed or synced, so a proxy killed first would lose it.
+/// Writeback is only started, not waited for: a host that loses power can
+/// still lose what it had not put on disk.
+fn write_through(file: &mut File, data: &[u8]) -> io::Result<()> {
+    file.write_all(data)?;
+    // SAFETY: the descriptor is open for the length of the call.
+    // A file system without writeback has nothing to start, so the result
+    // is not an error to report.
+    let _ = unsafe { libc::sync_file_range(file.as_raw_fd(), 0, 0, libc::SYNC_FILE_RANGE_WRITE) };
+    Ok(())
+}
+
 /// A day's events for one attachment, open for appending.
 struct Index {
     day: u64,
@@ -278,7 +293,7 @@ impl AccessLog {
         let latest = indexes.get(attachment).map(|index| index.day);
         // A flow that began on an earlier day ends in that day's file.
         if latest.is_some_and(|latest| day < latest) {
-            return self.open_index(attachment, day)?.write_all(line);
+            return write_through(&mut self.open_index(attachment, day)?, line);
         }
         if latest != Some(day) {
             let policy = policy.cloned().unwrap_or_default();
@@ -293,7 +308,7 @@ impl AccessLog {
             self.write_policy(attachment, policy)?;
             index.policy = policy.clone();
         }
-        let written = index.file.write_all(line);
+        let written = write_through(&mut index.file, line);
         if written.is_err() {
             // Opened again by the next event, should the file have been replaced.
             indexes.remove(attachment);
@@ -483,10 +498,10 @@ impl BodyLog {
             return;
         }
         let written = match &mut self.file {
-            Some(file) => file.write_all(data),
+            Some(file) => write_through(file, data),
             None => self
                 .create()
-                .and_then(|file| self.file.insert(file).write_all(data)),
+                .and_then(|file| write_through(self.file.insert(file), data)),
         };
         match written {
             Ok(()) => self.kept += data.len() as u64,
