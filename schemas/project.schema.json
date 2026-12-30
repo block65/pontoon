@@ -706,6 +706,10 @@
             "workdir": {
               "type": "string",
               "pattern": "^/[A-Za-z0-9._+@/-]+$"
+            },
+            "tmux": {
+              "type": "boolean",
+              "description": "false makes the console a login shell even with tmux in the image. Defaults to true."
             }
           },
           "required": [],
@@ -713,7 +717,7 @@
           "description": "The shell that `pontoon console` opens on the serial console.",
           "astru": {
             "class": "execution",
-            "does": "set who and where `pontoon console` logs in to the VM \"{services}\"",
+            "does": "set who, where and in what `pontoon console` logs in to the VM \"{services}\"",
             "means": "It applies inside the VM, not on this machine.",
             "without": "the console uses the defaults."
           }
@@ -847,6 +851,7 @@
                 "pontoon.ports",
                 "console.user",
                 "console.dir",
+                "console.tmux",
                 "mount.scratch"
               ]
             }

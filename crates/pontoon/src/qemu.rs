@@ -513,6 +513,9 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Result<Option<String>> {
                 parts.push(format!("{arg}={value}"));
             }
         }
+        if console.get("tmux").and_then(Node::as_bool) == Some(false) {
+            parts.push("console.tmux=0".to_owned());
+        }
     }
     if let Some(args) = svc.get("kernel_args").and_then(Node::as_map) {
         parts.extend(

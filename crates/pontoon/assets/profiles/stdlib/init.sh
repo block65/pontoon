@@ -19,6 +19,7 @@
 #   mount.scratch=/DIR                     where the scratch disk (pontoon.yml scratch:) goes
 #   console.user=NAME                      who the console shell runs as (default root)
 #   console.dir=/DIR                       where the console shell starts
+#   console.tmux=0                         the console is a login shell even with tmux in the image
 # and the service environment from /mnt/share/.pontoon-env and the boot
 # windows from /mnt/share/.pontoon-boot (see below).
 #
@@ -60,6 +61,7 @@ SVC_PRE=""
 SVC_START=""
 CONSOLE_USER=""
 CONSOLE_DIR=""
+CONSOLE_TMUX=""
 MOUNT_9P=""
 MOUNT_SEED=""
 MOUNT_DISK=""
@@ -77,6 +79,7 @@ for arg in $(cat /proc/cmdline); do
         mount.scratch=*)  MOUNT_SCRATCH="${arg#*=}" ;;
         console.user=*)   CONSOLE_USER="${arg#*=}" ;;
         console.dir=*)    CONSOLE_DIR="${arg#*=}" ;;
+        console.tmux=*)   CONSOLE_TMUX="${arg#*=}" ;;
     esac
 done
 
@@ -412,7 +415,8 @@ as_console() {
 # With tmux in the image, the console is the tmux session `main`: a window
 # per boot command, opened now so each runs whether or not anyone attaches,
 # and more windows as the user opens them. It outlives detaching, and
-# `pontoon console` lands back in it. Without tmux, a login shell.
+# `pontoon console` lands back in it. Without tmux, a login shell; with
+# console.tmux=0 too, the boot windows still opened, for `tmux attach`.
 # `-u`: the console is UTF-8. tmux decides that per attaching client from
 # its locale, which init leaves unset, and would draw every non-ASCII
 # character as `_`.
@@ -427,7 +431,9 @@ if command -v tmux >/dev/null 2>&1; then
             || echo "console: cannot open boot window $name" > /dev/ttyS0
         tmux_new="new-window -t main:"
     done
-    console_inner="exec tmux -u new-session -A -s main $tmux_dir"
+    if [ "$CONSOLE_TMUX" != 0 ]; then
+        console_inner="exec tmux -u new-session -A -s main $tmux_dir"
+    fi
 elif [ -d /run/pontoon-boot ]; then
     echo "console: no tmux in this image; boot commands not run" > /dev/ttyS0
 fi
