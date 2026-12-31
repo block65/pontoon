@@ -660,9 +660,17 @@ mod tests {
         } = terminal;
         drop(host);
         assert!(relay.join().unwrap().is_err());
+        // The relay reaps the shell alone. The sleep it left is killed with
+        // it, and the group lasts until whatever adopted the sleep reaps it.
+        let deadline = Instant::now() + Duration::from_secs(10);
         // SAFETY: signal 0 only asks whether the group exists.
-        let gone = unsafe { libc::killpg(shell, 0) } == -1;
-        assert!(gone, "process group {shell} is still there");
+        while unsafe { libc::killpg(shell, 0) } == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "process group {shell} is still there"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
         assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
     }
 
