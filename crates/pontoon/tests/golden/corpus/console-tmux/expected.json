@@ -1,0 +1,135 @@
+{
+  "config": {
+    "name": "console-tmux",
+    "profile": null,
+    "mapping": null,
+    "defaults": {
+      "kernel": "{kernel}/vmlinuz"
+    },
+    "networks": {},
+    "services": {
+      "vm": {
+        "layers": [
+          "base"
+        ],
+        "console": {
+          "user": "dev",
+          "workdir": "/work",
+          "tmux": false
+        },
+        "environment": {
+          "PONTOON_PROJECT_DIR": "/console-tmux"
+        }
+      }
+    },
+    "secrets": {},
+    "build": {},
+    "vsock": {}
+  },
+  "plan": {
+    "project": "console-tmux",
+    "cid_base": 3,
+    "launch_order": [
+      [
+        "vm"
+      ]
+    ],
+    "links": {},
+    "bridges": {},
+    "switches": {},
+    "vms": {
+      "vm": {
+        "index": 0,
+        "cid": 3,
+        "interfaces": [],
+        "cmdline": "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=vm console.user=dev console.dir=/work console.tmux=0",
+        "env_sha256": "1da1b2428595ee68b36b8425ce26ade6cbc296d2524c56d7d511a8a8c3f757c4"
+      }
+    }
+  },
+  "qemu": {
+    "vm": [
+      "qemu-system-x86_64",
+      "-name",
+      "guest=pontoon.console-tmux.vm",
+      "-pidfile",
+      "{run_root}/console-tmux/vm/pid",
+      "-M",
+      "microvm,acpi=on,pcie=on,pit=off,pic=off,rtc=off,mem-merge=off,dump-guest-core=off",
+      "-enable-kvm",
+      "-cpu",
+      "host,-vmx,-svm",
+      "-sandbox",
+      "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
+      "-m",
+      "256",
+      "-smp",
+      "1",
+      "-kernel",
+      "{kernel}/vmlinuz",
+      "-initrd",
+      "{base}/vm/build/initrd-vm.gz",
+      "-nographic",
+      "-no-reboot",
+      "-monitor",
+      "unix:{run_root}/console-tmux/vm/monitor.sock,server=on,wait=off",
+      "-add-fd",
+      "fd={console_fd},set=1",
+      "-chardev",
+      "socket,id=char0,path={run_root}/console-tmux/vm/console.sock,server=on,wait=off,logfile=/dev/fdset/1,logappend=on",
+      "-serial",
+      "chardev:char0",
+      "-device",
+      "virtio-serial-pci",
+      "-chardev",
+      "socket,id=char2,path={run_root}/console-tmux/vm/agent.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=char2,name=pontoon.agent",
+      "-fsdev",
+      "local,id=fs0,path={run_root}/console-tmux/vm/share,security_model=none",
+      "-device",
+      "virtio-9p-pci,fsdev=fs0,mount_tag=hostshare",
+      "-device",
+      "virtio-balloon-pci,free-page-reporting=on,deflate-on-oom=on",
+      "-chardev",
+      "socket,id=term0,path={run_root}/console-tmux/vm/term0.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=term0,name=pontoon.term0",
+      "-chardev",
+      "socket,id=term1,path={run_root}/console-tmux/vm/term1.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=term1,name=pontoon.term1",
+      "-chardev",
+      "socket,id=term2,path={run_root}/console-tmux/vm/term2.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=term2,name=pontoon.term2",
+      "-chardev",
+      "socket,id=term3,path={run_root}/console-tmux/vm/term3.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=term3,name=pontoon.term3",
+      "-chardev",
+      "socket,id=term4,path={run_root}/console-tmux/vm/term4.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=term4,name=pontoon.term4",
+      "-chardev",
+      "socket,id=term5,path={run_root}/console-tmux/vm/term5.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=term5,name=pontoon.term5",
+      "-chardev",
+      "socket,id=term6,path={run_root}/console-tmux/vm/term6.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=term6,name=pontoon.term6",
+      "-chardev",
+      "socket,id=term7,path={run_root}/console-tmux/vm/term7.sock,server=on,wait=off",
+      "-device",
+      "virtserialport,chardev=term7,name=pontoon.term7",
+      "-append",
+      "console=ttyS0 net.ifnames=0 rdinit=/init rootfstype=tmpfs initramfs_options=size=219m,nr_inodes=0 page_reporting.page_reporting_order=5 reboot=t net.hostname=vm console.user=dev console.dir=/work console.tmux=0"
+    ]
+  },
+  "env": {
+    "vm": [
+      "export PONTOON_PROJECT_DIR='/console-tmux'"
+    ]
+  }
+}

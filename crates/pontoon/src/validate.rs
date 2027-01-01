@@ -60,7 +60,7 @@ const SERVICE_KEYS: [&str; 20] = [
     "root",
 ];
 const SCRATCH_KEYS: [&str; 2] = ["size", "target"];
-const CONSOLE_KEYS: [&str; 2] = ["user", "workdir"];
+const CONSOLE_KEYS: [&str; 3] = ["user", "workdir", "tmux"];
 const MOUNT_KEYS: [&str; 3] = ["source", "target", "read_only"];
 /// Guest directories pontoon itself mounts, which a mount may not cover or replace.
 const GUEST_RESERVED: [&str; 3] = ["/mnt/share", "/run/secrets", "/svc"];
@@ -70,7 +70,7 @@ const VIRTIO_TRANSPORTS: usize = 31;
 /// Transports every VM takes: the virtio-serial device, the 9p share and the balloon.
 const FIXED_TRANSPORTS: usize = 3;
 /// Kernel command-line keys pontoon writes; the rest are the user's.
-pub const RESERVED_KERNEL_ARGS: [&str; 26] = [
+pub const RESERVED_KERNEL_ARGS: [&str; 27] = [
     "console",
     "net.ifnames",
     "rdinit",
@@ -96,6 +96,7 @@ pub const RESERVED_KERNEL_ARGS: [&str; 26] = [
     crate::agent_proto::PORTS_ARG,
     "console.user",
     "console.dir",
+    "console.tmux",
     crate::scratch::ARG,
 ];
 const ATTACHMENT_KEYS: [&str; 3] = ["ipv4_address", "gateway", "capture"];
@@ -1438,7 +1439,7 @@ pub fn scratch_clear_of_mounts(services: &Map) -> Result<()> {
 }
 
 /// `console`, when given, is `{user, workdir}`: who the serial console's
-/// shell runs as and where it starts. Both reach the guest's init on the
+/// shell, and by default `pontoon shell`'s, runs as and where it starts. Both reach the guest's init on the
 /// kernel command line, so each is of characters it uses unquoted: a plain
 /// user name and a guest directory as a mount target is.
 ///
@@ -1451,7 +1452,7 @@ pub fn console(services: &Map) -> Result<()> {
         };
         let Some(console) = console.as_map() else {
             bail!(
-                "{vm}: console must be a mapping of user and workdir, got {}",
+                "{vm}: console must be a mapping of user, workdir and tmux, got {}",
                 console.repr()
             );
         };
@@ -1479,6 +1480,14 @@ pub fn console(services: &Map) -> Result<()> {
                 );
             };
             guest_dir(text, &format!("{vm}: console.workdir"))?;
+        }
+        if let Some(tmux) = console.get("tmux")
+            && tmux.as_bool().is_none()
+        {
+            bail!(
+                "{vm}: console.tmux must be true or false, got {}",
+                tmux.repr()
+            );
         }
     }
     Ok(())

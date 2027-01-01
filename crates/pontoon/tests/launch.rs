@@ -503,6 +503,31 @@ fn qemu_runs_detached_with_a_private_umask() {
     assert_eq!(record["session_leader"], json!(true));
 }
 
+fn each_vm_gets_its_terminal_ports_beside_its_agent_port() {
+    let range = Range::new(TOPOLOGY);
+    range.ok(&["up"], &[]);
+    let argv: Vec<String> = serde_json::from_value(range.record("c")["argv"].clone()).unwrap();
+    let sockets: Vec<&str> = argv
+        .iter()
+        .filter(|arg| arg.starts_with("socket,id=term"))
+        .map(String::as_str)
+        .collect();
+    let expected: Vec<String> = (0..8)
+        .map(|index| {
+            let path = range.run_dir().join(format!("c/term{index}.sock"));
+            format!(
+                "socket,id=term{index},path={},server=on,wait=off",
+                path.display()
+            )
+        })
+        .collect();
+    assert_eq!(sockets, expected);
+    for index in 0..8 {
+        let device = format!("virtserialport,chardev=term{index},name=pontoon.term{index}");
+        assert!(argv.contains(&device), "no {device} in {argv:?}");
+    }
+}
+
 fn launch_leaves_private_records_and_the_environment_in_the_share() {
     let range = Range::new(TOPOLOGY);
     range.ok(&["up"], &[]);
@@ -1373,6 +1398,10 @@ const TESTS: &[(&str, fn())] = &[
     (
         "qemu_runs_detached_with_a_private_umask",
         qemu_runs_detached_with_a_private_umask,
+    ),
+    (
+        "each_vm_gets_its_terminal_ports_beside_its_agent_port",
+        each_vm_gets_its_terminal_ports_beside_its_agent_port,
     ),
     (
         "launch_leaves_private_records_and_the_environment_in_the_share",

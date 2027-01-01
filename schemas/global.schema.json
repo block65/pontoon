@@ -124,6 +124,48 @@
                     "pattern": "^[a-z0-9][a-z0-9_-]*$"
                   },
                   "description": "Maps each credential of the export to a key under the top-level secrets."
+                },
+                "access_log": {
+                  "oneOf": [
+                    {
+                      "const": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "bodies": {
+                          "type": "boolean",
+                          "description": "Logs request and response bodies beside each request's headers. Defaults to false."
+                        },
+                        "body_limit": {
+                          "type": [
+                            "integer",
+                            "string"
+                          ],
+                          "pattern": "^[0-9]+[kmg]?$",
+                          "minimum": 0,
+                          "description": "Most of each body logged: bytes, or a number with k, m or g. All of it by default."
+                        },
+                        "max_age_days": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Max age of a day's log, in days, after which it is removed. No limit by default."
+                        },
+                        "max_size": {
+                          "type": [
+                            "integer",
+                            "string"
+                          ],
+                          "pattern": "^[0-9]+[kmg]?$",
+                          "minimum": 0,
+                          "description": "Max size of a consumer's log, the oldest days removed first: bytes, or a number with k, m or g. No limit by default."
+                        }
+                      },
+                      "required": [],
+                      "additionalProperties": false
+                    }
+                  ],
+                  "description": "The access log the export's proxy writes, in files on the host, of the requests of projects under this profile, in place of the export's own access_log. false logs nothing."
                 }
               },
               "required": [],
@@ -131,7 +173,7 @@
               "astru": {
                 "class": "authority",
                 "does": "let projects run under the profile \"{profiles}\" attach to the export \"{name}\"",
-                "means": "Those projects can connect through that export, which adds the secrets bound here to their requests.",
+                "means": "Those projects can connect through that export, which adds the secrets bound here to their requests and logs their requests as set here.",
                 "without": "projects under that profile cannot attach to it."
               }
             }

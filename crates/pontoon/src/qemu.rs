@@ -2,6 +2,7 @@
 
 use anyhow::{Context as _, Result, anyhow, bail};
 
+use crate::agent_proto::{TERM_PORT_PREFIX, TERM_PORTS};
 use crate::compose::attachments;
 use crate::hostnet::Cidr;
 use crate::initrd::initrd_path;
@@ -137,6 +138,19 @@ pub fn argv(
         "virtio-balloon-pci,free-page-reporting=on,deflate-on-oom=on".to_owned(),
     ]
     .into();
+    // The terminal ports, more ports of the same virtio-serial device: each
+    // carries one `pontoon shell` at a time.
+    for index in 0..TERM_PORTS {
+        argv.extend([
+            "-chardev".to_owned(),
+            format!(
+                "socket,id=term{index},path={},server=on,wait=off",
+                path(&format!("term{index}.sock"))
+            ),
+            "-device".to_owned(),
+            format!("virtserialport,chardev=term{index},name={TERM_PORT_PREFIX}{index}"),
+        ]);
+    }
     argv.extend(directories(vm, svc)?);
     argv.extend(disks(project, vm, svc, &state));
     argv.extend(netdevs);
@@ -512,6 +526,9 @@ pub fn kernel_cmdline(project: &Project, vm: &str) -> Result<Option<String>> {
             if let Some(value) = console.get(key).and_then(Node::as_str) {
                 parts.push(format!("{arg}={value}"));
             }
+        }
+        if console.get("tmux").and_then(Node::as_bool) == Some(false) {
+            parts.push("console.tmux=0".to_owned());
         }
     }
     if let Some(args) = svc.get("kernel_args").and_then(Node::as_map) {

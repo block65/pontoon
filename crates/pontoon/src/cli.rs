@@ -23,7 +23,7 @@ const USAGE: &str = "\
 usage: pontoon [-f FILE] [-p NAME] [COMMAND]
 
 Compose topologies of QEMU microVMs. With no command, launch the project's
-VMs if they are not running and attach to the default VM's console, as
+VMs if they are not running and open a terminal in the default VM, as
 `pontoonx` does.
 
 options:
@@ -48,7 +48,10 @@ commands:
   logs [VM...] [--lines N]     print one VM's console log, or follow several interleaved
   exec [-u USER] [--timeout N] VM COMMAND [ARG...]
                                run a command in a VM (as pontoon unless -u; default timeout 30s)
-  console [VM]                 attach to a VM's serial console; default or only VM if none (Ctrl-] detaches)
+  shell [-u USER] [-w DIR] [VM] [-- COMMAND [ARG...]]
+                               open a terminal of your own in a VM, running a login shell or
+                               COMMAND; default or only VM if none
+  console [VM]                 attach to a VM's one serial console; default or only VM if none (Ctrl-] detaches)
   cp SRC DEST                  copy a file between the host and a VM (VM:PATH on one side)
   stop [VM...] [--force]       stop VMs, keeping their runtime directories (--force: even an
                                export's service with consumers attached)
@@ -127,6 +130,7 @@ pub fn main() -> ExitCode {
     match command {
         "exec" => return crate::exec::main(&args.rest, || load_project_warning(&args)),
         "cp" => return crate::cp::main(&args.rest, || load_project_warning(&args)),
+        "shell" => return crate::terminal::main(&args.rest, || load_project_warning(&args)),
         "console" => return crate::console::main(&args.rest, || load_project_warning(&args)),
         "mcp" => return crate::mcp::main(&args.rest, &|| load_project_warning(&args)),
         "flows" => return flows(&args),
@@ -212,12 +216,12 @@ const USAGE_X: &str = "\
 usage: pontoonx [-f FILE] [-p NAME] [VM]
 
 Launch the project's VMs if they are not running (VM and what it depends on,
-when named), then attach to VM's console (default: the project's default VM).
-The same as `pontoon` with no command, or `pontoon up [VM] && pontoon console [VM]`.
+when named), then open a terminal in VM (default: the project's default VM).
+The same as `pontoon` with no command, or `pontoon up [VM] && pontoon shell [VM]`.
 ";
 
 /// `pontoon` with no command, and `pontoonx`: `up` (just `vm` and its
-/// dependencies when named), then `console` on `vm`.
+/// dependencies when named), then `shell` on `vm`.
 fn go(args: &Args, vm: Option<OsString>) -> ExitCode {
     let env = Environ::from_process();
     let mut warnings = Vec::new();
@@ -252,7 +256,7 @@ fn go(args: &Args, vm: Option<OsString>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    crate::console::main(&vms, || Ok(project))
+    crate::terminal::main(&vms, || Ok(project))
 }
 
 /// `pontoon flows`; its data goes to stdout.

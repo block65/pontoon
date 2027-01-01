@@ -1,7 +1,8 @@
 //! pontoon's guest exec agent. Started by the guest init, it serves one host
 //! connection at a time on the `pontoon.agent` virtio-serial port, running each
-//! requested command and streaming its output as frames (see proto.rs), and
-//! relays the VM's published ports to the host over vsock (see forward.rs).
+//! requested command and streaming its output as frames (see proto.rs),
+//! serves a terminal on each `pontoon.term*` port (see term.rs), and relays
+//! the VM's published ports to the host over vsock (see forward.rs).
 //! `pontoon-agent net`, run once by the init before any of that, configures
 //! the guest's network from the kernel cmdline (see net.rs), and
 //! `pontoon-agent as USER COMMAND` runs a command as a user in the caller's
@@ -14,6 +15,7 @@ mod port;
 mod proto;
 mod root;
 mod session;
+mod term;
 #[cfg(test)]
 mod testdir;
 mod vsock;
@@ -22,7 +24,7 @@ use std::process::ExitCode;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use port::{Port, poll_one, read_fd};
+use port::{EXEC_PORT_NAME, Port, poll_one, read_fd};
 use proto::{EXEC, ExecRequest, HELLO, MAX_NONCE, VERSION, push_frame, take_frame};
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -110,7 +112,7 @@ fn main() -> ExitCode {
     // The port exists from boot when QEMU was given it; a VM launched without it never gets one.
     let mut path = None;
     for _ in 0..5 {
-        path = Port::find();
+        path = Port::find(EXEC_PORT_NAME);
         if path.is_some() {
             break;
         }
@@ -120,8 +122,8 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     };
     let result = Port::open(&path).and_then(|port| {
-        // After the port blocked SIGIO, so the forwarding threads start with it blocked.
         forward::spawn();
+        term::spawn();
         serve(&port)
     });
     if let Err(err) = result {

@@ -111,13 +111,14 @@
       "required": ["class"],
       "properties": {
         "class": {
-          "description": "The power the setting carries. authority: grants or pre-approves access. instruct: text that an agent obeys. execution: runs a program. network: reaches or opens the network. filesystem: reaches files on the machine. cosmetic: none of these.",
+          "description": "The power the setting carries. authority: grants or pre-approves access. instruct: text that an agent obeys. execution: runs a program. network: reaches or opens the network. filesystem: reaches files on the machine. storage: creates, keeps or deletes what the tool itself stores on the machine, such as durable data, logs, history and caches. cosmetic: none of these.",
           "enum": [
             "authority",
             "instruct",
             "execution",
             "network",
             "filesystem",
+            "storage",
             "cosmetic"
           ]
         },

@@ -88,17 +88,17 @@ pub fn parse(rest: &[OsString]) -> Result<Parsed, String> {
     Ok(Parsed::Attach(vm))
 }
 
-/// The VM to attach to when none is named: the one called `default`, else the
-/// project's only VM.
+/// The VM `command` attaches to when none is named: the one called `default`,
+/// else the project's only VM.
 ///
 /// # Errors
 /// More than one VM and none called `default`.
-fn default_vm(names: &[&str]) -> Result<String> {
+pub(crate) fn default_vm(names: &[&str], command: &str) -> Result<String> {
     match names {
         _ if names.contains(&DEFAULT_VM) => Ok(DEFAULT_VM.to_owned()),
         [only] => Ok((*only).to_owned()),
         _ => anyhow::bail!(
-            "cannot pick a VM: none is called {DEFAULT_VM} and the project has {}; name one: pontoon console VM",
+            "cannot pick a VM: none is called {DEFAULT_VM} and the project has {}; name one: pontoon {command} VM",
             names.join(", ")
         ),
     }
@@ -137,7 +137,10 @@ pub fn main(rest: &[OsString], load: impl FnOnce() -> Result<Project>) -> ExitCo
         project.check_claim()?;
         let vm = match vm {
             Some(vm) => vm,
-            None => default_vm(&project.compose.service_names().collect::<Vec<_>>())?,
+            None => default_vm(
+                &project.compose.service_names().collect::<Vec<_>>(),
+                "console",
+            )?,
         };
         attach(&Guest::of(&project, &vm)?)
     });
@@ -345,7 +348,7 @@ impl Resizer {
     }
 }
 
-fn window_size(fd: RawFd) -> Option<libc::winsize> {
+pub(crate) fn window_size(fd: RawFd) -> Option<libc::winsize> {
     // SAFETY: an all-zero winsize is valid for TIOCGWINSZ to fill.
     let mut size: libc::winsize = unsafe { std::mem::zeroed() };
     // SAFETY: size is a valid winsize to write to.
@@ -367,7 +370,7 @@ fn stty_line(size: libc::winsize, nudge: bool) -> Option<String> {
     })
 }
 
-fn pollfd(fd: RawFd) -> libc::pollfd {
+pub(crate) fn pollfd(fd: RawFd) -> libc::pollfd {
     libc::pollfd {
         fd,
         events: libc::POLLIN,
@@ -375,7 +378,7 @@ fn pollfd(fd: RawFd) -> libc::pollfd {
     }
 }
 
-fn read_fd(fd: RawFd, buf: &mut [u8]) -> io::Result<usize> {
+pub(crate) fn read_fd(fd: RawFd, buf: &mut [u8]) -> io::Result<usize> {
     // SAFETY: buf is valid for writes of buf.len() bytes.
     let read = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
     usize::try_from(read).map_err(|_| io::Error::last_os_error())
@@ -394,13 +397,13 @@ extern "C" fn on_signal(signal: libc::c_int) {
 
 /// SIGINT, SIGTERM and SIGHUP turned into bytes on a pipe the relay loop polls,
 /// so each ends the session through the same path as Ctrl-], and the terminal is restored.
-struct SignalPipe {
-    read: OwnedFd,
+pub(crate) struct SignalPipe {
+    pub(crate) read: OwnedFd,
     _write: OwnedFd,
 }
 
 impl SignalPipe {
-    fn install() -> io::Result<Self> {
+    pub(crate) fn install() -> io::Result<Self> {
         let mut fds = [0; 2];
         // SAFETY: fds has room for the two descriptors pipe2 writes.
         if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
@@ -446,25 +449,27 @@ static ALT_SCREEN: AtomicBool = AtomicBool::new(false);
 /// Switches to the alternate screen, saving the cursor.
 const ENTER_ALT_SCREEN: &[u8] = b"\x1b[?1049h";
 
-/// Undoes what a guest may have set and leaves the alternate screen, restoring
-/// the cursor: mouse tracking in every encoding, focus events, bracketed paste,
-/// application cursor keys and keypad, modifyOtherKeys, a hidden or restyled
-/// cursor, insert mode and lost autowrap, the scroll region, the G0 character
-/// set and the colours.
-const LEAVE_ALT_SCREEN: &[u8] =
+/// Undoes what a guest may have set: mouse tracking in every encoding, focus
+/// events, bracketed paste, application cursor keys and keypad,
+/// modifyOtherKeys, a hidden or restyled cursor, insert mode and lost
+/// autowrap, the scroll region, the G0 character set and the colours.
+pub(crate) const RESET_MODES: &[u8] =
     b"\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1015l\
-\x1b[?1004l\x1b[?2004l\x1b[?1l\x1b>\x1b[>4m\x1b[?25h\x1b[0 q\x1b[4l\x1b[?7h\x1b[r\x1b(B\x1b[0m\
-\x1b[?1049l";
+\x1b[?1004l\x1b[?2004l\x1b[?1l\x1b>\x1b[>4m\x1b[?25h\x1b[0 q\x1b[4l\x1b[?7h\x1b[r\x1b(B\x1b[0m";
+
+/// Leaves the alternate screen, restoring the cursor.
+const LEAVE_ALT_SCREEN: &[u8] = b"\x1b[?1049l";
 
 fn leave_alt_screen() {
     if ALT_SCREEN.swap(false, Ordering::Relaxed) {
+        write_stdout(RESET_MODES);
         write_stdout(LEAVE_ALT_SCREEN);
     }
 }
 
 /// Write straight to stdout's descriptor, past [`io::stdout`]'s buffer and
 /// lock, which a panicking thread may hold.
-fn write_stdout(mut bytes: &[u8]) {
+pub(crate) fn write_stdout(mut bytes: &[u8]) {
     while !bytes.is_empty() {
         // SAFETY: bytes is valid for reads of bytes.len() bytes.
         let wrote = unsafe { libc::write(libc::STDOUT_FILENO, bytes.as_ptr().cast(), bytes.len()) };
@@ -504,13 +509,13 @@ impl Drop for AltScreen {
 
 /// A terminal in raw mode, its settings restored when this is dropped.
 #[must_use]
-struct RawMode {
+pub(crate) struct RawMode {
     fd: RawFd,
     saved: libc::termios,
 }
 
 impl RawMode {
-    fn enter(fd: RawFd) -> io::Result<Self> {
+    pub(crate) fn enter(fd: RawFd) -> io::Result<Self> {
         // SAFETY: an all-zero termios is valid for tcgetattr to fill.
         let mut saved: libc::termios = unsafe { std::mem::zeroed() };
         // SAFETY: saved is a valid termios to write to.
@@ -566,9 +571,14 @@ mod tests {
 
     #[test]
     fn no_vm_named_means_default_then_the_only_one() {
-        assert_eq!(default_vm(&["db", "default"]).unwrap(), "default");
-        assert_eq!(default_vm(&["web"]).unwrap(), "web");
-        let error = default_vm(&["web", "db"]).unwrap_err().to_string();
+        assert_eq!(
+            default_vm(&["db", "default"], "console").unwrap(),
+            "default"
+        );
+        assert_eq!(default_vm(&["web"], "console").unwrap(), "web");
+        let error = default_vm(&["web", "db"], "console")
+            .unwrap_err()
+            .to_string();
         assert!(error.starts_with("cannot pick a VM"), "{error}");
         assert!(error.contains("web, db"), "{error}");
     }

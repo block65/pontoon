@@ -15,28 +15,28 @@ use crate::proto::{
     STDOUT, push_frame,
 };
 
-/// After the command exits, how long its pipes may stay silent before they are
-/// closed on whatever it left running in the background.
-const QUIET_AFTER_EXIT: Duration = Duration::from_millis(200);
+/// After the command exits, how long its output may stay silent before it is
+/// closed on whatever the command left running in the background.
+pub const QUIET_AFTER_EXIT: Duration = Duration::from_millis(200);
 /// How long past the command's end, or its deadline if that is later, its
-/// pipes are still read: what it wrote last reaches the host, well within the
+/// output is still read: what it wrote last reaches the host, well within the
 /// time the host waits past the timeout for the report.
-const DRAIN_AFTER_EXIT: Duration = Duration::from_secs(1);
+pub const DRAIN_AFTER_EXIT: Duration = Duration::from_secs(1);
 /// How long the host gets to take the final frames.
-const FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
-/// Pipes are only read while less than this is waiting for the host, which
+pub const FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
+/// Output is only read while less than this is waiting for the host, which
 /// bounds the agent's memory whatever the command writes.
-const PENDING_LIMIT: usize = 2 * MAX_CHUNK;
+pub const PENDING_LIMIT: usize = 2 * MAX_CHUNK;
 
-struct User {
-    name: CString,
-    uid: libc::uid_t,
-    gid: libc::gid_t,
-    home: OsString,
+pub struct User {
+    pub name: CString,
+    pub uid: libc::uid_t,
+    pub gid: libc::gid_t,
+    pub home: OsString,
 }
 
 impl User {
-    fn lookup(name: &[u8]) -> Result<Self, String> {
+    pub fn lookup(name: &[u8]) -> Result<Self, String> {
         let shown = String::from_utf8_lossy(name);
         let c_name = CString::new(name).map_err(|_| format!("invalid user name {shown:?}"))?;
         let text = std::str::from_utf8(name).map_err(|_| format!("invalid user name {shown:?}"))?;
@@ -55,10 +55,37 @@ impl User {
 
     /// Every group the user belongs to, its own included; only that one
     /// when the group database cannot say.
-    fn groups(&self) -> Vec<libc::gid_t> {
+    pub fn groups(&self) -> Vec<libc::gid_t> {
         nix::unistd::getgrouplist(&self.name, nix::unistd::Gid::from_raw(self.gid))
             .map(|groups| groups.into_iter().map(nix::unistd::Gid::as_raw).collect())
             .unwrap_or_else(|_| vec![self.gid])
+    }
+
+    /// The directory a command of the user's starts in when none is asked
+    /// for: its home, or `/` when the image has none there.
+    pub fn start_dir(&self) -> &Path {
+        let home = Path::new(&self.home);
+        if home.is_dir() { home } else { Path::new("/") }
+    }
+
+    /// Give `command` the user's `HOME`, `USER`, `LOGNAME` and `SHELL`, then
+    /// each well-formed `NAME=value` of `extra`.
+    pub fn set_env(&self, command: &mut Command, extra: &[Vec<u8>]) {
+        command
+            .env("HOME", &self.home)
+            .env("USER", OsStr::from_bytes(self.name.as_bytes()))
+            .env("LOGNAME", OsStr::from_bytes(self.name.as_bytes()))
+            .env("SHELL", "/bin/sh");
+        for entry in extra {
+            if let Some(eq) = entry.iter().position(|&b| b == b'=')
+                && eq > 0
+            {
+                command.env(
+                    OsStr::from_bytes(&entry[..eq]),
+                    OsStr::from_bytes(&entry[eq + 1..]),
+                );
+            }
+        }
     }
 }
 
@@ -101,7 +128,7 @@ pub fn exec_as(name: &OsStr, command: &OsStr) -> std::process::ExitCode {
     fail(format!("cannot run /bin/sh: {error}"))
 }
 
-fn exit_frame(kind: u8, value: i32, message: &str) -> Vec<u8> {
+pub fn exit_frame(kind: u8, value: i32, message: &str) -> Vec<u8> {
     let mut payload = vec![kind];
     payload.extend_from_slice(&value.to_be_bytes());
     payload.extend_from_slice(message.as_bytes());
@@ -110,38 +137,29 @@ fn exit_frame(kind: u8, value: i32, message: &str) -> Vec<u8> {
     frame
 }
 
+/// The EXIT frame for a command that ended with `status`.
+pub fn exit_frame_of(status: ExitStatus) -> Vec<u8> {
+    match (status.code(), status.signal()) {
+        (Some(code), _) => exit_frame(EXIT_CODE, code, ""),
+        (None, Some(signal)) => exit_frame(EXIT_SIGNAL, signal, ""),
+        (None, None) => exit_frame(EXIT_FAILED, 0, "unknown exit status"),
+    }
+}
+
 fn spawn(req: &ExecRequest) -> Result<Child, String> {
     let user = User::lookup(&req.user)?;
     let groups = user.groups();
     let (uid, gid) = (user.uid, user.gid);
-    let cwd = if Path::new(&user.home).is_dir() {
-        Path::new(&user.home)
-    } else {
-        Path::new("/")
-    };
 
     let mut command = Command::new("/bin/sh");
     command
         .arg("-c")
         .arg(OsStr::from_bytes(&req.command))
-        .current_dir(cwd)
-        .env("HOME", &user.home)
-        .env("USER", OsStr::from_bytes(user.name.as_bytes()))
-        .env("LOGNAME", OsStr::from_bytes(user.name.as_bytes()))
-        .env("SHELL", "/bin/sh")
+        .current_dir(user.start_dir())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    for entry in &req.env {
-        if let Some(eq) = entry.iter().position(|&b| b == b'=')
-            && eq > 0
-        {
-            command.env(
-                OsStr::from_bytes(&entry[..eq]),
-                OsStr::from_bytes(&entry[eq + 1..]),
-            );
-        }
-    }
+    user.set_env(&mut command, &req.env);
     // SAFETY: the closure makes only async-signal-safe syscalls on memory captured before fork.
     unsafe {
         command.pre_exec(move || {
@@ -161,7 +179,7 @@ fn spawn(req: &ExecRequest) -> Result<Child, String> {
         .map_err(|err| format!("cannot start command as {:?}: {err}", user.name))
 }
 
-fn set_nonblocking(fd: RawFd) {
+pub fn set_nonblocking(fd: RawFd) {
     // SAFETY: fcntl flag changes on an fd the caller owns.
     unsafe {
         let flags = libc::fcntl(fd, libc::F_GETFL);
@@ -169,14 +187,14 @@ fn set_nonblocking(fd: RawFd) {
     }
 }
 
-fn pidfd_open(pid: u32) -> Option<OwnedFd> {
+pub fn pidfd_open(pid: u32) -> Option<OwnedFd> {
     // SAFETY: pidfd_open takes a pid and flags and returns a new fd or -1.
     let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
     // SAFETY: raw is a freshly created fd nothing else owns.
     (raw >= 0).then(|| unsafe { OwnedFd::from_raw_fd(raw as RawFd) })
 }
 
-fn kill_group(child: &Child) {
+pub fn kill_group(child: &Child) {
     // SAFETY: the child called setsid, so its pid is its process group's id.
     unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
 }
@@ -327,11 +345,7 @@ fn report(port: &Port, mut child: Child, timeout: Duration) -> Result<(), Hangup
 
     let frame = match (timed_out, status) {
         (true, _) => exit_frame(EXIT_TIMEOUT, 0, ""),
-        (false, Some(exited)) => match (exited.code(), exited.signal()) {
-            (Some(code), _) => exit_frame(EXIT_CODE, code, ""),
-            (None, Some(signal)) => exit_frame(EXIT_SIGNAL, signal, ""),
-            (None, None) => exit_frame(EXIT_FAILED, 0, "unknown exit status"),
-        },
+        (false, Some(exited)) => exit_frame_of(exited),
         (false, None) => {
             kill_group(&child);
             let _ = child.wait();

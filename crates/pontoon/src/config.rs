@@ -113,7 +113,12 @@ fn attachments_json(project: &Project, grants: &Grants) -> Value {
                         )
                     })
                     .collect();
-                json!({"bindings": bindings})
+                let access_log = match &grant.access_log {
+                    crate::export::AccessLogGrant::Inherit => json!("export"),
+                    crate::export::AccessLogGrant::Off => json!(false),
+                    crate::export::AccessLogGrant::Policy(policy) => policy.to_json(),
+                };
+                json!({"bindings": bindings, "access_log": access_log})
             });
         out.insert(
             name.clone(),

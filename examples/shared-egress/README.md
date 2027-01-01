@@ -181,6 +181,38 @@ defined with a blocking client in `crates/pontoon-proxy/proto`. A client
 sends `Hello` with the protocol's version first; the proxy refuses another
 version. After `Subscribe`, the proxy sends an event for every change.
 
+## Keep an access log
+
+The flows above are held in memory and the log rotates. For a history that
+outlives the proxy, set `access_log` on the export, for every consumer, or on a
+profile's grant in `config.yml`, for the consumers that profile selects:
+
+```yaml
+profiles:
+  personal:
+    attachments:
+      shared-egress.http:
+        access_log: {bodies: true, max_age_days: 365, max_size: 200g}
+```
+
+The proxy then writes each of those consumers' requests to
+`$XDG_STATE_HOME/pontoon/shared-egress/logs/access-http/`, the one folder of
+the host its VM sees, in one file per attachment and UTC day:
+
+```bash
+cd ~/.local/state/pontoon/shared-egress/logs/access-http
+jq -c 'select(.event == "request") | [.flow, .method, .host, .path]' \
+  analysis-q3.default.outbound.2026-12-30.jsonl
+jq -r 'select(.event == "body" and .body == "request") | .file' \
+  analysis-q3.default.outbound.2026-12-30.jsonl
+```
+
+Each body logged is a file of its bytes as they passed, in
+`analysis-q3.default.outbound.2026-12-30.bodies/`; the `file` of its `body`
+event is its path from the log folder. A logged consumer's request is refused with 503 when it cannot be logged, and
+such a consumer cannot set `intercept` once its bodies are logged. See
+[Access log](../../README.md#access-log) for the policy's keys and retention.
+
 ## Inspect HTTP bodies
 
 `PROXY_CAPTURE_BODIES` on the proxy service enables body capture, for every

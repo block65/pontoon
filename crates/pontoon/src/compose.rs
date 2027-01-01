@@ -169,9 +169,9 @@ impl Compose {
             root.remove("exports");
             validate::top_level_keys(root)?;
             default_build_directory(root, env, &mapping.project)?;
-            let ca_root = state_root(env)?.join(&mapping.instance).join(EXPORTS_DIR);
+            let state_dir = state_root(env)?.join(&mapping.instance);
             for export in exports.values() {
-                provide(root, export, &ca_root.join(&export.name).join(CA_DIR))?;
+                provide(root, export, &state_dir)?;
             }
             Ok(exports)
         };
@@ -691,6 +691,14 @@ fn default_build_directory(root: &mut Map, env: &Environ, project: &str) -> Resu
 pub const EXPORTS_DIR: &str = "exports";
 /// The directory, under an export's, of the CA its proxy keeps.
 pub const CA_DIR: &str = "ca";
+/// The provider's state subdirectory holding the logs that are no one VM's.
+pub const LOGS_DIR: &str = "logs";
+
+/// The access log directory of `export`'s proxy, in the provider's `state_dir`.
+#[must_use]
+pub fn access_log_dir(state_dir: &Path, export: &str) -> PathBuf {
+    state_dir.join(LOGS_DIR).join(format!("access-{export}"))
+}
 
 /// Give an export's service what serving consumers takes: an interface on the
 /// export's segment at its proxy address, and for an `http-proxy` export the
@@ -699,7 +707,7 @@ pub const CA_DIR: &str = "ca";
 /// unless it has one, a healthcheck that passes once the proxy listens. A
 /// `tcp` export's service must have its own healthcheck, which consumers'
 /// launches wait on.
-fn provide(root: &mut Map, export: &Export, ca_dir: &Path) -> Result<()> {
+fn provide(root: &mut Map, export: &Export, state_dir: &Path) -> Result<()> {
     let network = export.network();
     let place = format!("exports.{}", export.name);
     let networks = entry(root, "networks")?;
@@ -749,12 +757,13 @@ fn provide(root: &mut Map, export: &Export, ca_dir: &Path) -> Result<()> {
         }
         return Ok(());
     }
-    serve_proxy(svc, export, ca_dir, &place)
+    serve_proxy(svc, export, state_dir, &place)
 }
 
-/// Give an `http-proxy` export's service its layer started, the CA directory,
-/// the address to listen on, and a healthcheck unless it has one.
-fn serve_proxy(svc: &mut Map, export: &Export, ca_dir: &Path, place: &str) -> Result<()> {
+/// Give an `http-proxy` export's service its layer started, the export's CA
+/// and access log directories under `state_dir`, the address to listen on,
+/// and a healthcheck unless it has one.
+fn serve_proxy(svc: &mut Map, export: &Export, state_dir: &Path, place: &str) -> Result<()> {
     let layered = matches!(svc.get("layers"), Some(Node::Seq(layers))
         if layers.iter().any(|layer| layer.as_str() == Some(export::PROXY_LAYER)));
     if !layered {
@@ -764,20 +773,35 @@ fn serve_proxy(svc: &mut Map, export: &Export, ca_dir: &Path, place: &str) -> Re
             export::PROXY_LAYER
         );
     }
-    let mut mount = Map::new();
-    mount.set(
-        "source",
-        Node::string(ca_dir.to_string_lossy().replace('$', "$$")),
-    );
-    mount.set("target", Node::string(export::GUEST_CA_DIR));
-    mount.set("read_only", Node::bool(false));
-    match svc.get_mut("mounts") {
-        Some(Node::Seq(mounts)) => mounts.push(Node::Map(mount)),
-        _ => svc.set("mounts", Node::Seq(vec![Node::Map(mount)])),
+    let ca_dir = state_dir.join(EXPORTS_DIR).join(&export.name).join(CA_DIR);
+    for (dir, target) in [
+        (ca_dir, export::GUEST_CA_DIR),
+        (
+            access_log_dir(state_dir, &export.name),
+            export::GUEST_ACCESS_LOG_DIR,
+        ),
+    ] {
+        let mut mount = Map::new();
+        mount.set(
+            "source",
+            Node::string(dir.to_string_lossy().replace('$', "$$")),
+        );
+        mount.set("target", Node::string(target));
+        mount.set("read_only", Node::bool(false));
+        match svc.get_mut("mounts") {
+            Some(Node::Seq(mounts)) => mounts.push(Node::Map(mount)),
+            _ => svc.set("mounts", Node::Seq(vec![Node::Map(mount)])),
+        }
     }
-    entry(svc, "environment")?.set(
+    let environment = entry(svc, "environment")?;
+    environment.set(
         "PROXY_LISTEN",
         Node::string(format!("{}:{}", export.proxy_address(), export.port)),
+    );
+    // Set here, not by the definition: a consumer is logged where its grant says.
+    environment.set(
+        "PROXY_ACCESS_LOG",
+        Node::string(export::GUEST_ACCESS_LOG_DIR),
     );
     let args = entry(svc, "kernel_args")?;
     let started = ["svc.pre", "svc.start"].iter().any(|key| {

@@ -330,11 +330,11 @@ impl Gateway {
             let mut config = RelayConfig::new(address);
             config.scope = u32::try_from(port).context("too many ports")?;
             // One VM behind each port: it may hold every slot of its relay.
-            config.terminator.source_share_divisor = 1;
-            config.terminator.reassembly_source_divisor = 1;
-            config.terminator.receive_buffer = buffer;
-            config.terminator.transmit_buffer = buffer;
-            config.terminator.mtu = mtu;
+            config.netstack.source_share_divisor = 1;
+            config.netstack.reassembly_source_divisor = 1;
+            config.netstack.receive_buffer = buffer;
+            config.netstack.transmit_buffer = buffer;
+            config.netstack.mtu = mtu;
             // slirm's 200 a second, 400 at once, drops the SYN past them,
             // and a VM opening 500 connections back to back, as a package
             // install or a build may, waited a second on one. The VM's caps
@@ -345,7 +345,7 @@ impl Gateway {
             // from the VMs: with fewer, a VM that sends without pause
             // takes the larger part of every pass, and another VM's
             // download under half the rate it has alone.
-            config.terminator.service.segments = BATCH;
+            config.netstack.service.segments = BATCH;
             let relay = Relay::with_account(
                 Box::new(Ethernet::new(gateway_address(subnet), GATEWAY_MAC, mtu)),
                 config,

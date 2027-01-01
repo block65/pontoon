@@ -1,0 +1,5 @@
+{
+  "error": [
+    "error: vm: console.tmux must be true or false, got 'sometimes'"
+  ]
+}

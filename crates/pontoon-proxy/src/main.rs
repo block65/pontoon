@@ -6,6 +6,7 @@
 //! An attachment that names the hosts to intercept has every other tunnel
 //! passed through unread (see tunnel.rs).
 
+mod access_log;
 mod api;
 mod ca;
 mod capture;
@@ -44,12 +45,14 @@ use pontoon_proxy_proto::BodyKind;
 use rcgen::{CertificateParams, Issuer, KeyPair};
 use rustls_pki_types::pem::PemObject as _;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use serde_json::json;
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::{ClientConfig, RootCertStore, ServerConfig};
 use tower_service::Service;
 use tracing::{error, info, warn};
 
+use crate::access_log::AccessLog;
 use crate::capture::Tap;
 use crate::flows::{Flows, Record};
 use crate::registry::{Lookup, Registration};
@@ -75,6 +78,8 @@ struct Settings {
     flows: Option<SocketAddr>,
     /// Bytes of flows held for its clients.
     flows_memory: usize,
+    /// Where the access log is kept; without it logged attachments are refused.
+    access_log: Option<PathBuf>,
 }
 
 impl Settings {
@@ -119,6 +124,9 @@ impl Settings {
                 .map(PathBuf::from),
             flows,
             flows_memory,
+            access_log: env::var_os("PROXY_ACCESS_LOG")
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from),
         })
     }
 }
@@ -339,6 +347,16 @@ impl Denial {
 
 /// The refusal of a request that would carry a sentinel where its secret is not bound.
 const SENTINEL_LEAVES: &str = "sentinel cannot leave its destination";
+/// The refusal of a logged attachment's request that cannot be logged.
+const ACCESS_LOG_UNAVAILABLE: &str = "access log unavailable";
+
+/// A request made ready to go upstream.
+struct Prepared {
+    /// The headers now carrying a secret, each with its binding.
+    held: Vec<(HeaderName, String)>,
+    /// What the attachment's registration says to log of the flow.
+    access_log: Option<access_log::Policy>,
+}
 
 struct State {
     settings: Settings,
@@ -347,6 +365,8 @@ struct State {
     next_flow_id: AtomicU64,
     /// The flow store, when the flow protocol is served.
     flows: Option<Arc<Flows>>,
+    /// The access log, when there is somewhere to keep it.
+    access_log: Option<Arc<AccessLog>>,
 }
 
 impl State {
@@ -386,6 +406,7 @@ impl State {
             status = denial.status.as_u16(),
             "proxy denied"
         );
+        self.log_denial(connection, method, destination, denial);
         // Without its headers and path: either may hold a sentinel.
         if let Some(flows) = &self.flows {
             flows.open(Record {
@@ -409,6 +430,74 @@ impl State {
             });
         }
         response(denial.status, denial.reason)
+    }
+
+    /// Log a denial in the access log of an attachment that is logged, without
+    /// its headers and path, as the flow store holds it.
+    fn log_denial(
+        &self,
+        connection: &Connection,
+        method: &Method,
+        destination: Option<&Destination>,
+        denial: &Denial,
+    ) {
+        let Some(log) = &self.access_log else { return };
+        access_log::blocking(|| {
+            let Ok(Registration {
+                id,
+                access_log: Some(policy),
+                ..
+            }) = self.registration(connection)
+            else {
+                return;
+            };
+            let event = json!({
+                "method": method.as_str(),
+                "host": destination.map(|destination| {
+                    if denial.redact_host {
+                        Cow::Borrowed("(redacted: holds a sentinel)")
+                    } else {
+                        destination.uri_host()
+                    }
+                }),
+                "port": destination.map(|destination| destination.port),
+                "status": denial.status.as_u16(),
+                "reason": denial.reason,
+            });
+            if let Err(error) = log.denied(&id, &policy, event) {
+                warn!(
+                    attachment = id.as_str(),
+                    error = %format!("{error:#}"),
+                    "denial not logged"
+                );
+            }
+        });
+    }
+
+    /// Start the access log entry of a flow of `attachment` when `policy` asks
+    /// for one, with `request` as its first event.
+    fn log_access(
+        &self,
+        ident: &Ident,
+        policy: Option<&access_log::Policy>,
+        request: impl FnOnce() -> serde_json::Value,
+    ) -> Result<Option<Arc<access_log::Flow>>, Denial> {
+        let Some(policy) = policy else {
+            return Ok(None);
+        };
+        let attachment = ident.attachment.as_deref().unwrap_or_default();
+        let started = match &self.access_log {
+            Some(log) => access_log::blocking(|| log.begin(attachment, policy, request())),
+            None => Err(anyhow!("PROXY_ACCESS_LOG is not set")),
+        };
+        started.map(Some).map_err(|error| {
+            error!(
+                attachment,
+                error = %format!("{error:#}"),
+                "request refused: it cannot be logged"
+            );
+            Denial::new(StatusCode::SERVICE_UNAVAILABLE, ACCESS_LOG_UNAVAILABLE)
+        })
     }
 
     /// The registration `connection` was accepted under, if it still stands.
@@ -452,12 +541,28 @@ impl State {
             }
             Ok(registration) if !registration.intercepts(&destination.host) => {
                 if registration.credentials.is_empty() {
-                    return tunnel::pass(
-                        connection,
-                        request,
-                        destination,
-                        self.settings.flows.map(|flows| flows.port()),
+                    let logged = self.log_access(
+                        &connection.ident,
+                        registration.access_log.as_ref(),
+                        || {
+                            json!({
+                                "method": method.as_str(),
+                                "host": destination.uri_host(),
+                                "port": destination.port,
+                                "tunnel": "unread",
+                            })
+                        },
                     );
+                    return match logged {
+                        Ok(logged) => tunnel::pass(
+                            connection,
+                            request,
+                            destination,
+                            self.settings.flows.map(|flows| flows.port()),
+                            logged,
+                        ),
+                        Err(denial) => self.deny(&connection, &method, Some(&destination), &denial),
+                    };
                 }
                 let denial =
                     Denial::forbidden("destination not intercepted, and sentinels must be seen");
@@ -537,13 +642,27 @@ impl State {
         let prepared = tokio::task::block_in_place(|| {
             self.prepare(connection, &mut request, &destination, tunnel.is_some())
         });
-        let held = match prepared {
-            Ok(held) => held,
+        let Prepared { held, access_log } = match prepared {
+            Ok(prepared) => prepared,
+            Err(denial) => return self.deny(connection, &method, Some(&destination), &denial),
+        };
+        let ident = &connection.ident;
+        let logged = self.log_access(ident, access_log.as_ref(), || {
+            json!({
+                "method": method.as_str(),
+                "scheme": if tunnel.is_some() { "https" } else { "http" },
+                "host": destination.uri_host(),
+                "port": destination.port,
+                "path": request.uri().path_and_query().map(PathAndQuery::as_str),
+                "headers": access_log::headers(&flows::headers(request.headers(), &held)),
+            })
+        });
+        let logged = match logged {
+            Ok(logged) => logged,
             Err(denial) => return self.deny(connection, &method, Some(&destination), &denial),
         };
         let flow_id = self.next_flow_id.fetch_add(1, Ordering::Relaxed);
         let started = Instant::now();
-        let ident = &connection.ident;
         let host = destination.host.as_str();
         let log_path = request.uri().path().to_owned();
         let capture = self.settings.capture_bodies;
@@ -571,47 +690,26 @@ impl State {
             body_kind,
             limit: capture,
             flows: shown.clone(),
+            logged: logged.as_ref().map(|flow| flow.body(body_kind)),
         };
         let request = request.map(|body| capture_body(body, tap(BodyKind::Request)));
+        let told = Told {
+            ident,
+            flow_id,
+            method: &method,
+            host,
+            path: &log_path,
+            started,
+            shown: &shown,
+            logged: logged.as_deref(),
+        };
         match self.client.request(request).await {
             Ok(upstream) => {
-                let status = upstream.status();
-                info!(
-                    attachment = ident.attachment.as_deref(),
-                    consumer = ident.consumer.as_deref(),
-                    flow_id,
-                    method = %method,
-                    host,
-                    path = log_path,
-                    status = status.as_u16(),
-                    elapsed_ms = started.elapsed().as_millis(),
-                    "proxy flow"
-                );
-                if let Some((flows, id)) = &shown {
-                    flows.responded(
-                        *id,
-                        status.as_u16(),
-                        flows::headers(upstream.headers(), &[]),
-                        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                    );
-                }
+                told.answered(upstream.status(), upstream.headers());
                 upstream.map(|body| capture_body(body, tap(BodyKind::Response)))
             }
             Err(error) => {
-                warn!(
-                    attachment = ident.attachment.as_deref(),
-                    consumer = ident.consumer.as_deref(),
-                    flow_id,
-                    method = %method,
-                    host,
-                    path = log_path,
-                    elapsed_ms = started.elapsed().as_millis(),
-                    %error,
-                    "upstream request failed"
-                );
-                if let Some((flows, id)) = &shown {
-                    flows.failed(*id, &format!("{:#}", anyhow!(error)));
-                }
+                told.failed(error);
                 response(StatusCode::BAD_GATEWAY, "upstream request failed")
             }
         }
@@ -650,14 +748,13 @@ impl State {
     /// to, in TLS this proxy terminated, in the header it is bound to. A
     /// sentinel anywhere else would carry the secret where it is not bound, so
     /// that request is refused; a request with no sentinel goes as it is.
-    /// Returns the headers now carrying a secret, each with its binding.
     fn prepare(
         &self,
         connection: &Connection,
         request: &mut Request<Incoming>,
         destination: &Destination,
         intercepted: bool,
-    ) -> Result<Vec<(HeaderName, String)>, Denial> {
+    ) -> Result<Prepared, Denial> {
         let registration = self.registration(connection)?;
         let host = destination.uri_host();
         if intercepted
@@ -754,7 +851,73 @@ impl State {
         {
             return Err(Denial::forbidden(SENTINEL_LEAVES));
         }
-        Ok(replaced)
+        Ok(Prepared {
+            held: replaced,
+            access_log: registration.access_log,
+        })
+    }
+}
+
+/// A request that has gone upstream, and everywhere its outcome is told:
+/// the log, the flow store and the access log.
+struct Told<'a> {
+    ident: &'a Ident,
+    flow_id: u64,
+    method: &'a Method,
+    host: &'a str,
+    path: &'a str,
+    started: Instant,
+    shown: &'a Option<(Arc<Flows>, u64)>,
+    logged: Option<&'a access_log::Flow>,
+}
+
+impl Told<'_> {
+    fn answered(&self, status: StatusCode, headers: &hyper::HeaderMap) {
+        let elapsed_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        info!(
+            attachment = self.ident.attachment.as_deref(),
+            consumer = self.ident.consumer.as_deref(),
+            flow_id = self.flow_id,
+            method = %self.method,
+            host = self.host,
+            path = self.path,
+            status = status.as_u16(),
+            elapsed_ms,
+            "proxy flow"
+        );
+        let headers = flows::headers(headers, &[]);
+        if let Some(flow) = self.logged {
+            let event = json!({
+                "status": status.as_u16(),
+                "headers": access_log::headers(&headers),
+                "elapsed_ms": elapsed_ms,
+            });
+            access_log::blocking(|| flow.note("response", event));
+        }
+        if let Some((flows, id)) = self.shown {
+            flows.responded(*id, status.as_u16(), headers, elapsed_ms);
+        }
+    }
+
+    fn failed(&self, error: hyper_util::client::legacy::Error) {
+        warn!(
+            attachment = self.ident.attachment.as_deref(),
+            consumer = self.ident.consumer.as_deref(),
+            flow_id = self.flow_id,
+            method = %self.method,
+            host = self.host,
+            path = self.path,
+            elapsed_ms = self.started.elapsed().as_millis(),
+            %error,
+            "upstream request failed"
+        );
+        let chain = format!("{:#}", anyhow!(error));
+        if let Some((flows, id)) = self.shown {
+            flows.failed(*id, &chain);
+        }
+        if let Some(flow) = self.logged {
+            access_log::blocking(|| flow.note("failed", json!({"error": chain})));
+        }
     }
 }
 
@@ -861,6 +1024,16 @@ async fn run() -> Result<()> {
         }
         None => None,
     };
+    // Before it is ready: a proxy that cannot write its access log serves no one.
+    let access_log = settings
+        .access_log
+        .clone()
+        .map(AccessLog::open)
+        .transpose()?;
+    if let Some(log) = &access_log {
+        info!(access_log = %log.root().display(), "access log enabled");
+        tokio::spawn(Arc::clone(log).keep_swept());
+    }
     if let Some(parent) = settings.ready.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("cannot create {}", parent.display()))?;
@@ -869,6 +1042,7 @@ async fn run() -> Result<()> {
         .with_context(|| format!("cannot write {}", settings.ready.display()))?;
     info!(listen = %listener.local_addr()?, "proxy ready");
     let state = Arc::new(State {
+        access_log,
         settings,
         authority: Authority {
             certificate: authority.certificate,

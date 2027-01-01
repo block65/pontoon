@@ -119,7 +119,8 @@
           "enum": [
             "compose",
             "volumes",
-            "exports"
+            "exports",
+            "logs"
           ]
         }
       },
@@ -705,16 +706,20 @@
             "workdir": {
               "type": "string",
               "pattern": "^/[A-Za-z0-9._+@/-]+$"
+            },
+            "tmux": {
+              "type": "boolean",
+              "description": "false makes the console a login shell even with tmux in the image. Defaults to true."
             }
           },
           "required": [],
           "additionalProperties": false,
-          "description": "The shell that `pontoon console` opens on the serial console.",
+          "description": "The shell that `pontoon console` opens on the serial console, and the default user and directory of `pontoon shell`.",
           "astru": {
             "class": "execution",
-            "does": "set who and where `pontoon console` logs in to the VM \"{services}\"",
+            "does": "set who and where `pontoon console` and `pontoon shell` log in to the VM \"{services}\", and in what the console does",
             "means": "It applies inside the VM, not on this machine.",
-            "without": "the console uses the defaults."
+            "without": "the console and `pontoon shell` use the defaults."
           }
         },
         "boot": {
@@ -846,6 +851,7 @@
                 "pontoon.ports",
                 "console.user",
                 "console.dir",
+                "console.tmux",
                 "mount.scratch"
               ]
             }
@@ -1117,6 +1123,41 @@
                 "additionalProperties": false
               },
               "description": "The credentials that a profile may bind to secrets for the consumers of this export."
+            },
+            "access_log": {
+              "type": "object",
+              "properties": {
+                "bodies": {
+                  "type": "boolean",
+                  "description": "Logs request and response bodies beside each request's headers. Defaults to false."
+                },
+                "body_limit": {
+                  "type": [
+                    "integer",
+                    "string"
+                  ],
+                  "pattern": "^[0-9]+[kmg]?$",
+                  "minimum": 0,
+                  "description": "Most of each body logged: bytes, or a number with k, m or g. All of it by default."
+                },
+                "max_age_days": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Max age of a day's log, in days, after which it is removed. No limit by default."
+                },
+                "max_size": {
+                  "type": [
+                    "integer",
+                    "string"
+                  ],
+                  "pattern": "^[0-9]+[kmg]?$",
+                  "minimum": 0,
+                  "description": "Max size of a consumer's log, the oldest days removed first: bytes, or a number with k, m or g. No limit by default."
+                }
+              },
+              "required": [],
+              "additionalProperties": false,
+              "description": "The access log the proxy writes, in files on the host, of the requests of each consumer whose profile's grant does not say. Nothing by default."
             }
           },
           "required": [
@@ -1200,7 +1241,7 @@
       "astru": {
         "class": "authority",
         "does": "offer a service to other projects, as the export \"{name}\"",
-        "means": "Projects a profile grants it to reach the service it names; an http-proxy export also adds the credentials listed to their requests.",
+        "means": "Projects a profile grants it to reach the service it names; an http-proxy export also adds the credentials listed to their requests, and logs their requests as set here.",
         "without": "projects attached to it cannot start."
       }
     }

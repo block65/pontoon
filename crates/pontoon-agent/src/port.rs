@@ -6,8 +6,21 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::time::Instant;
 
-/// The `name=` pontoon gives the port's virtserialport device.
-const PORT_NAME: &str = "pontoon.agent";
+/// The `name=` pontoon gives the exec port's virtserialport device.
+pub const EXEC_PORT_NAME: &str = "pontoon.agent";
+
+/// `fcntl` commands and the owner type for a signal sent to one thread, with
+/// the kernel's generic values, which x86_64 and aarch64 use; the libc crate
+/// does not export them for musl.
+const F_SETOWN_EX: libc::c_int = 15;
+const F_OWNER_TID: libc::c_int = 0;
+
+/// The kernel's `struct f_owner_ex`.
+#[repr(C)]
+struct OwnerEx {
+    kind: libc::c_int,
+    pid: libc::pid_t,
+}
 
 /// Poll one fd for `events`, for at most `timeout_ms` (-1 waits forever). Returns its revents.
 pub fn poll_one(
@@ -64,22 +77,26 @@ pub struct Hangup;
 
 pub struct Port {
     fd: OwnedFd,
-    /// SIGIO, which the port raises when the host connects or disconnects.
+    /// SIGIO, which the port raises for the thread that opened it when the
+    /// host connects or disconnects.
     sigio: OwnedFd,
 }
 
 impl Port {
-    /// The /dev node of the port named `pontoon.agent`, if the VM has one.
-    pub fn find() -> Option<String> {
+    /// The /dev node of the port named `name`, if the VM has one.
+    pub fn find(name: &str) -> Option<String> {
         for entry in fs::read_dir("/sys/class/virtio-ports").ok()?.flatten() {
-            let name = fs::read_to_string(entry.path().join("name")).unwrap_or_default();
-            if name.trim_end() == PORT_NAME {
+            let found = fs::read_to_string(entry.path().join("name")).unwrap_or_default();
+            if found.trim_end() == name {
                 return Some(format!("/dev/{}", entry.file_name().to_string_lossy()));
             }
         }
         None
     }
 
+    /// Open the port at `path` for the calling thread, which is the one that
+    /// may wait on it: the port's SIGIO goes to this thread alone, so each
+    /// port's thread sleeps on its own port's signal and never takes another's.
     pub fn open(path: &str) -> io::Result<Self> {
         let c_path =
             CString::new(path).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
@@ -98,11 +115,11 @@ impl Port {
 
         // SAFETY: a zeroed sigset_t is valid input to sigemptyset, which initialises it.
         let mut mask: libc::sigset_t = unsafe { std::mem::zeroed() };
-        // SAFETY: mask is a valid sigset_t; SIGIO is blocked so it queues for the signalfd instead of killing us.
+        // SAFETY: mask is a valid sigset_t; SIGIO is blocked in this thread so it queues for the signalfd instead of killing us.
         let sig_raw = unsafe {
             libc::sigemptyset(&mut mask);
             libc::sigaddset(&mut mask, libc::SIGIO);
-            libc::sigprocmask(libc::SIG_BLOCK, &mask, std::ptr::null_mut());
+            libc::pthread_sigmask(libc::SIG_BLOCK, &mask, std::ptr::null_mut());
             libc::signalfd(-1, &mask, libc::SFD_CLOEXEC | libc::SFD_NONBLOCK)
         };
         if sig_raw < 0 {
@@ -111,9 +128,16 @@ impl Port {
         // SAFETY: sig_raw is a freshly created fd nothing else owns.
         let sigio = unsafe { OwnedFd::from_raw_fd(sig_raw) };
 
-        // SAFETY: fcntl on an fd we own; O_ASYNC makes the port signal connection changes.
+        // SAFETY: gettid takes no arguments and cannot fail.
+        let tid = unsafe { libc::syscall(libc::SYS_gettid) };
+        let owner = OwnerEx {
+            kind: F_OWNER_TID,
+            // INVARIANT: a thread id is a pid_t.
+            pid: tid as libc::pid_t,
+        };
+        // SAFETY: fcntl on an fd we own, with a live f_owner_ex; O_ASYNC makes the port signal connection changes.
         let async_ok = unsafe {
-            libc::fcntl(fd.as_raw_fd(), libc::F_SETOWN, libc::getpid()) == 0
+            libc::fcntl(fd.as_raw_fd(), F_SETOWN_EX, &raw const owner) == 0
                 && libc::fcntl(
                     fd.as_raw_fd(),
                     libc::F_SETFL,
